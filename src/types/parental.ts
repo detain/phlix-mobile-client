@@ -7,63 +7,31 @@
 
 // src/types/parental.ts
 /**
- * Parental control types aligned with @phlix/contracts v0.4.4.
- * These types mirror the server-side DTOs for access schedules,
- * profile tags, and stream limits.
+ * Parental-control wire types — hand-copies retired (S-contracts-23,
+ * finding phlix-contracts-016).
  *
- * S234: the wire keys are the server's snake_case emission
- * (`start_time`/`end_time`/`days_of_week`/`is_active`, `tag_type`) and
- * `profileId` is the CHAR(36) UUID string — the previous camelCase
- * declarations (`tagType`, `startTime`, …) mirrored the client's own
- * broken create bodies and 400'd against the server.
+ * This module used to RE-DECLARE `DayOfWeek`, `AccessSchedule`,
+ * `ProfileTag` and `ProfileStreamLimit` under an "aligned with
+ * @phlix/contracts v0.4.4" stamp while the package pin had long moved to
+ * v0.5.8 — stale mirrors with a LIVE divergence: phlix-server's stream
+ * limits are snake_case on the wire (`profile_id`, `max_concurrent_streams`,
+ * `max_total_bandwidth_kbps` — `StreamLimitController` reads and emits
+ * exactly those keys, per `ProfileStreamLimit::toArray()`), and the local
+ * camelCase `ProfileStreamLimit` typed a shape the wire never carries: the
+ * camelCase PUT body this client sent was rejected
+ * (`Invalid max_concurrent_streams: must be a positive integer`) on every
+ * save, and the GET response was read through fiction-typed fields.
+ *
+ * Per the `src/types/playback.ts` `Rendition`/`AudioTrack` precedent the
+ * four declarations are retired and re-exported verbatim from the pinned
+ * `@phlix/contracts` package — the single source of truth.
+ * `AccessSchedule`/`ProfileTag` keep their historical `profileId` member by
+ * the contracts' documented S234 scope; the GET read paths map the wire
+ * `profile_id` key to it in `src/api/ParentalControlsManager.ts`.
  */
-
-/** Days of the week used in access schedules. */
-export type DayOfWeek = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
-
-/**
- * A time window during which a profile's streaming access is active.
- * `days_of_week` is an array of day literals (e.g. `['mon','wed','fri']`).
- * `start_time` / `end_time` are "HH:MM:SS" in 24-hour local server time.
- */
-export interface AccessSchedule {
-  id: number;
-  /** CHAR(36) UUID — `user_profiles.id` on the server. */
-  profileId: string;
-  name: string;
-  /** Start of the window in "HH:MM:SS" (24-hour). */
-  start_time: string;
-  /** End of the window in "HH:MM:SS" (24-hour). */
-  end_time: string;
-  /** Ordered list of days this window applies. Empty = never active. */
-  days_of_week: DayOfWeek[];
-  /** Whether this schedule is currently enabled. */
-  is_active: boolean;
-}
-
-/**
- * A label applied to a profile, typed as either a block or allow rule.
- * `tag` is an arbitrary string identifier (case-sensitive).
- */
-export interface ProfileTag {
-  id: number;
-  /** CHAR(36) UUID — `user_profiles.id` on the server. */
-  profileId: string;
-  /** Arbitrary tag string, e.g. "kids" or "restricted". */
-  tag: string;
-  /** Controls whether this tag blocks or allows matching content. */
-  tag_type: 'blocked' | 'allowed';
-}
-
-/**
- * Stream concurrency and bandwidth limits for a profile.
- * `maxTotalBandwidthKbps` is `null` when no bandwidth cap is enforced.
- */
-export interface ProfileStreamLimit {
-  /** CHAR(36) UUID — `user_profiles.id` on the server. */
-  profileId: string;
-  /** Maximum concurrent streams allowed for this profile. */
-  maxConcurrentStreams: number;
-  /** Cap on total bandwidth in kbps, or `null` for unlimited. */
-  maxTotalBandwidthKbps: number | null;
-}
+export type {
+  DayOfWeek,
+  AccessSchedule,
+  ProfileTag,
+  ProfileStreamLimit,
+} from '@phlix/contracts';

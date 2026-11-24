@@ -7,15 +7,35 @@
 
 // src/types/__tests__/parental.test.ts
 //
-// `parental.ts` declares only interfaces aligned with @phlix/contracts v0.4.4
-// (S234: snake_case wire keys, CHAR(36) string profile ids), so these are
-// compile-time shape assertions.
+// S-contracts-23 retired the `parental.ts` hand-copies: the module is now a
+// verbatim re-export of the @phlix/contracts wire shapes. These assertions
+// are no longer self-referential — the same file imports BOTH the shim path
+// and the package path and pins them to one type, so a re-divergence (a
+// local re-declaration creeping back in) reddens the typecheck.
 import type {
   DayOfWeek,
   AccessSchedule,
   ProfileTag,
   ProfileStreamLimit,
 } from '../parental';
+import type {
+  DayOfWeek as ContractsDayOfWeek,
+  AccessSchedule as ContractsAccessSchedule,
+  ProfileTag as ContractsProfileTag,
+  ProfileStreamLimit as ContractsProfileStreamLimit,
+} from '@phlix/contracts';
+
+// Shim and package must name the SAME type, in both directions.
+const shimToPkg: ProfileStreamLimit = {} as ContractsProfileStreamLimit;
+const pkgToShim: ContractsProfileStreamLimit = {} as ProfileStreamLimit;
+const scheduleIdentity: ContractsAccessSchedule = {} as AccessSchedule;
+const tagIdentity: ContractsProfileTag = {} as ProfileTag;
+const dayIdentity: ContractsDayOfWeek = 'mon' as DayOfWeek;
+
+it('re-exports the contracts types unchanged (S-contracts-23 identity pins)', () => {
+  expect([shimToPkg, pkgToShim, scheduleIdentity, tagIdentity, dayIdentity])
+    .toHaveLength(5);
+});
 
 // CHAR(36) UUID, as the server stores/emits it (S234).
 const PROFILE = 'a1a1a1a1-1111-4111-8111-a1a1a1a1a1a1';
@@ -110,31 +130,34 @@ describe('parental types', () => {
 
   describe('ProfileStreamLimit', () => {
     it('matches the server shape with null bandwidth', () => {
+      // S-contracts-23: the wire keys are snake_case — `profile_id`,
+      // `max_concurrent_streams`, `max_total_bandwidth_kbps` (server
+      // ProfileStreamLimit::toArray(); StreamLimitController reads them).
       const limit: ProfileStreamLimit = {
-        profileId: PROFILE,
-        maxConcurrentStreams: 3,
-        maxTotalBandwidthKbps: null,
+        profile_id: PROFILE,
+        max_concurrent_streams: 3,
+        max_total_bandwidth_kbps: null,
       };
-      expect(limit.maxConcurrentStreams).toBe(3);
-      expect(limit.maxTotalBandwidthKbps).toBeNull();
+      expect(limit.max_concurrent_streams).toBe(3);
+      expect(limit.max_total_bandwidth_kbps).toBeNull();
     });
 
     it('matches the server shape with bandwidth cap', () => {
       const limit: ProfileStreamLimit = {
-        profileId: PROFILE,
-        maxConcurrentStreams: 1,
-        maxTotalBandwidthKbps: 10000,
+        profile_id: PROFILE,
+        max_concurrent_streams: 1,
+        max_total_bandwidth_kbps: 10000,
       };
-      expect(limit.maxTotalBandwidthKbps).toBe(10000);
+      expect(limit.max_total_bandwidth_kbps).toBe(10000);
     });
 
     it('allows zero streams (rare but valid)', () => {
       const limit: ProfileStreamLimit = {
-        profileId: PROFILE,
-        maxConcurrentStreams: 0,
-        maxTotalBandwidthKbps: null,
+        profile_id: PROFILE,
+        max_concurrent_streams: 0,
+        max_total_bandwidth_kbps: null,
       };
-      expect(limit.maxConcurrentStreams).toBe(0);
+      expect(limit.max_concurrent_streams).toBe(0);
     });
   });
 });

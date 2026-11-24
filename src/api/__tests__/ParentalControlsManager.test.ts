@@ -8,7 +8,7 @@
 // src/api/__tests__/ParentalControlsManager.test.ts
 import { parentalControlsManager } from '../ParentalControlsManager';
 import apiClient from '../client';
-import type { DayOfWeek } from '../../types/parental';
+import type { DayOfWeek } from '@phlix/contracts'; // S-contracts-23: wire types direct from contracts
 
 jest.mock('../client');
 const mockedClient = apiClient as jest.Mocked<typeof apiClient>;
@@ -167,11 +167,13 @@ describe('ParentalControlsManager', () => {
   // ── Stream Limits ────────────────────────────────────────────────────────
 
   describe('getStreamLimit', () => {
-    it('GETs /profiles/{id}/stream-limits', async () => {
+    it('GETs /profiles/{id}/stream-limits and carries the wire snake_case shape', async () => {
+      // S-contracts-23: the return is the contracts' ProfileStreamLimit —
+      // the exact keys phlix-server emits (no camelCase fiction).
       const limit = {
-        profileId: PROFILE,
-        maxConcurrentStreams: 2,
-        maxTotalBandwidthKbps: 10000,
+        profile_id: PROFILE,
+        max_concurrent_streams: 2,
+        max_total_bandwidth_kbps: 10000,
       };
       mockedClient.get.mockResolvedValue(limit);
 
@@ -183,9 +185,12 @@ describe('ParentalControlsManager', () => {
   });
 
   describe('updateStreamLimit', () => {
-    it('PUTs to /profiles/{id}/stream-limits with new limits', async () => {
-      const input = { maxConcurrentStreams: 3, maxTotalBandwidthKbps: 20000 };
-      const updated = { profileId: PROFILE, ...input };
+    it('PUTs to /profiles/{id}/stream-limits with the canonical snake_case body', async () => {
+      // StreamLimitController reads max_concurrent_streams /
+      // max_total_bandwidth_kbps ONLY — a camelCase body 400s (the bug the
+      // retired hand-copy let this client ship).
+      const input = { max_concurrent_streams: 3, max_total_bandwidth_kbps: 20000 };
+      const updated = { profile_id: PROFILE, ...input };
       mockedClient.put.mockResolvedValue(updated);
 
       const result = await parentalControlsManager.updateStreamLimit(PROFILE, input);
@@ -195,8 +200,8 @@ describe('ParentalControlsManager', () => {
     });
 
     it('allows null for unlimited bandwidth', async () => {
-      const input = { maxConcurrentStreams: 1, maxTotalBandwidthKbps: null };
-      mockedClient.put.mockResolvedValue({ profileId: PROFILE, ...input });
+      const input = { max_concurrent_streams: 1, max_total_bandwidth_kbps: null };
+      mockedClient.put.mockResolvedValue({ profile_id: PROFILE, ...input });
 
       await parentalControlsManager.updateStreamLimit(PROFILE, input);
 

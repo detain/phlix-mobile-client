@@ -7,7 +7,9 @@
 
 // src/api/ParentalControlsManager.ts
 import apiClient from './client';
-import type { AccessSchedule, DayOfWeek, ProfileTag, ProfileStreamLimit } from '../types/parental';
+// S-contracts-23: the parental-control types are the @phlix/contracts wire
+// shapes (the former src/types/parental.ts hand-copies are retired).
+import type { AccessSchedule, DayOfWeek, ProfileTag, ProfileStreamLimit } from '@phlix/contracts';
 
 /**
  * User-facing parental controls API.
@@ -26,6 +28,14 @@ import type { AccessSchedule, DayOfWeek, ProfileTag, ProfileStreamLimit } from '
  * server. The server accepts the camelCase spellings additively for shipped
  * builds, but this client sends the canonical shape. `profileId` is the
  * CHAR(36) UUID string, not a number.
+ *
+ * S-contracts-23: the stream-limits half of that law completes here. The
+ * types are the contracts' `ProfileStreamLimit` (wire-truth snake_case:
+ * `profile_id`/`max_concurrent_streams`/`max_total_bandwidth_kbps`); the
+ * PUT body sends those keys too — `StreamLimitController` has ONLY ever
+ * read `max_concurrent_streams`/`max_total_bandwidth_kbps` (no additive
+ * camelCase acceptance on this route), so the previous camelCase body
+ * 400'd on every save.
  */
 /**
  * The server's list endpoints emit the profile reference as `profile_id`
@@ -158,10 +168,13 @@ class ParentalControlsManager {
   /**
    * Update stream limit settings.
    * PUT /api/v1/profiles/{profileId}/stream-limits → ProfileStreamLimit
+   *
+   * The body carries the server's canonical snake_case keys — see the
+   * class docblock (S-contracts-23).
    */
   async updateStreamLimit(
     profileId: string,
-    input: { maxConcurrentStreams: number; maxTotalBandwidthKbps: number | null }
+    input: { max_concurrent_streams: number; max_total_bandwidth_kbps: number | null }
   ): Promise<ProfileStreamLimit> {
     return apiClient.put<ProfileStreamLimit>(
       `/profiles/${encodeURIComponent(profileId)}/stream-limits`,

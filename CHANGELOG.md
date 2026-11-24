@@ -32,6 +32,31 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — parental.ts hand-copies retired; stream-limit wire keys fixed to the server's snake_case (S-contracts-23, phlix-contracts-016) — 2026-11-24
+
+`src/types/parental.ts` re-declared `DayOfWeek`, `AccessSchedule`,
+`ProfileTag` and `ProfileStreamLimit` under a stale "@phlix/contracts
+v0.4.4" stamp while the pin rode v0.5.8. The mirror had one LIVE
+divergence: phlix-server's `StreamLimitController` reads and emits ONLY
+snake_case (`profile_id` / `max_concurrent_streams` /
+`max_total_bandwidth_kbps`, per `ProfileStreamLimit::toArray()`) — this
+route never gained S234's additive camelCase acceptance — so the old
+camelCase PUT body 400'd on every stream-limit save and the GET response
+was read through fiction-typed fields. The four declarations are retired
+in favor of verbatim `@phlix/contracts` re-exports (the
+`src/types/playback.ts` precedent); `ParentalControlsManager`
+(`updateStreamLimit` body, `getStreamLimit` return) and
+`ParentalControlsScreen` (wire reads at the edit/display sites, canonical
+body on save) now speak the contract shape, with the camelCase
+`limitForm` kept as internal UI state mapped at the boundary exactly like
+the schedule form. `AccessSchedule`/`ProfileTag` keep their historical
+`profileId` member per the contracts' documented S234 scope; the GET
+`profile_id`→`profileId` mapping is unchanged. The types smoke test is
+no longer self-referential: it pins shim↔package type identity in both
+directions and asserts the three snake_case limit fields. Gates:
+`tsc --noEmit` clean, targeted jest 2 suites / 23 tests green, eslint
+clean on all five touched files.
+
 ### Fixed — Android/iOS native build repaired for React Native 0.88.1 — 2026-11-13
 
 The RN 0.88.1 dependency upgrade left both native build workflows red.

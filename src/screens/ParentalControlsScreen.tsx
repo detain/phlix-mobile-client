@@ -23,7 +23,11 @@ import { useProfileStore } from '../stores/useProfileStore';
 import { parentalControlsManager } from '../api';
 import { apiErrorMessage } from '../api/client';
 import { SafeContainer } from '../components/layout';
-import type { AccessSchedule, DayOfWeek, ProfileTag, ProfileStreamLimit } from '../types/parental';
+// S-contracts-23: wire types come from @phlix/contracts (the former
+// src/types/parental.ts hand-copies are retired). ProfileStreamLimit is the
+// server's snake_case shape; the limit form below stays camelCase UI state,
+// mapped at the wire boundary like the schedule form already does.
+import type { AccessSchedule, DayOfWeek, ProfileTag, ProfileStreamLimit } from '@phlix/contracts';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -300,8 +304,8 @@ const ParentalControlsScreen: React.FC = () => {
   const openEditLimit = () => {
     setEditingLimit(true);
     setLimitForm({
-      maxConcurrentStreams: streamLimit?.maxConcurrentStreams ?? 1,
-      maxTotalBandwidthKbps: streamLimit?.maxTotalBandwidthKbps ?? null,
+      maxConcurrentStreams: streamLimit?.max_concurrent_streams ?? 1,
+      maxTotalBandwidthKbps: streamLimit?.max_total_bandwidth_kbps ?? null,
     });
   };
 
@@ -314,8 +318,8 @@ const ParentalControlsScreen: React.FC = () => {
     setSavingLimit(true);
     try {
       await parentalControlsManager.updateStreamLimit(profileId, {
-        maxConcurrentStreams: limitForm.maxConcurrentStreams,
-        maxTotalBandwidthKbps: limitForm.maxTotalBandwidthKbps,
+        max_concurrent_streams: limitForm.maxConcurrentStreams,
+        max_total_bandwidth_kbps: limitForm.maxTotalBandwidthKbps,
       });
       setEditingLimit(false);
       await loadStreamLimit();
@@ -685,14 +689,14 @@ const ParentalControlsScreen: React.FC = () => {
           <View style={styles.limitItem}>
             <Text style={styles.limitLabel}>Max Concurrent Streams</Text>
             <Text style={styles.limitValue}>
-              {streamLimit?.maxConcurrentStreams ?? '—'}
+              {streamLimit?.max_concurrent_streams ?? '—'}
             </Text>
           </View>
           <View style={styles.limitItem}>
             <Text style={styles.limitLabel}>Max Total Bandwidth</Text>
             <Text style={styles.limitValue}>
-              {streamLimit?.maxTotalBandwidthKbps
-                ? `${streamLimit.maxTotalBandwidthKbps} kbps`
+              {streamLimit?.max_total_bandwidth_kbps
+                ? `${streamLimit.max_total_bandwidth_kbps} kbps`
                 : 'Unlimited'}
             </Text>
           </View>
