@@ -54,8 +54,15 @@ export const colors = {
   /** Borders/disabled states — quieter than secondary. */
   textMuted: '#444',
 
-  /** Interactive accent: links, buttons, active toggles. */
-  link: '#0066cc',
+  /** Interactive accent: links, buttons, active toggles.
+   * S-tokens-18 (phlix-tokens-019): the retired CON-23 hex #0066cc is cured
+   * to the @phlix/tokens package daylight accent — dist/tokens.json
+   * tokens.daylight['--accent'], pinned here via github:detain/phlix-tokens#v0.2.3
+   * (value identical at v0.2.3 and package HEAD 9311dff; the package defines
+   * no separate --link key, and this token's docblock role IS the daylight
+   * accent role). src/theme/tokens.contract.test.ts pins this literal against
+   * both package artifacts; never hand-edit without a package move. */
+  link: '#f5a524',
   /** Destructive action ground (leave group, delete). */
   danger: '#cc3333',
   /** Destructive TEXT on dark grounds (error lines) — lighter than danger. */

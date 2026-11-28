@@ -32,6 +32,22 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — retired link hex #0066cc cured to the @phlix/tokens daylight accent; JS/JSON artifacts made load-bearing by a new contract fixture (phlix-tokens-019, phlix-tokens-035) — 2026-11-27
+
+`src/theme/tokens.ts` `colors.link` carried the CON-23-retired hex
+`#0066cc` long after the estate palette moved on. It now equals the
+`@phlix/tokens` package truth `dist/tokens.json`
+`tokens.daylight['--accent']` = `#f5a524` (the package defines no separate
+`--link` key; the link token's role — interactive accent — IS the daylight
+accent role). New dependency edge `github:detain/phlix-tokens#v0.2.3`; the
+consumed field is byte-identical at v0.2.3 and package HEAD, so the pin
+needs no re-tag ritual. `src/theme/tokens.contract.test.ts` pins the literal
+against BOTH package artifacts (JSON map + `resolveTheme()`), ending
+phlix-tokens-035's dead-artifact state and making future package-side drift
+go RED instead of silent. User-visible: the `colors.link` surfaces
+(SyncPlayModal controls, PlayerScreen accent) shift from the retired blue to
+the amber accent — the same palette phlix-ui already ships.
+
 ### Fixed — parental.ts hand-copies retired; stream-limit wire keys fixed to the server's snake_case (S-contracts-23, phlix-contracts-016) — 2026-11-24
 
 `src/types/parental.ts` re-declared `DayOfWeek`, `AccessSchedule`,
