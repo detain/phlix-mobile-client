@@ -88,3 +88,36 @@ describe('MOB-11 — bottom-anchored sheets floor at max(20, insets.bottom)', ()
     expect(src).toMatch(/paddingBottom:\s*sheetBottomPad/);
   });
 });
+
+describe('S-ui-12 — InsecureConnectionBanner top offset is safe-area-derived (ui-013)', () => {
+  const src = read('src/components/ui/InsecureConnectionBanner.tsx');
+
+  test('reads the live inset and pads top from it, never a literal guess', () => {
+    expect(src).toMatch(/useSafeAreaInsets/);
+    expect(src).toMatch(
+      /paddingTop:\s*insets\.top\s*\+\s*BANNER_TOP_CLEARANCE/,
+    );
+    // The retired 44pt status-bar guess must not return in any shape.
+    expect(src).not.toMatch(/paddingTop:\s*44/);
+  });
+
+  test('the clearance is a named constant, not an inline magic number', () => {
+    expect(src).toMatch(/BANNER_TOP_CLEARANCE\s*=\s*8/);
+  });
+});
+
+describe('S-ui-12 — InsecureConnectionBanner obeys the font-scale ceiling (ui-055)', () => {
+  const src = read('src/components/ui/InsecureConnectionBanner.tsx');
+
+  test('banner copy carries the repo TEXT_MAX_FONT_SIZE_MULTIPLIER law', () => {
+    // Same constant the chrome family imports (textScalePolicy.ts): large
+    // system text grows the banner bounded instead of silently eating the
+    // 2-line allowance.
+    expect(src).toMatch(
+      /import\s+\{[^}]*TEXT_MAX_FONT_SIZE_MULTIPLIER[^}]*\}\s+from\s+'\.\.\/\.\.\/utils\/textScalePolicy'/,
+    );
+    expect(src).toMatch(
+      /maxFontSizeMultiplier=\{TEXT_MAX_FONT_SIZE_MULTIPLIER\}/,
+    );
+  });
+});
