@@ -29,7 +29,14 @@ const RecommendationCard: React.FC<Props> = ({ item, onPress }) => {
     >
       <View style={styles.posterContainer}>
         {item.posterUrl ? (
-          <Image source={{ uri: item.posterUrl }} style={styles.poster} accessible={false} />
+          <Image
+            source={{ uri: item.posterUrl }}
+            style={styles.poster}
+            // M-MOBILE-75 family (phlix-mobile-ui-040): decode-at-size —
+            // the default "auto" path could fully decode server art.
+            resizeMethod="resize"
+            accessible={false}
+          />
         ) : (
           <View style={[styles.poster, styles.placeholder]} />
         )}
