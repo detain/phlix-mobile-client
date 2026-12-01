@@ -10,12 +10,11 @@ import apiClient from './client';
 import { setActiveSessionId } from './client';
 import { libraryManager } from './LibraryManager';
 
-// TODO(E3): transcode lifecycle + markers/skip + subtitles.
-//   - POST /api/v1/media/{id}/transcode (X-Phlix-Device-Type header) → poll
-//     GET /api/v1/transcode/{jobId}/status → /hls/{job}/master.m3u8.
-//   - GET /api/v1/media/{id}/playback-info → markers/chapters.
-//   - subtitle tracks → native player prop.
 // None of the methods below call a non-existent route.
+// (The former TODO(E3) claiming transcode/markers/subtitles were pending was
+// deleted as stale: TranscodeManager.startTranscode and
+// MarkerManager.getMarkers ship in this directory. The accurate, still-open
+// TODO(E3) resume-total caveat lives at DownloadService.beginDownload.)
 
 export interface CreateSessionParams {
   deviceId: string;

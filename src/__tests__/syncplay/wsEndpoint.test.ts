@@ -130,11 +130,12 @@ describe('buildDirectSyncPlayWsUrl — direct transport law', () => {
 });
 
 describe('resolveSyncPlayWsEndpoint', () => {
-  // STATUS (reviewer follow-up #1, 2026-09-29): SyncPlayService currently
-  // REFUSES the relay lane up front (hub bare-room dialect vs the client's
-  // syncplay_* frames — see the interim guard in openSocket). The relay cases
-  // below keep pinning the BUILDER law so it is proven-ready for the day hub
-  // dialect bridging lands; the service-level refusal is pinned in
+  // STATUS (re-stamped by the S-data-31 doc-currency sweep): the interim
+  // relay-refusal guard in openSocket is REMOVED — owner decision #14 +
+  // phlix-hub cc1e128 made the :8804 relay latch this client's canonical
+  // syncplay_* dialect, so relay mode dials for real (RELAY POSTURE law,
+  // SyncPlayService.ts). The relay cases below pin the live BUILDER law the
+  // service now exercises; service-level relay behavior is pinned in
   // SyncPlayService.test.ts.
   beforeEach(() => {
     jest.clearAllMocks();
