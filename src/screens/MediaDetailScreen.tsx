@@ -56,6 +56,7 @@ import { CastButton } from '../components/cast';
 // findable BEFORE playback (finding: a bare glyph in chrome that fades after
 // 3s was the only SyncPlay surface in the whole app).
 import { SyncPlayModal } from '../components/syncplay';
+import AddToCollectionSheet from '../components/collections/AddToCollectionSheet';
 import { RatingBadgeFromMediaRatings } from '../components/RatingBadge';
 // M-MOBILE-48: the UserRatingPicker import is gone with its duplicate-
 // rating section — one rating UI per screen (the inline row above).
@@ -137,6 +138,10 @@ const MediaDetailScreen: React.FC = () => {
   const [downloadTask, setDownloadTask] = useState<DownloadTask | undefined>(undefined);
   // MW-117: opens the shared SyncPlay modal from the detail-page entry row.
   const [showWatchParty, setShowWatchParty] = useState(false);
+  // S-mobile-once-11: the ids the Add-to-Collection sheet is open for —
+  // null closes the sheet. An entry row sets either [itemId] (addItem path)
+  // or the shown-episode batch (bulkAdd path).
+  const [collectionBatch, setCollectionBatch] = useState<string[] | null>(null);
   // E10 favorites: optimistic local state for THIS item's favorite/rating,
   // seeded from `item.user_data` once loaded. `userDataPresent` gates the whole
   // control — `user_data` is null when unauthenticated (no favorites for guests).
@@ -641,6 +646,37 @@ const MediaDetailScreen: React.FC = () => {
                 <Text style={styles.playButtonText}>Watch with friends</Text>
               </TouchableOpacity>
             )}
+
+            {/* S-mobile-once-11 (finding phlix-mobile-once-011): collections
+                could be created and emptied but never filled — no add path
+                existed. Same auth gate as the favorite row: guests have no
+                collections to add into. */}
+            {userDataPresent && (
+              <TouchableOpacity
+                style={styles.playButton}
+                onPress={() => setCollectionBatch([itemId])}
+                accessibilityLabel="Add to Collection"
+                accessibilityHint="Adds this item to one or more of your collections"
+              >
+                <Text style={styles.playButtonIcon}>🗂️</Text>
+                <Text style={styles.playButtonText}>Add to Collection</Text>
+              </TouchableOpacity>
+            )}
+            {userDataPresent && isSeries && episodes.length > 0 && (
+              <TouchableOpacity
+                style={styles.playButton}
+                onPress={() =>
+                  setCollectionBatch(
+                    visibleEpisodes(episodes, episodeLimit).map((episode) => episode.id)
+                  )
+                }
+                accessibilityLabel="Add shown episodes to Collection"
+                accessibilityHint="Adds the episodes shown on screen to one or more of your collections"
+              >
+                <Text style={styles.playButtonIcon}>🗂️</Text>
+                <Text style={styles.playButtonText}>Add Shown Episodes</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -769,6 +805,14 @@ const MediaDetailScreen: React.FC = () => {
         visible={showWatchParty}
         onClose={() => setShowWatchParty(false)}
         itemId={itemId}
+      />
+
+      {/* S-mobile-once-11: fills a collection from the detail page — single
+          item or the shown episode batch, through the shared sheet. */}
+      <AddToCollectionSheet
+        visible={collectionBatch !== null}
+        mediaItemIds={collectionBatch ?? []}
+        onClose={() => setCollectionBatch(null)}
       />
     </View>
   );

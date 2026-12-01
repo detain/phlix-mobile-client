@@ -17,6 +17,8 @@ import {
 } from 'react-native';
 import { MediaItem } from '../../types/media';
 import { firstUsableUri } from '../../utils/mediaFallback';
+import { fireHaptic } from '../../utils/haptics';
+import AddToCollectionSheet from '../collections/AddToCollectionSheet';
 import { LocalPlaceholder } from '../ui/LocalPlaceholder';
 
 interface MediaCardProps {
@@ -46,12 +48,22 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
   // M-MOBILE-74 (review mobile__casualgamer Minor 3): dead url → local
   // placeholder instead of the silent grey void (see PosterCard for law).
   const [failedUri, setFailedUri] = useState<string | null>(null);
+  // S-mobile-once-11 (finding phlix-mobile-once-011): card long-press is the
+  // add-to-collection gesture. The sheet is mounted ONLY while open — a grid
+  // of N cards must not hold N live Modals.
+  const [showAddSheet, setShowAddSheet] = useState(false);
 
   return (
+    <>
     <TouchableOpacity
       style={[styles.container, { width: cardWidth, height: cardHeight + 50 }]}
       onPress={handlePress}
+      onLongPress={() => {
+        fireHaptic('medium');
+        setShowAddSheet(true);
+      }}
       activeOpacity={0.8}
+      accessibilityHint="Press and hold to add to a collection"
     >
       {posterUri !== undefined && failedUri !== posterUri ? (
         <Image
@@ -74,6 +86,14 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
         {item.year && <Text style={styles.meta}>{item.year}</Text>}
       </View>
     </TouchableOpacity>
+    {showAddSheet && (
+      <AddToCollectionSheet
+        visible
+        mediaItemIds={[item.id]}
+        onClose={() => setShowAddSheet(false)}
+      />
+    )}
+    </>
   );
 };
 

@@ -52,6 +52,7 @@ interface CollectionState {
   ) => Promise<Collection>;
   deleteCollection: (id: string) => Promise<void>;
   addItem: (id: string, mediaItemId: string) => Promise<void>;
+  bulkAdd: (id: string, mediaItemIds: string[]) => Promise<void>;
   removeItem: (id: string, mediaItemId: string) => Promise<void>;
   refresh: (id: string) => Promise<void>;
 
@@ -166,6 +167,22 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
       }
     } catch (error) {
       set({ currentError: errMessage(error, 'Failed to add item') });
+      throw error;
+    }
+  },
+
+  // S-mobile-once-11: batch fill of one collection (POST /collections/{id}/
+  // bulk-add). Same mutator law as addItem: set currentError AND rethrow;
+  // reload the open collection so its items reflect the change.
+  bulkAdd: async (id: string, mediaItemIds: string[]) => {
+    set({ currentError: null });
+    try {
+      await collectionManager.bulkAdd(id, mediaItemIds);
+      if (get().currentCollection?.id === id) {
+        await get().loadCollection(id);
+      }
+    } catch (error) {
+      set({ currentError: errMessage(error, 'Failed to add items') });
       throw error;
     }
   },

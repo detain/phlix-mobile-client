@@ -19,6 +19,7 @@ jest.mock('../../api/CollectionManager', () => ({
     updateCollection: jest.fn(),
     deleteCollection: jest.fn(),
     addItem: jest.fn(),
+    bulkAdd: jest.fn(),
     removeItem: jest.fn(),
     refresh: jest.fn(),
     getLibraryCollections: jest.fn(),
@@ -167,6 +168,37 @@ describe('useCollectionStore', () => {
       useCollectionStore.getState().addItem('c1', 'm1')
     ).rejects.toThrow('add');
     expect(useCollectionStore.getState().currentError).toBe('add');
+  });
+
+  // S-mobile-once-11: bulkAdd follows the same mutator law as addItem —
+  // rethrow + set currentError + reload the open collection on success.
+  it('bulkAdd reloads the open collection on success', async () => {
+    useCollectionStore.setState({ currentCollection: collection });
+    mocked.bulkAdd.mockResolvedValue({ message: 'ok', added_count: 2 });
+    mocked.getCollection.mockResolvedValue({
+      collection,
+      items: [item, { ...item, id: 'm2' }],
+    });
+    await useCollectionStore.getState().bulkAdd('c1', ['m1', 'm2']);
+    expect(mocked.bulkAdd).toHaveBeenCalledWith('c1', ['m1', 'm2']);
+    expect(mocked.getCollection).toHaveBeenCalledWith('c1');
+    expect(useCollectionStore.getState().currentItems.length).toBe(2);
+  });
+
+  it('bulkAdd rethrows on failure', async () => {
+    useCollectionStore.setState({ currentCollection: collection });
+    mocked.bulkAdd.mockRejectedValue(new Error('bulk'));
+    await expect(
+      useCollectionStore.getState().bulkAdd('c1', ['m1', 'm2'])
+    ).rejects.toThrow('bulk');
+    expect(useCollectionStore.getState().currentError).toBe('bulk');
+  });
+
+  it('bulkAdd does not reload a collection that is not open', async () => {
+    useCollectionStore.setState({ currentCollection: null });
+    mocked.bulkAdd.mockResolvedValue({ message: 'ok', added_count: 1 });
+    await useCollectionStore.getState().bulkAdd('c1', ['m1']);
+    expect(mocked.getCollection).not.toHaveBeenCalled();
   });
 
   it('removeItem reloads the open collection on success', async () => {
