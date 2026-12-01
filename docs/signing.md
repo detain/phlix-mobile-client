@@ -330,7 +330,7 @@ When you are ready to wire CI to sign builds automatically:
    - `KEY_ALIAS` — signing key alias
    - `KEY_PASSWORD` — signing key password
 
-2. Add a `Create Keystore` step to `.github/workflows/build-android.yml` before the release build:
+2. Add a `Create Keystore` step to `.github/workflows/build-android.yml` before the release build. The recipe below decodes the keystore **and** writes the password-carrying `keystore.properties` under `$RUNNER_TEMP` — the job temp directory, which lives **outside the repository checkout** — and hands Gradle the keystore by absolute path:
 
 ```yaml
 - name: Create Keystore
@@ -340,14 +340,18 @@ When you are ready to wire CI to sign builds automatically:
     KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
     KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
   run: |
-    echo "$KEYSTORE_FILE" | base64 -d > app-signing.jks
-    echo "storePassword=$KEYSTORE_PASSWORD" >> keystore.properties
-    echo "keyPassword=$KEY_PASSWORD" >> keystore.properties
-    echo "keyAlias=$KEY_ALIAS" >> keystore.properties
-    echo "storeFile=app-signing.jks" >> keystore.properties
+    echo "$KEYSTORE_FILE" | base64 -d > "$RUNNER_TEMP/app-signing.jks"
+    {
+      echo "storePassword=$KEYSTORE_PASSWORD"
+      echo "keyPassword=$KEY_PASSWORD"
+      echo "keyAlias=$KEY_ALIAS"
+      echo "storeFile=$RUNNER_TEMP/app-signing.jks"
+    } > "$RUNNER_TEMP/keystore.properties"
 ```
 
-3. Reference `keystore.properties` in `android/gradle.properties` or `android/app/build.gradle` to avoid hardcoding credentials.
+3. Read the properties file from `android/app/build.gradle` without copying it into the checkout — `new File(System.getenv("RUNNER_TEMP"), "keystore.properties")` — and wire the four values into `signingConfigs.release`. The `storeFile` entry inside the properties file already carries the **absolute** `$RUNNER_TEMP/app-signing.jks` path (a relative name would re-anchor against the module directory inside the checkout); never hardcode the passwords in the Gradle file itself.
+
+> **Plaintext secrets stay out of the working tree (phlix-mobile-once-024)**: an earlier revision of this recipe wrote `app-signing.jks` and `keystore.properties` into the repo root (the step's default working directory), leaving **both signing passwords in plaintext inside the checked-out tree** — where build globs, path-keyed caches, and `actions/upload-artifact` scans can sweep them into logs or published artifacts. `$RUNNER_TEMP` is job-scoped, sits outside the checkout, and is deleted by the runner when the job ends, so confining both files there caps the secrets' lifetime at the build itself. As belt-and-braces for hand-run drift, `.gitignore` carries a `keystore.properties` entry — `git check-ignore keystore.properties` confirms the path — so even a file dropped into the tree by an ad-hoc local run can never be staged.<!-- S-mobile-once-29 -->
 
 > **Note**: Never commit a keystore file or raw credentials to version control. The `.jks` file should be generated locally and the CI step decodes it from a secret at runtime.
 

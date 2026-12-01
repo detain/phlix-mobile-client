@@ -16,6 +16,7 @@ android/app/build/
 android/app/.cxx/
 android/.gradle/
 android/build/
+keystore.properties
 
 # iOS
 ios/build/
