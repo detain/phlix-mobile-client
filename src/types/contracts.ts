@@ -31,6 +31,12 @@
  * so `music`/`photo` comparisons compile against it directly. `MediaType` is
  * re-exported from `src/types/media.ts`; import it from there.
  *
+ * RESOLVED — `UserRecommendation` consolidation is done. This file previously
+ * re-declared the interface locally with a divergent shape (optional `title`,
+ * a non-wire `overview`, and no `reason`/`computedAt`). The local copy is
+ * deleted; `UserRecommendation` is re-exported from contracts below, so the
+ * wire DTO is the single source of truth.
+ *
  * Adding this file in E1 also proves both shared packages resolve and compile
  * inside the React Native bundle, without yet rewiring the API client (E2).
  */
@@ -61,15 +67,8 @@ export {
   formatRuntime,
 } from '@phlix/contracts';
 
-/**
- * User recommendation item from /me/recommendations endpoint.
- * Score is a 0-1 value representing relevance/confidence.
- */
-export interface UserRecommendation {
-  id: string;
-  score: number;
-  posterUrl?: string;
-  title?: string;
-  year?: number;
-  overview?: string;
-}
+// Recommendation wire DTO — contracts is the single source of truth:
+// `title`/`reason`/`computedAt` are required on the wire, `posterUrl`/`year`
+// are nullable. The former local re-declaration diverged (optional `title`,
+// extra `overview`) and is deleted; import `UserRecommendation` from here.
+export type { UserRecommendation } from '@phlix/contracts';
