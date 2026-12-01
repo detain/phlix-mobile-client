@@ -495,3 +495,76 @@ describe('CastScreen — MW-098 error copy rides apiErrorMessage', () => {
     expect(copy).not.toContain('Request failed');
   });
 });
+
+// ── phlix-mobile-ui-023 (S-ui-19): a refused seek must not move the tally ──
+// The scrub counter is optimistic: setPositionMs(next) fires BEFORE the
+// transport call. Without a rollback, every rejected ±15s tap permanently
+// desyncs the displayed position from the device — the counter drifts while
+// the TV never moved. (The live-sync leg rides the data-group change that
+// carries session_position through CastManager.normalizeStatus; until that
+// lands, honesty at failure time is the whole law.)
+describe('CastScreen — phlix-mobile-ui-023 failed-seek rollback', () => {
+  let alertSpy: jest.SpyInstance;
+  beforeEach(() => {
+    alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    alertSpy.mockRestore();
+  });
+
+  // Land on the transport view with a seek-capable backend (Chromecast).
+  // Every manager call this harness leans on is pinned HERE: mockResolved/-
+  // Reject implementations survive jest.clearAllMocks across describes, so
+  // an earlier suite's rejected castTo must not leak into mountTransport.
+  const mountTransport = async (): Promise<HookHost> => {
+    mocked.discover.mockResolvedValue([tv]);
+    mocked.castTo.mockResolvedValue({ sessionId: 's1', deviceId: 'cc1', state: 'playing' });
+    mocked.status.mockResolvedValue({ active: true, state: 'playing', sessionId: 's1' });
+    await useCastStore.getState().castTo(tv, {
+      mediaItemId: 'm1',
+      mediaUrl: 'https://srv/stream.m3u8',
+      title: 'Rollback Show',
+    });
+    const host = mount();
+    await flush();
+    host.rerender();
+    return host;
+  };
+
+  // Press a ±15s button and wait for the (mocked) transport call to settle.
+  const fireSeek = async (host: HookHost, needle: string): Promise<void> => {
+    press(host, needle);
+    await flush();
+    host.rerender();
+  };
+
+  it('rejected seek rolls positionMs back — a refused tap never desyncs the counter', async () => {
+    const host = await mountTransport();
+    expect(hasText(host.tree, '0:00')).toBe(true);
+
+    mocked.seek.mockRejectedValue(
+      Object.assign(new Error('Request failed with status code 500'), {
+        response: { status: 500, data: { error: 'nope', code: 'internal_error' } },
+      }),
+    );
+
+    await fireSeek(host, '15s ⏩');
+    // Optimistic 0:15 was shown mid-call; the rejection must erase the trace.
+    expect(hasText(host.tree, '0:15')).toBe(false);
+    expect(hasText(host.tree, '0:00')).toBe(true);
+    expect(mocked.seek).toHaveBeenCalledWith(tv, 15000);
+    expect(alertSpy.mock.calls.some((c) => c[0] === 'Seek failed')).toBe(true);
+  });
+
+  it('accepted seek still advances and rewinds the tally (rollback keeps the happy path)', async () => {
+    const host = await mountTransport();
+    mocked.seek.mockResolvedValue(undefined);
+
+    await fireSeek(host, '15s ⏩');
+    expect(hasText(host.tree, '0:15')).toBe(true);
+
+    await fireSeek(host, '⏪ 15s');
+    expect(hasText(host.tree, '0:00')).toBe(true);
+    expect(mocked.seek).toHaveBeenLastCalledWith(tv, 0);
+  });
+});

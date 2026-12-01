@@ -70,6 +70,9 @@ const CastScreen: React.FC = () => {
 
   const [connecting, setConnecting] = useState(false);
   // Local scrub position (ms) for the seek controls (server gives no live ms).
+  // phlix-mobile-ui-023: it is an OPTIMISTIC tally — a rejected seek rolls it
+  // back (see handleSeek). Live position sync lands with the data-group leg
+  // that carries session_position through CastManager.normalizeStatus.
   const [positionMs, setPositionMs] = useState(0);
 
   // Single status-poll interval, started when a device is active and torn down
@@ -176,11 +179,17 @@ const CastScreen: React.FC = () => {
   };
 
   const handleSeek = async (deltaMs: number) => {
-    const next = Math.max(0, positionMs + deltaMs);
+    // phlix-mobile-ui-023: the counter moves optimistically so the UI answers
+    // the tap immediately — but the DEVICE has only moved if the transport
+    // call succeeds. On rejection the tally must return to the pressed-from
+    // value, or every refused ±15s tap permanently desyncs it from playback.
+    const prev = positionMs;
+    const next = Math.max(0, prev + deltaMs);
     setPositionMs(next);
     try {
       await seek(next);
     } catch (err) {
+      setPositionMs(prev);
       Alert.alert('Seek failed', apiErrorMessage(err, 'Could not seek.'));
     }
   };
