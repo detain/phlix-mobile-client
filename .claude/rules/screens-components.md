@@ -13,5 +13,6 @@ paths:
 - Loading/error/empty: use `<LoadingSpinner fullScreen />`, `<ErrorView message=... onRetry=... />`, `<EmptyState icon=... title=... message=... />` from `src/components/ui/`.
 - Navigation: `useNavigation<NativeStackNavigationProp<any>>()` for cross-stack jumps; typed `RouteProp<>` for params. Param shapes live in `src/types/navigation.ts`.
 - Lists: `FlatList` with `keyExtractor={(item) => item.id}`, horizontal lists use `showsHorizontalScrollIndicator={false}` and `contentContainerStyle`.
-- Images: always provide a placeholder fallback `'https://via.placeholder.com/...'` (`MediaCard.tsx` pattern).
+- Images: resolve candidates with `firstUsableUri(...)` from `src/utils/mediaFallback.ts`; when it returns `undefined`, render `<LocalPlaceholder style={...} kind="poster" | "photo" />` from `src/components/ui/LocalPlaceholder.tsx` (`MediaCard.tsx` pattern). LocalPlaceholder is mandatory for missing art — never fall back to a remote placeholder web service.
+- Remote placeholder services are banned in shipped sources: `src/__tests__/noRemotePlaceholder.test.ts` source-scans for them and pins the six local-seam call sites. If it reddens, swap to the local seam like the originals did — no exception lists.
 - Convert ticks to seconds with `/ 10000000` when handing to the player (`MediaDetailScreen.tsx`).
