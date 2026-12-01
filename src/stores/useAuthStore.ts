@@ -15,6 +15,7 @@ import { secureStorage } from '../services/SecureStorage';
 import { useSettingsStore } from './useSettingsStore';
 import { useConnectionSecurityStore } from './useConnectionSecurityStore';
 import { hostOf } from '../utils/serverHost';
+import { resetServerScopedState } from '../store/serverScope';
 
 interface AuthState {
   user: User | null;
@@ -170,6 +171,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // M-MOBILE-51: the next session resolves its lanes fresh — forget the
       // current cleartext verdicts at sign-out (banner goes with them).
       useConnectionSecurityStore.getState().resetLanes();
+      // S-data-07 (finding phlix-mobile-data-003): sign-out is an account
+      // swap — the same M-MOBILE-18 sweep the hub switch runs must run here
+      // too, or the next account on this device inherits the previous one's
+      // favorites/history/library caches (and a queued download/play write
+      // still holding the old account's ids). Bare like hubStore's call: a
+      // throwing cascade must fail loud, not silently strand the old rows.
+      resetServerScopedState();
       await authManager.logout();
     } finally {
       set({
@@ -270,6 +278,14 @@ if (typeof useSettingsStore.subscribe === 'function') {
     }
     boundServerHost = nextHost;
     useAuthStore.setState({ user: null, isAuthenticated: false });
+    // S-data-07 (finding phlix-mobile-data-003): a host change is also an
+    // account/server swap — the old host's cached rows (favorites, history,
+    // library, queued old-id writes) must drop in the same frame as the
+    // credentials, exactly as the hub switch's M-MOBILE-18 sweep does. The
+    // vault wipe below only clears tokens; without this sweep the caches
+    // would render the OLD host's data as if it belonged to the new one.
+    // Bare like hubStore's call: a throwing cascade must fail loud.
+    resetServerScopedState();
     // Fire-and-forget by law: a zustand subscriber cannot await, and the
     // vault write-chain already orders this wipe against any later issuance.
     // eslint-disable-next-line no-void -- intentional fire-and-forget (vault chain serializes it)

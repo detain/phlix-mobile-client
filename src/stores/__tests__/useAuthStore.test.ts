@@ -51,10 +51,35 @@ jest.mock('../../api/client', () => ({
   onAuthInvalidated: jest.fn(() => () => undefined),
 }));
 
+// S-data-07 (finding phlix-mobile-data-003): useAuthStore now wires the
+// M-MOBILE-18 server-scoped sweep into logout and the host-change teardown.
+// Mock the cascade module (same posture as hubStore.test.ts) so this unit
+// suite stays hermetic from the eleven cascaded stores — the sweep's own
+// behaviour is pinned in src/store/__tests__/serverScope.test.ts; the two
+// tests below pin that THE WIRING FIRES.
+jest.mock('../../store/serverScope', () => ({
+  resetServerScopedState: jest.fn(),
+}));
+
 const mockedAuthManager = authManager as jest.Mocked<typeof authManager>;
 const mockedSettingsStore = useSettingsStore as jest.Mocked<typeof useSettingsStore>;
 const mockedSyncPlay = syncPlayService as jest.Mocked<typeof syncPlayService>;
 const mockedNotifications = notificationService as jest.Mocked<typeof notificationService>;
+// Hoisting-safe seam handle (same idiom as src/__tests__/hub/hubStore.test.ts):
+// jest.mock above is moved before imports by babel-jest, so requireMock
+// already returns the factory object.
+const mockedResetScoped = jest.requireMock('../../store/serverScope')
+  .resetServerScopedState as jest.Mock;
+
+// The host-change subscription is installed at MODULE LOAD on the
+// auto-mocked settings store. Capture the callback here — file scope, before
+// the suite's first jest.clearAllMocks() erases the recorded call — so the
+// S-data-07 host-change test can fire the real handler.
+const settingsSubscribe = (useSettingsStore as unknown as { subscribe?: jest.Mock }).subscribe;
+const hostChangeHandler: ((state: { serverUrl: string }) => void) | null =
+  typeof settingsSubscribe?.mock?.calls?.[0]?.[0] === 'function'
+    ? (settingsSubscribe.mock.calls[0][0] as (state: { serverUrl: string }) => void)
+    : null;
 
 const mockUser = { id: 'u1', username: 'bob' };
 
@@ -211,6 +236,57 @@ describe('useAuthStore', () => {
 
       expect(useAuthStore.getState().user).toBeNull();
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    });
+
+    // S-data-07 (finding phlix-mobile-data-003): logout is an account swap —
+    // the M-MOBILE-18 server-scoped sweep (nine caches + the two queued-write
+    // legs) must fire, or the next account on this device sees the previous
+    // one's favorites/history/library rows.
+    it('resets server-scoped state on logout (S-data-07)', async () => {
+      mockedAuthManager.logout.mockResolvedValue(undefined);
+      useAuthStore.setState({ user: mockUser, isAuthenticated: true });
+
+      await useAuthStore.getState().logout();
+
+      expect(mockedResetScoped).toHaveBeenCalledTimes(1);
+    });
+
+    it('still resets server-scoped state when the API revoke fails (S-data-07)', async () => {
+      mockedAuthManager.logout.mockRejectedValue(new Error('network error'));
+      useAuthStore.setState({ user: mockUser, isAuthenticated: true });
+
+      await expect(useAuthStore.getState().logout()).rejects.toThrow('network error');
+
+      expect(mockedResetScoped).toHaveBeenCalledTimes(1);
+    });
+
+    // S-data-07: the other missing call site — the host-change teardown
+    // subscription (review mobile__exploiter M1) must sweep the previous
+    // host's caches in the same frame it drops auth state. Fires the REAL
+    // handler captured at module load; same-host re-entry is checked FIRST
+    // and must not sweep (a retried login to the same machine keeps caches).
+    it('resets server-scoped state when the dialled host changes (S-data-07)', () => {
+      expect(hostChangeHandler).not.toBeNull();
+      useAuthStore.setState({ user: mockUser, isAuthenticated: true });
+
+      hostChangeHandler?.({ serverUrl: 'https://s-data-07.example' });
+
+      expect(mockedResetScoped).toHaveBeenCalledTimes(1);
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().user).toBeNull();
+    });
+
+    it('does NOT reset server-scoped state for a same-host re-entry (S-data-07)', () => {
+      expect(hostChangeHandler).not.toBeNull();
+      // Bind a fresh host (this call sweeps — host moved), then re-enter the
+      // SAME machine identity with a port hop: hostOf ignores ports, so the
+      // identity check must short-circuit and NOT sweep again.
+      hostChangeHandler?.({ serverUrl: 'https://reentry.example' });
+      mockedResetScoped.mockClear();
+
+      hostChangeHandler?.({ serverUrl: 'https://reentry.example:8443' });
+
+      expect(mockedResetScoped).not.toHaveBeenCalled();
     });
   });
 
