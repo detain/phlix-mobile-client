@@ -386,6 +386,49 @@ describe('DownloadService', () => {
       const { emitter } = loadService({ withNative: false });
       expect(emitter.addListener).not.toHaveBeenCalled();
     });
+
+    it('both downloader native modules gate EVENT_* emits behind listener state (permanent law pin)', () => {
+      // fs-read gate precedent: the scrub pin in the S-native-20 describe
+      // below. The native lanes have no CI-compiled unit harness in this
+      // venue, so the Android listener gating (phlix-mobile-native-031) is
+      // pinned by source text: re-inlining an emit past the guard, dropping
+      // the listenerCount check, or reverting addListener/removeListeners to
+      // no-ops must redden jest, not just a one-time manual grep.
+      const kotlin = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt'
+        ),
+        'utf8'
+      );
+      // The gate counter exists...
+      expect(kotlin).toContain('private val listenerCount = AtomicInteger(0)');
+      // ...every emit path checks it BEFORE touching the JS emitter...
+      const guard = kotlin.indexOf('if (listenerCount.get() <= 0)');
+      const jsTouch = kotlin.indexOf('getJSModule(DeviceEventManagerModule');
+      expect(guard).toBeGreaterThan(-1);
+      expect(jsTouch).toBeGreaterThan(guard);
+      // ...and the hooks NativeEventEmitter drives are real, not decorative:
+      // addListener increments, removeListeners decrements floored at zero.
+      const addHook = kotlin.indexOf('fun addListener(eventName: String)');
+      expect(addHook).toBeGreaterThan(-1);
+      expect(kotlin.indexOf('listenerCount.incrementAndGet()')).toBeGreaterThan(addHook);
+      const removeHook = kotlin.indexOf('fun removeListeners(count: Int)');
+      expect(removeHook).toBeGreaterThan(-1);
+      expect(
+        kotlin.indexOf('listenerCount.updateAndGet { (it - count).coerceAtLeast(0) }')
+      ).toBeGreaterThan(removeHook);
+
+      // Symmetry side (the acceptance names it): the iOS RCTEventEmitter
+      // counterpart the Kotlin gate mirrors stays overridden and enforced.
+      const swift = fs.readFileSync(
+        path.resolve(__dirname, '../../../ios/LocalPods/PhlixPlayer/PhlixDownloader.swift'),
+        'utf8'
+      );
+      expect(swift).toContain('override func startObserving');
+      expect(swift).toContain('override func stopObserving');
+      expect(swift).toContain('guard hasListeners else { return }');
+    });
   });
 
   describe('cancel / delete via native', () => {
