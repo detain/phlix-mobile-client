@@ -33,13 +33,16 @@ import {
   albumGridTitle,
   photoCountLabel,
 } from './photos/photoScreenHelpers';
+import { searchGridColumns } from './search/searchScreenHelpers';
 
 type PhotosNavigationProp = NativeStackNavigationProp<any>;
 type PhotosRouteProp = RouteProp<RootStackParamList, 'Photos'>;
 
 // M-MOBILE-42 (review mobile__crossfe): the old remote `PLACEHOLDER` image
 // uri is gone — a missing cover renders the local tile instead.
-const GRID_COLUMNS = 2;
+// S-ui-42 (phlix-mobile-ui-071): the fixed GRID_COLUMNS=2 is gone too — the
+// count now follows the live window width through the shared
+// `searchGridColumns` seam (photoGridColumns.test.ts pins the conduit).
 const GRID_GAP = 12;
 
 const PhotosScreen: React.FC = () => {
@@ -159,8 +162,10 @@ const PhotosScreen: React.FC = () => {
   }
 
   // ── Album grid ──────────────────────────────────────────────────────────
-  const cellWidth =
-    (width - GRID_GAP * (GRID_COLUMNS + 1)) / GRID_COLUMNS;
+  // S-ui-42: the column count is derived from the LIVE width via the shared
+  // seam (phone 2 / small tablet 3 / large 4); cell width follows it.
+  const columns = searchGridColumns(width);
+  const cellWidth = (width - GRID_GAP * (columns + 1)) / columns;
 
   const renderAlbum = ({ item }: { item: PhotoAlbum }) => {
     // M-MOBILE-42: missing cover stays local — no third-party placeholder call.
@@ -209,7 +214,7 @@ const PhotosScreen: React.FC = () => {
       <FlatList
         data={albums}
         keyExtractor={(item) => item.id}
-        numColumns={GRID_COLUMNS}
+        numColumns={columns}
         renderItem={renderAlbum}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={styles.gridContent}

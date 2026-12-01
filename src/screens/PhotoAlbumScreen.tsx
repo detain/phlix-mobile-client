@@ -26,13 +26,16 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { LocalPlaceholder } from '../components/ui/LocalPlaceholder';
 import { firstUsableUri } from '../utils/mediaFallback';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { searchGridColumns } from './search/searchScreenHelpers';
 
 type PhotoAlbumNavigationProp = NativeStackNavigationProp<any>;
 type PhotoAlbumRouteProp = RouteProp<RootStackParamList, 'PhotoAlbum'>;
 
 // M-MOBILE-42: the remote placeholder uri is gone — missing thumbs render
 // the local tile (see utils/mediaFallback + components/ui/LocalPlaceholder).
-const GRID_COLUMNS = 3;
+// S-ui-42 (phlix-mobile-ui-071): the fixed GRID_COLUMNS=3 is gone — the
+// thumb grid's column count follows the live window width through the same
+// shared seam the search grid uses (photoGridColumns.test.ts pins it).
 const GRID_GAP = 2;
 
 const PhotoAlbumScreen: React.FC = () => {
@@ -78,7 +81,10 @@ const PhotoAlbumScreen: React.FC = () => {
     });
   };
 
-  const cellSize = (width - GRID_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS;
+  // S-ui-42: the column count is derived from the LIVE width via the shared
+  // seam (phone / small tablet / large tablet ladder); cell size follows it.
+  const columns = searchGridColumns(width);
+  const cellSize = (width - GRID_GAP * (columns - 1)) / columns;
 
   const renderPhoto = ({ item, index }: { item: Photo; index: number }) => {
     // M-MOBILE-42: missing thumb is a LOCAL tile now — no third-party uri.
@@ -109,7 +115,7 @@ const PhotoAlbumScreen: React.FC = () => {
       <FlatList
         data={photos}
         keyExtractor={(item) => item.id}
-        numColumns={GRID_COLUMNS}
+        numColumns={columns}
         renderItem={renderPhoto}
         columnWrapperStyle={styles.columnWrapper}
         contentContainerStyle={styles.gridContent}
