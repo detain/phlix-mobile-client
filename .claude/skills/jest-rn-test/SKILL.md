@@ -48,7 +48,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 ```
 
-Verify the import resolves by running `npm test -- --testPathPattern="useAuthStore"` once before adding cases (it should compile even with zero `it()` blocks).
+Verify the import resolves by running `npm test -- --testPathPatterns="useAuthStore"` once before adding cases (it should compile even with zero `it()` blocks).
 
 ### Step 3 — Write the test body for the module type
 
@@ -111,7 +111,7 @@ describe('<MediaCard />', () => {
 
 **Utility**: direct call + `expect(...).toEqual(...)`. No setup needed. Example: import `formatRuntime` from `@/utils/formatters` and assert `expect(formatRuntime(60)).toBe('1h 0m')`.
 
-Verify the test runs in isolation: `npm test -- --testPathPattern="useAuthStore"`. Must show `PASS`.
+Verify the test runs in isolation: `npm test -- --testPathPatterns="useAuthStore"`. Must show `PASS`.
 
 ### Step 4 — Mock external native modules only if not in `jest.setup.js`
 
@@ -137,10 +137,10 @@ Verify by importing from a fresh node REPL would fail without the mock.
 Run in order, fix failures before continuing:
 
 ```bash
-npm test -- --testPathPattern="useAuthStore"   # specific file passes
+npm test -- --testPathPatterns="useAuthStore"   # specific file passes
 npm run typecheck                              # tsc --noEmit clean
 npm run lint                                   # eslint clean
-npm test -- --coverage --testPathPattern="stores"  # check coverage
+npm test -- --coverage --testPathPatterns="stores"  # check coverage
 ```
 
 All four must succeed before reporting the task complete.
@@ -155,7 +155,7 @@ All four must succeed before reporting the task complete.
 3. Import `useAuthStore` via `@/stores/useAuthStore`.
 4. Add `beforeEach` that resets via `useAuthStore.setState(initial, true)`.
 5. Write `it('login sets user and token', ...)` and `it('logout clears user', ...)`.
-6. Run `npm test -- --testPathPattern="useAuthStore"` → `PASS`.
+6. Run `npm test -- --testPathPatterns="useAuthStore"` → `PASS`.
 7. Run `npm run typecheck` and `npm run lint` → clean.
 
 **Result**: `src/stores/__tests__/useAuthStore.test.ts` with 2+ green tests, store coverage > 0% in the coverage report.
@@ -188,4 +188,4 @@ Do NOT add it to `jest.setup.js` unless used across many tests.
 → Verify the file is not a barrel module (excluded in `collectCoverageFrom`). Test the underlying module the barrel re-exports, not the barrel itself.
 
 **`Jest worker encountered 4 child process exceptions, exceeding retry limit`**
-→ Usually an unmocked native module crashing on import. Run `npm test -- --testPathPattern="useAuthStore" --runInBand` to surface the real stack, then add the missing `jest.mock(...)`.
+→ Usually an unmocked native module crashing on import. Run `npm test -- --testPathPatterns="useAuthStore" --runInBand` to surface the real stack, then add the missing `jest.mock(...)`.

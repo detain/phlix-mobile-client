@@ -111,7 +111,7 @@ Run in order, fix before proceeding:
 ```bash
 npm run typecheck
 npm run lint
-npm test -- --testPathPattern="api"
+npm test -- --testPathPatterns="api"
 ```
 
 Verify: zero TS errors, zero new lint warnings, existing API tests still green. Do **not** claim the task done before all three pass.

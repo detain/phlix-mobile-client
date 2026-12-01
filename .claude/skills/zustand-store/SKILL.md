@@ -142,14 +142,14 @@ Scaffold a new Zustand store under `src/stores/` matching the exact pattern used
    });
    ```
 
-   Run `npm test -- --testPathPattern="stores"` and confirm green before claiming done.
+   Run `npm test -- --testPathPatterns="stores"` and confirm green before claiming done.
 
 7. **Final verification gate.** Run all three and confirm zero failures:
 
    ```bash
    npm run typecheck
    npm run lint
-   npm test -- --testPathPattern="stores"
+   npm test -- --testPathPatterns="stores"
    ```
 
 ## Examples
@@ -162,7 +162,7 @@ Scaffold a new Zustand store under `src/stores/` matching the exact pattern used
 3. Add `STORAGE_KEY = 'phlix_downloads'` and persist on every action.
 4. Add `export { useDownloadsStore } from './useDownloadsStore';` to `src/stores/index.ts` (alphabetical position).
 5. Add `src/stores/__tests__/useDownloadsStore.test.ts` covering initial state, `enqueue`, `markComplete`, and `reset`.
-6. Run `npm run typecheck && npm run lint && npm test -- --testPathPattern="stores"`.
+6. Run `npm run typecheck && npm run lint && npm test -- --testPathPatterns="stores"`.
 
 **Result:** New store importable as `import { useDownloadsStore } from '../stores';` from `src/screens/DownloadsScreen.tsx`, persisted under key `phlix_downloads`, fully typed, three Jest tests green.
 

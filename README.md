@@ -400,7 +400,7 @@ npm test -- --coverage
 npm test -- --watch
 
 # Run specific test file
-npm test -- --testPathPattern="src/stores"
+npm test -- --testPathPatterns="src/stores"
 ```
 
 ### Test Structure

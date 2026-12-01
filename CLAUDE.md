@@ -59,7 +59,7 @@ Route gate: `src/api/test/routeManifest.gate.test.ts` (a `test/` dir, not `__tes
 ```bash
 npm test                                       # run full jest suite
 npm test -- --watch                            # interactive watch mode
-npm test -- --testPathPattern="api"            # only api manager tests
+npm test -- --testPathPatterns="api"            # only api manager tests
 npm test -- --coverage --collectCoverageFrom="src/**/*.{ts,tsx}"  # coverage report
 ```
 
