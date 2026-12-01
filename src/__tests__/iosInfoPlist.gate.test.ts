@@ -75,3 +75,19 @@ describe('ios/PhlixMobile/Info.plist ATS posture (MOB-9)', () => {
     expect(plist).not.toMatch(/<key>NSExceptionDomains<\/key>/);
   });
 });
+
+describe('ios/PhlixMobile/Info.plist export compliance (review phlix-mobile-once-052)', () => {
+  it('declares ITSAppUsesNonExemptEncryption=false (no per-upload prompt)', () => {
+    // App Store Connect re-asks the export-compliance question on EVERY
+    // upload unless the bundle declares its encryption posture. Phlix's
+    // crypto is OS-provided only (keychain, passkeys, SecRandomCopyBytes —
+    // all exemption-eligible), so the honest declaration is present AND
+    // false: a missing key re-opens the prompt, a <true/> would misstate
+    // the posture. Pin binds the exact boolean, not mere presence.
+    const match = plist.match(
+      /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<(true|false)\/>/
+    );
+    expect(match).not.toBeNull();
+    expect((match as RegExpMatchArray)[1]).toBe('false');
+  });
+});

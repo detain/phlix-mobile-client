@@ -39,6 +39,14 @@
 			</array>
 		</dict>
 	</array>
+	<!-- phlix-mobile-once-052 (review mobile__once Low): App Store Connect
+	     prompts the export-compliance question on EVERY upload unless the
+	     bundle declares its encryption posture. All crypto here is
+	     OS-provided (keychain, passkeys, SecRandomCopyBytes), which is
+	     exemption-eligible, so the declaration is ITSAppUsesNonExemptEncryption
+	     =false. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<!-- ATS posture (MOB-9, round-2026-11-11): NSAllowsLocalNetworking, NOT
