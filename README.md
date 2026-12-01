@@ -65,7 +65,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   clock. Failures arrive as stable server error codes and are shown as
   readable sentences from a client-side catalog instead of raw protocol
   text. The feature runs over BOTH connection shapes — the direct server
-  WebSocket (`:8097`) and the hub-relay lane (`:8804/syncplay/{server_id}`)
+  WebSocket (`:8097`) and the hub-relay route (`:8804/syncplay/{server_id}`)
   when the session came through a hub — and BOTH carry the credential in the
   `Sec-WebSocket-Protocol: bearer, <jwt>` subprotocol, never in the URL.
 - **Downloads**: Download media for offline playback
@@ -83,7 +83,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 
 > **Quality selection pins by playlist URL, not by a native resolution cap.** Picking a rung swaps the player to that rung's own signed HLS media playlist (server-side, zero native code); `Auto` plays the full multi-variant master and lets the native player (AVPlayer/Media3 ExoPlayer) run its own adaptive bitrate. A native `maxResolution` prop — capping the resolution native ABR is allowed to pick on the `Auto`/master path — was evaluated and intentionally left out: it needs real iOS/Android track-selection code and is redundant with the pin (which already hard-caps resolution). It's a possible **future native-side enhancement**, not a limitation of the quality picker itself.
 
-> **Profiles are SELF-SERVICE (was: upstream gap, closed).** The server exposes the caller's own profile CRUD on `GET/POST /api/v1/profiles` and `GET/PUT/DELETE /api/v1/profiles/{profileId}` (plus `.../pin` set/unset/verify) behind plain auth — every signed-in account manages its own family profiles, no admin hat needed. Mobile's `ProfileManager` uses exactly these routes<!-- review M-MOBILE-07 -->; the admin-gated `/api/v1/admin/users/{userId}/profiles` lane exists for administrative management of OTHER users and mobile does not call it. Activation is a separate `POST /api/v1/profiles/{id}/switch` that re-mints the session tokens — mobile's selection stays local (persisted profile id) until that flow is deliberately adopted.
+> **Profiles are SELF-SERVICE (was: upstream gap, closed).** The server exposes the caller's own profile CRUD on `GET/POST /api/v1/profiles` and `GET/PUT/DELETE /api/v1/profiles/{profileId}` (plus `.../pin` set/unset/verify) behind plain auth — every signed-in account manages its own family profiles, no admin hat needed. Mobile's `ProfileManager` uses exactly these routes<!-- review M-MOBILE-07 -->; the admin-gated `/api/v1/admin/users/{userId}/profiles` route exists for administrative management of OTHER users and mobile does not call it. Activation is a separate `POST /api/v1/profiles/{id}/switch` that issues fresh session tokens — mobile's selection stays local (persisted profile id) until that flow is deliberately adopted.
 
 ### Admin Features
 
@@ -140,7 +140,21 @@ Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keych
 | [DEVELOPER.md](DEVELOPER.md) | Architecture deep-dive: source layout, navigation, API layer, state, native modules |
 | [docs/signing.md](docs/signing.md) | Release signing for Android (keystore) and iOS (certificates, profiles, exportOptions) |
 | [CHANGELOG.md](CHANGELOG.md) | Landed-change history (repo-local format, see its header preamble) |
-| [AGENTS.md](AGENTS.md) | Contributor/agent ground rules for this repo (store-vs-stores trap, wire law, venue) |
+| [AGENTS.md](AGENTS.md) | Contributor/agent ground rules for this repo (store-vs-stores trap, wire law, venue — terms defined in *Reading the docs* below) |
+
+### Reading the docs
+
+Estate shorthand you may meet in these docs, contributor notes, and commit
+messages, in plain terms. **wire law** — the API shapes exchanged between
+server, hub, and clients are a contract: a request/response format change
+must be made in every consumer at once. **lane** — one distinct connection
+path the app uses to reach a server or hub (e.g. the direct server
+WebSocket vs. the hub-relay route). **venue** — the environment where code
+actually runs or is tested (a real device, an emulator, CI, a given OS).
+**mint / re-mint** — to issue fresh credentials or tokens server-side (e.g.
+a profile switch issues new session tokens). **rails** — the server API
+endpoints a feature is built on (e.g. the "continue-watching rails" are the
+watch-history routes).
 
 Maintenance scripts: `npm run copyright` (`scripts/add-copyright.mjs`) idempotently
 inserts the `@copyright` header into non-test TS/JS sources — re-running it
