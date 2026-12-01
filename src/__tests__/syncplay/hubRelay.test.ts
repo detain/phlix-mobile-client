@@ -351,11 +351,140 @@ describe('openHubRelayConnection', () => {
     expect(onStatusChange).toHaveBeenCalledWith('open');
   });
 
-  it('keeps the socket closed when the token provider yields nothing', () => {
-    const onStatusChange = jest.fn();
-    openHubRelayConnection(config({ tokenProvider: () => null, onStatusChange }));
-    expect(FakeWebSocket.instances).toHaveLength(0);
-    expect(onStatusChange).toHaveBeenCalledWith('closed');
+  it('token-mint null joins the capped ladder and heals when a mint succeeds', () => {
+    // S-data-14 (phlix-mobile-data-014): FLIPS the old law "provider yields
+    // nothing => `closed` status, no ladder". A failed mint is a transient
+    // hub-API blip (network, lapsed JWT, mint timeout) exactly like a failed
+    // dial — it now joins the capped ladder that sat ~20 lines away.
+    jest.useFakeTimers();
+    try {
+      let calls = 0;
+      const tokenProvider = jest.fn(() => {
+        calls++;
+        return calls >= 3 ? 'relay-token-after-blip' : null;
+      });
+      const onStatusChange = jest.fn();
+      openHubRelayConnection(config({ tokenProvider, onStatusChange }));
+      // Initial leg: no dial without a token, ladder armed ('reconnecting').
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      expect(onStatusChange).toHaveBeenLastCalledWith('reconnecting');
+      expect(tokenProvider).toHaveBeenCalledTimes(1);
+      // Rung 1 (ceiling 1s, jitter ∈ [500,1000]): the mint still fails.
+      jest.advanceTimersByTime(1000);
+      expect(tokenProvider).toHaveBeenCalledTimes(2);
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      // Rung 2 (ceiling 2s): the mint heals — dial carries the fresh token.
+      jest.advanceTimersByTime(2000);
+      expect(tokenProvider).toHaveBeenCalledTimes(3);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(socket().protocols).toEqual(['bearer', 'relay-token-after-blip']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a throwing token provider arms the same ladder (catch == null)', () => {
+    jest.useFakeTimers();
+    try {
+      let calls = 0;
+      const tokenProvider = jest.fn(() => {
+        calls++;
+        if (calls === 1) {
+          throw new Error('mint exploded');
+        }
+        return 'relay-token-recovered';
+      });
+      openHubRelayConnection(config({ tokenProvider }));
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      jest.advanceTimersByTime(1000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(socket().protocols).toEqual(['bearer', 'relay-token-recovered']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a permanently failing mint spends the fast budget then parks', () => {
+    jest.useFakeTimers();
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const tokenProvider = jest.fn(() => null);
+      const onStatusChange = jest.fn();
+      openHubRelayConnection(config({ tokenProvider, onStatusChange }));
+      expect(onStatusChange).toHaveBeenLastCalledWith('reconnecting');
+      // The five capped fast rungs, walked by timer deadline so equal jitter
+      // cannot shift the assertions.
+      for (let rung = 1; rung <= 5; rung++) {
+        jest.advanceTimersToNextTimer(1);
+        expect(tokenProvider).toHaveBeenCalledTimes(1 + rung); // full re-mint each rung
+        expect(FakeWebSocket.instances).toHaveLength(0); // never dialed token-less
+      }
+      // Budget spent: the park warns, drops the status to 'closed' and arms
+      // one probe per 60 s (S-data-14 gives a dead mint the SAME terminal
+      // shape a dead hub gets — no silent permanent deafness).
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('parking at one retry per 60s')
+      );
+      expect(onStatusChange).toHaveBeenLastCalledWith('closed');
+      // The parked dial still re-attempts the mint...
+      jest.advanceTimersToNextTimer(1);
+      expect(tokenProvider).toHaveBeenCalledTimes(7);
+      // ...and from there restarts the fast ladder (attempts were reset).
+      jest.advanceTimersToNextTimer(1);
+      expect(tokenProvider).toHaveBeenCalledTimes(8);
+    } finally {
+      warnSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('a stale mint leg does not double-arm after its intent was superseded', async () => {
+    jest.useFakeTimers();
+    try {
+      // Leg A parks on an async mint that resolves only when released.
+      let release: (value: string | null) => void = () => undefined;
+      const slowProvider = jest.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            release = resolve;
+          })
+      );
+      openHubRelayConnection(config({ serverId: 'srv-1', tokenProvider: slowProvider }));
+      expect(slowProvider).toHaveBeenCalledTimes(1);
+      // Re-bind (server switch): cancels the stale leg's intent; the fresh
+      // null-token leg arms exactly ONE ladder timer.
+      const nullProvider = jest.fn(() => null);
+      openHubRelayConnection(config({ serverId: 'srv-2', tokenProvider: nullProvider }));
+      expect(nullProvider).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(1);
+      // The stale leg resolves with null — against a superseded generation.
+      release(null);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      // The generation guard refuses it BEFORE the null arm: no second timer,
+      // no extra rung armed.
+      expect(jest.getTimerCount()).toBe(1);
+      expect(nullProvider).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(1000);
+      expect(nullProvider).toHaveBeenCalledTimes(2); // one rung fired, not two
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a real close stops an armed null-token ladder', () => {
+    jest.useFakeTimers();
+    try {
+      const tokenProvider = jest.fn(() => null);
+      openHubRelayConnection(config({ tokenProvider }));
+      closeHubRelayConnection();
+      jest.advanceTimersByTime(120_000);
+      expect(tokenProvider).toHaveBeenCalledTimes(1); // no rung fired after close
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('delivers a parsed pending_command frame to onPendingCommand', () => {

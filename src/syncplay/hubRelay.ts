@@ -111,7 +111,8 @@ export interface HubRelayConfig {
    * Re-read on EVERY attempt because relay tokens are short-lived (1h default);
    * a stale module-level token would fail validation the moment it expires.
    * May be async (the mobile token provider mints over HTTP). Returning `null`
-   * keeps the socket closed.
+   * (or throwing) arms the capped reconnect ladder — each rung re-reads the
+   * provider, so a transient mint failure heals on its own (S-data-14).
    */
   tokenProvider: () => string | null | Promise<string | null>;
   /**
@@ -380,9 +381,10 @@ function killZombieHubSocket(): void {
  * the socket stays open with a capped reconnect ladder until
  * {@link closeHubRelayConnection}.
  *
- * If the token provider yields nothing, the socket stays closed (`closed`
- * status) and no reconnect ladder is armed — the caller re-invokes after the
- * token becomes available.
+ * If the token provider yields nothing, the null-token arm joins the same
+ * capped reconnect ladder as a failed dial (S-data-14): each rung re-reads the
+ * provider, so a transient hub-API blip heals without a caller re-invoke. A
+ * real close (sign-out) cancels the intent and stops the ladder.
  */
 export function openHubRelayConnection(config: HubRelayConfig): void {
   // m6 (review mobile__secnet): identity is the PAIR the socket is bound to.
@@ -458,12 +460,17 @@ async function connectHubRelaySocket(): Promise<void> {
   } catch {
     token = null;
   }
-  if (!token) {
-    setStatus('closed');
-    return;
-  }
   if (hubConfig !== config || generation !== hubConnectGeneration) {
     return; // closed, re-bound, or backgrounded while the token was being minted
+  }
+  if (!token) {
+    // S-data-14 (phlix-mobile-data-014): a failed mint is a transient hub-API
+    // blip (network, lapsed JWT, mint timeout) — join the same capped ladder
+    // the failed dial below joins, instead of dying silently at `closed`.
+    // Every rung re-reads the provider; a real close nulls the config and the
+    // ladder's own guard then refuses to arm against a dead session.
+    scheduleHubReconnect();
+    return;
   }
   const url = buildHubRelayUrl(config.hubBaseUrl, config.serverId);
   // M-MOBILE-51: report the resolved scheme BEFORE dialing — this bearer
