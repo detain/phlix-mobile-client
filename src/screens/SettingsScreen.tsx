@@ -193,6 +193,47 @@ const SettingsScreen: React.FC = () => {
     );
   };
 
+  // ui-049 (review mobile__ui Low): flipping the switch used to stick ON
+  // regardless of the OS answer — requestPermissions() was fire-and-forget,
+  // so a denial (first-ask iOS / revoked Android) kept the lie until the
+  // next cold-boot re-read. Await the request and mirror the real status:
+  // the preference now follows the grant, the same law the biometric row on
+  // this screen already keeps.
+  const handleNotificationsToggle = async (next: boolean) => {
+    if (!next) {
+      setEnableNotifications(false);
+      // Review Minor 3 (M-MOBILE-72 era): flipping OFF mid-play used to leave
+      // the ongoing "Now Playing" notification pinned — the player's update
+      // path early-returns on the setting, so its own dismiss arms never run.
+      // Cancel at the moment the OFF intent is expressed (idempotent when
+      // nothing is showing).
+      notificationService.cancelPlaybackNotification();
+      return;
+    }
+    const granted = await notificationService.requestPermissions();
+    setEnableNotifications(granted);
+    if (!granted) {
+      // Post-denial the OS does not re-show its own prompt, so say why the
+      // switch fell back — the fix is in the system settings, not in-app.
+      Alert.alert(
+        'Notifications unavailable',
+        'The system refused notification permission, so the setting stays off. Allow notifications for Phlix in the system settings to turn this on.'
+      );
+    }
+  };
+
+  // ui-058 (review mobile__ui Low): Android back and the overlay tap closed
+  // the modal through a different door than Cancel — the stale red error and
+  // the stale prefill greeted the next open. One shared close path clears
+  // everything the form owns.
+  const closeHubModal = () => {
+    setShowHubSignIn(false);
+    clearError();
+    setHubSignInUrl('');
+    setHubUsername('');
+    setHubPassword('');
+  };
+
   const handleHubSignIn = async () => {
     if (!hubSignInUrl || !hubUsername || !hubPassword) {
       Alert.alert('Error', 'Please fill in all fields.');
@@ -603,24 +644,7 @@ const SettingsScreen: React.FC = () => {
               'Notifications',
               <Switch
                 value={enableNotifications}
-                onValueChange={(next) => {
-                  setEnableNotifications(next);
-                  // M-MOBILE-72 (review mobile__casualgamer Minor 2): the OS
-                  // prompt used to fire at cold-boot from the service
-                  // constructor. Flipping this switch ON is the moment the
-                  // intent is real — ask here (post-denial, the OS does not
-                  // re-show; this just re-reads status).
-                  if (next) {
-                    notificationService.requestPermissions().catch(() => undefined);
-                  } else {
-                    // Review Minor 3: flipping OFF mid-play used to leave the
-                    // ongoing "Now Playing" notification pinned — the player's
-                    // update path early-returns on the setting, so its own
-                    // dismiss arms never run. Cancel at the moment the OFF
-                    // intent is expressed (idempotent when nothing is showing).
-                    notificationService.cancelPlaybackNotification();
-                  }
-                }}
+                onValueChange={handleNotificationsToggle}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
               />
             )}
@@ -673,12 +697,12 @@ const SettingsScreen: React.FC = () => {
         visible={showHubSignIn}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowHubSignIn(false)}
+        onRequestClose={closeHubModal}
       >
         <TouchableOpacity
           style={styles.modalOverlay}
           activeOpacity={1}
-          onPress={() => setShowHubSignIn(false)}
+          onPress={closeHubModal}
         >
           {/* MW-116: three fields + submit — the form the keyboard used to
               bury — now sit inside the single-source sheet padding. */}
@@ -737,7 +761,15 @@ const SettingsScreen: React.FC = () => {
               onChangeText={setHubPassword}
               secureTextEntry
               returnKeyType="go"
-              onSubmitEditing={handleHubSignIn}
+              onSubmitEditing={() => {
+                // ui-028 (review mobile__ui Medi): the keyboard 'Go' was a
+                // side door around the disabled submit button — mashing
+                // Enter during an in-flight signInToHub raced concurrent
+                // calls. Gate it the same way the button is gated.
+                if (!hubLoading) {
+                  handleHubSignIn();
+                }
+              }}
             />
 
             {hubError && (
@@ -756,10 +788,7 @@ const SettingsScreen: React.FC = () => {
 
             <TouchableOpacity
               style={styles.hubCancelButton}
-              onPress={() => {
-                setShowHubSignIn(false);
-                clearError();
-              }}
+              onPress={closeHubModal}
             >
               <Text style={styles.hubCancelButtonText}>Cancel</Text>
             </TouchableOpacity>
