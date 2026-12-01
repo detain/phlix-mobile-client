@@ -48,6 +48,19 @@ interface AuthState {
 // login in flight and could dead-key the form during a slow boot.
 let loginDispatchInFlight = false;
 
+// S-data-28 (finding phlix-mobile-data-040): the same MW-009 law applied to
+// the signup path. Double-tapping Register used to fan out into concurrent
+// POST /auth/register round-trips with last-resolved-wins store state — the
+// exact pattern this guard was introduced to kill for login. A second
+// register() while one is in flight no-ops and lets the in-flight dispatch
+// own the outcome; its caller sees the go-silent 'authenticated' arm (the
+// LoginScreen signup handler routes only 'pending' from the result, and the
+// real gate transition comes from the dispatch that owns the POST).
+// Like login's, this is a dedicated flag, not an isLoading check: the store
+// boots isLoading: true for hydration, so an isLoading gate would dead-key
+// the form during a slow boot.
+let registerDispatchInFlight = false;
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   isAuthenticated: false,
@@ -94,6 +107,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     email: string,
     password: string
   ): Promise<{ outcome: 'authenticated' } | { outcome: 'pending'; message: string }> => {
+    if (registerDispatchInFlight) {
+      // S-data-28: a register is already dispatching; it owns the outcome.
+      // 'authenticated' is the caller's go-silent arm (see the flag comment).
+      return { outcome: 'authenticated' };
+    }
+    registerDispatchInFlight = true;
     set({ isLoading: true, error: null });
     try {
       // Same input law as login: the connection target is persisted BEFORE
@@ -123,6 +142,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         isLoading: false,
       });
       throw error;
+    } finally {
+      registerDispatchInFlight = false;
     }
   },
 

@@ -323,6 +323,89 @@ describe('useAuthStore', () => {
       });
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
     });
+
+    // S-data-28 (finding phlix-mobile-data-040): MW-009 symmetry for the
+    // signup path. Double-tapping Register used to fan out into concurrent
+    // POST /auth/register round-trips with last-resolved-wins store state.
+    // Same shape as the login guard above: NO-OP on re-entry — the in-flight
+    // dispatch owns the outcome, while the suppressed call resolves to the
+    // go-silent 'authenticated' arm immediately (LoginScreen routes only
+    // 'pending' from the result; the gate transition rides the store update
+    // the first call performs).
+    it('re-entry guard: a second concurrent register() no-ops instead of double-dispatching', async () => {
+      let releaseRegister: (value: unknown) => void = () => {};
+      mockedAuthManager.register.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseRegister = resolve as (value: unknown) => void;
+          })
+      );
+
+      const first = useAuthStore
+        .getState()
+        .register('https://box.test:8096', 'alice', 'a@x.test', 'pw12345');
+      const second = useAuthStore
+        .getState()
+        .register('https://box.test:8096', 'alice', 'a@x.test', 'pw12345');
+
+      expect(mockedAuthManager.register).toHaveBeenCalledTimes(1);
+
+      // The suppressed arm is immediate: it resolves before the POST lands.
+      await expect(second).resolves.toEqual({ outcome: 'authenticated' });
+      expect(mockedAuthManager.register).toHaveBeenCalledTimes(1);
+
+      releaseRegister({
+        access_token: 'a',
+        refresh_token: 'r',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        user: mockUser,
+      });
+
+      // The in-flight call's outcome lands exactly as before…
+      await expect(first).resolves.toEqual({ outcome: 'authenticated' });
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+      expect(useAuthStore.getState().user).toEqual(mockUser);
+
+      // …and the guard unwinds: a later register dispatches again.
+      mockedAuthManager.register.mockResolvedValue({
+        status: 'pending',
+        message: 'Ask an admin to approve your account.',
+      });
+      const third = await useAuthStore
+        .getState()
+        .register('https://box.test:8096', 'bob', 'b@x.test', 'pw12345');
+      expect(mockedAuthManager.register).toHaveBeenCalledTimes(2);
+      expect(third).toEqual({
+        outcome: 'pending',
+        message: 'Ask an admin to approve your account.',
+      });
+    });
+
+    // The flag must unwind on the FAILURE path too — a rejected dispatch that
+    // left the guard set would permanently dead-key the Register button
+    // (the exact hazard the flag-comment pair documents).
+    it('re-entry guard: the flag unwinds after a failed register()', async () => {
+      mockedAuthManager.register.mockRejectedValueOnce(new Error('username taken'));
+      await expect(
+        useAuthStore
+          .getState()
+          .register('https://box.test:8096', 'alice', 'a@x.test', 'pw12345')
+      ).rejects.toThrow('username taken');
+
+      mockedAuthManager.register.mockResolvedValueOnce({
+        status: 'pending',
+        message: 'Ask an admin to approve your account.',
+      });
+      const result = await useAuthStore
+        .getState()
+        .register('https://box.test:8096', 'alice', 'a@x.test', 'pw12345');
+      expect(mockedAuthManager.register).toHaveBeenCalledTimes(2);
+      expect(result).toEqual({
+        outcome: 'pending',
+        message: 'Ask an admin to approve your account.',
+      });
+    });
   });
 
   describe('refreshMe', () => {
