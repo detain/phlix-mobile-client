@@ -15,7 +15,9 @@
  * via `POST /api/v1/me/servers/{id}/relay-token` (S2a, owner-gated) and expire
  * (default TTL 1h). The provider mints on demand, caches the plaintext with its
  * `expires_at`, and re-mints shortly before expiry — so a long-lived open
- * socket always re-presents a token that is still valid.
+ * socket always re-presents a token that is still valid. Concurrent mints
+ * coalesce into a single in-flight POST (S-data-13): N consumers racing
+ * past the expiry stamp the hub exactly once.
  *
  * Every failure returns `null` rather than throwing: the consumer treats a
  * missing token as "keep the socket closed" and the reconnect ladder re-reads
@@ -108,41 +110,25 @@ export function createHubRelayTokenProvider(
     cachedForUserId = null;
   };
 
-  // Review mobile__exploiter M6: the mint is a raw fetch BEYOND the three
-  // bannered seams and carries `Authorization: Bearer <hub JWT>`. Report the
-  // hub origin once at provider construction — the fourth ('hubApi') lane.
-  useConnectionSecurityStore.getState().mark('hubApi', hubUrl);
+  // S-data-13 (finding phlix-mobile-data-025): single-flight guard on the mint,
+  // mirroring the `refreshPromise` precedent in src/api/client.ts. The mint
+  // awaits (hub-pin read, then fetch) long before the cache is refilled, so N
+  // concurrent consumers past cache expiry — the reconnect ladder and the
+  // per-sync pending-command lane reading the same provider — each passed the
+  // fresh-cache check in the same tick and stamped the hub with N mint POSTs.
+  // While a mint is open, later consumers JOIN its promise instead of dialling.
+  // The memo is keyed on the mint's identity: with getUserId supplied, a
+  // consumer whose id differs from the in-flight mint's starts its own — the
+  // S-data-12 law (a token minted for A is never served to B) outranks sharing.
+  let inFlightMint: Promise<string | null> | null = null;
+  let inFlightForUserId: string | null = null;
 
-  return async (): Promise<string | null> => {
+  /** One mint attempt; every failure path returns null, never throws. */
+  const mint = async (
+    accessToken: string,
+    mintedFor: string | null
+  ): Promise<string | null> => {
     const nowSec = now();
-
-    // The session check comes BEFORE the cache: a signed-out user must not
-    // keep presenting a relay token minted under the old hub session. Sign-out
-    // (getAccessToken → null) clears the cache immediately.
-    const accessToken = getAccessToken();
-    if (!accessToken) {
-      invalidate();
-      return null;
-    }
-
-    // S-data-12 (finding phlix-mobile-data-002): identity binding, read beside
-    // the session check and BEFORE the cache. A scoped provider that cannot
-    // name its hub user fails closed (same shape as sign-out); a CHANGED id
-    // means the cached token belongs to the account we just left — evict it
-    // and fall through to a fresh mint under the new identity.
-    const mintedFor = getUserId ? getUserId() : null;
-    if (getUserId && mintedFor === null) {
-      invalidate();
-      return null;
-    }
-    if (getUserId && cachedToken !== null && mintedFor !== cachedForUserId) {
-      invalidate();
-    }
-
-    if (cachedToken !== null && nowSec < cachedExpiresAt - RE_MINT_LEAD_SECONDS) {
-      return cachedToken;
-    }
-
     try {
       // MOB-8: the hub JWT may ride ONLY to the hub that minted it.
       const pinnedHub = await getIssuedHubHost();
@@ -182,6 +168,62 @@ export function createHubRelayTokenProvider(
     } catch {
       invalidate();
       return null;
+    }
+  };
+
+  // Review mobile__exploiter M6: the mint is a raw fetch BEYOND the three
+  // bannered seams and carries `Authorization: Bearer <hub JWT>`. Report the
+  // hub origin once at provider construction — the fourth ('hubApi') lane.
+  useConnectionSecurityStore.getState().mark('hubApi', hubUrl);
+
+  return async (): Promise<string | null> => {
+    const nowSec = now();
+
+    // The session check comes BEFORE the cache: a signed-out user must not
+    // keep presenting a relay token minted under the old hub session. Sign-out
+    // (getAccessToken → null) clears the cache immediately.
+    const accessToken = getAccessToken();
+    if (!accessToken) {
+      invalidate();
+      return null;
+    }
+
+    // S-data-12 (finding phlix-mobile-data-002): identity binding, read beside
+    // the session check and BEFORE the cache. A scoped provider that cannot
+    // name its hub user fails closed (same shape as sign-out); a CHANGED id
+    // means the cached token belongs to the account we just left — evict it
+    // and fall through to a fresh mint under the new identity.
+    const mintedFor = getUserId ? getUserId() : null;
+    if (getUserId && mintedFor === null) {
+      invalidate();
+      return null;
+    }
+    if (getUserId && cachedToken !== null && mintedFor !== cachedForUserId) {
+      invalidate();
+    }
+
+    if (cachedToken !== null && nowSec < cachedExpiresAt - RE_MINT_LEAD_SECONDS) {
+      return cachedToken;
+    }
+
+    // S-data-13: a mint for this identity is already open — ride it.
+    if (inFlightMint !== null && inFlightForUserId === mintedFor) {
+      return inFlightMint;
+    }
+
+    const started = mint(accessToken, mintedFor);
+    inFlightMint = started;
+    inFlightForUserId = mintedFor;
+    try {
+      return await started;
+    } finally {
+      // Release the memo so a failed mint is never cached and a later
+      // consumer can start a fresh one. The identity-swap leg may have
+      // replaced the memo meanwhile — only clear our own flight.
+      if (inFlightMint === started) {
+        inFlightMint = null;
+        inFlightForUserId = null;
+      }
     }
   };
 }

@@ -298,4 +298,111 @@ describe('createHubRelayTokenProvider', () => {
     expect(await provider()).toBe('relay-token-1');
     expect(calls).toHaveLength(1);
   });
+
+  it('S-data-13: N concurrent consumers past cache expiry share ONE mint POST', async () => {
+    let nowSec = 1_900_000_000;
+    const { fetchImpl, calls } = makeFetch([
+      mintResponse({ token: 'relay-token-1', expires_at: 1_940_000_000 }),
+      mintResponse({ token: 'relay-token-2', expires_at: 2_040_000_000 }),
+    ]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => ACCESS_TOKEN,
+      fetchImpl,
+      now: () => nowSec,
+    });
+
+    expect(await provider()).toBe('relay-token-1'); // warm the cache (mint #1)
+    nowSec = 1_950_000_000; // past expiry — every consumer now needs a mint
+
+    // Promise.all enters all five synchronously up to their first await, so
+    // each passes the fresh-cache check before any mint completes: exactly
+    // ONE re-mint POST (mint #2) is shared by every consumer.
+    const tokens = await Promise.all([
+      provider(),
+      provider(),
+      provider(),
+      provider(),
+      provider(),
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(tokens).toEqual([
+      'relay-token-2',
+      'relay-token-2',
+      'relay-token-2',
+      'relay-token-2',
+      'relay-token-2',
+    ]);
+  });
+
+  it('S-data-13: concurrent consumers on an empty cache share ONE cold mint POST', async () => {
+    const { fetchImpl, calls } = makeFetch([mintResponse({ expires_at: 2_000_000_000 })]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => ACCESS_TOKEN,
+      fetchImpl,
+      now: () => 1_900_000_000,
+    });
+
+    const tokens = await Promise.all([provider(), provider(), provider()]);
+    expect(calls).toHaveLength(1);
+    expect(tokens).toEqual(['relay-token-1', 'relay-token-1', 'relay-token-1']);
+  });
+
+  it('S-data-13: a failed shared mint answers null to every joiner and is not memoized', async () => {
+    const { fetchImpl, calls } = makeFetch([
+      new Error('network down'),
+      mintResponse({ expires_at: 2_000_000_000 }),
+    ]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => ACCESS_TOKEN,
+      fetchImpl,
+      now: () => 1_900_000_000,
+    });
+
+    const batch = await Promise.all([provider(), provider(), provider()]);
+    expect(batch).toEqual([null, null, null]);
+    expect(calls).toHaveLength(1); // the joiners never stampeded the hub
+
+    // The failed promise was RELEASED, not cached: the next caller re-mints.
+    expect(await provider()).toBe('relay-token-1');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('S-data-13: an in-flight mint is shared only within its identity', async () => {
+    let identity: string | null = 'user-A';
+    const { fetchImpl, calls } = makeFetch([
+      mintResponse({ token: 'relay-token-A', expires_at: 2_000_000_000 }),
+      mintResponse({ token: 'relay-token-B', expires_at: 2_000_000_000 }),
+    ]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => ACCESS_TOKEN,
+      getUserId: () => identity,
+      fetchImpl,
+      now: () => 1_900_000_000,
+    });
+
+    const mintForA = provider(); // starts A's mint and suspends at its first await
+    identity = 'user-B'; // identity switches WHILE A's mint is still open
+    const mintForB = provider();
+
+    // B must NOT join A's mint: a token minted for A can never be served to B.
+    expect(await mintForA).toBe('relay-token-A');
+    expect(await mintForB).toBe('relay-token-B');
+    expect(calls).toHaveLength(2);
+
+    // Both bindings landed; a same-identity consumer is served from cache.
+    expect(await provider()).toBe('relay-token-B');
+    expect(calls).toHaveLength(2);
+  });
 });
