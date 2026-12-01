@@ -977,8 +977,17 @@ class SyncPlayService {
     }
     if (!endpoint) {
       // No lane without a credential — both listeners reject unauthenticated
-      // upgrades, so there is nothing to "try anyway" with.
+      // upgrades, so there is nothing to "try anyway" with. But EVERY null
+      // cause is transient (relay token not yet minted, hub session not yet
+      // hydrated, empty vault before a re-login), and the arm that abandons
+      // this dial used to abandon the ladder with it — a terminal 'error'
+      // with no auto-join when the condition cleared (review mobile__data
+      // 015). Now the UI still reads 'error' while scheduleReconnect's
+      // capped backoff keeps re-resolving — worst case the parked probe
+      // cadence, the same shape the budget-exhaustion arm already ratified
+      // (mobile__asphp M2). When the credential lands, the next tick dials.
       this.setConnectionState('error');
+      this.scheduleReconnect();
       return;
     }
 
@@ -1135,6 +1144,10 @@ class SyncPlayService {
    * M2/exploiter Info — hub Federation 229d3d1 shape): after the budget the
    * state reads 'error' for the UI, but a low-frequency PARK re-arm keeps
    * probing and restarts the fast ladder when a dial finally lands.
+   *
+   * Two legs share it (mobile__data 015): a socket close (handleClose) and a
+   * dial abandoned because endpoint resolution returned null — every null
+   * cause is transient state, so it must not dead-end the connection.
    */
   private scheduleReconnect(): void {
     this.stopReconnect();

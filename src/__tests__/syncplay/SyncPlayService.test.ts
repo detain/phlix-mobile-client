@@ -33,7 +33,7 @@ import { useHubStore } from '../../store/hubStore';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { secureStorage } from '../../services/SecureStorage';
 import { createHubRelayTokenProvider } from '../../hub/RelayTokenProvider';
-import { __resetRelayTokenProvidersForTests } from '../../syncplay/wsEndpoint';
+import { __resetRelayTokenProvidersForTests, setHubRelayIdentity } from '../../syncplay/wsEndpoint';
 import {
   SYNCPLAY_HOST_MISMATCH_CODE,
   SYNCPLAY_HOST_MISMATCH_MESSAGE,
@@ -221,6 +221,11 @@ afterAll(() => {
 
 beforeEach(() => {
   __resetRelayTokenProvidersForTests();
+  // Cold identity state: the committed relay resolver (0edd0fd) refuses to
+  // mint while hub identity is unbound. Production binds it in the real
+  // hubStore, which this suite mocks — start every test as signed-out and
+  // let relay tests bind explicitly (mirrors sign-in).
+  setHubRelayIdentity(null);
 });
 
 // ---------------------------------------------------------------------------
@@ -266,6 +271,9 @@ describe('SyncPlayService - Connection', () => {
       activeServerId: 'srv-9',
       session: { accessToken: 'hub-jwt', refreshToken: 'r', expiresAt: 0, userId: 'u' },
     });
+    // The resolver's identity guard reads module state the mocked hubStore
+    // never sets — bind it as the production store would on sign-in.
+    setHubRelayIdentity('u');
 
     const errorCallback = jest.fn();
     const stateChange = jest.fn();
@@ -301,6 +309,9 @@ describe('SyncPlayService - Connection', () => {
       activeServerId: 'srv-9',
       session: { accessToken: 'hub-jwt', refreshToken: 'r', expiresAt: 0, userId: 'u' },
     });
+    // The resolver's identity guard reads module state the mocked hubStore
+    // never sets — bind it as the production store would on sign-in.
+    setHubRelayIdentity('u');
 
     const errorCallback = jest.fn();
     syncPlayService.on('onError', errorCallback as any);
@@ -339,6 +350,9 @@ describe('SyncPlayService - Connection', () => {
       activeServerId: 'srv-9',
       session: { accessToken: 'hub-jwt', refreshToken: 'r', expiresAt: 0, userId: 'u' },
     });
+    // The resolver's identity guard reads module state the mocked hubStore
+    // never sets — bind it as the production store would on sign-in.
+    setHubRelayIdentity('u');
     useAuthStore.setState({ user: { id: 'u', username: 'ana', display_name: 'Ana' } });
 
     syncPlayService.connectWithRoom('sp_room9', 'member-999');
@@ -359,6 +373,9 @@ describe('SyncPlayService - Connection', () => {
       activeServerId: 'srv-9',
       session: { accessToken: 'hub-jwt', refreshToken: 'r', expiresAt: 0, userId: 'u' },
     });
+    // The resolver's identity guard reads module state the mocked hubStore
+    // never sets — bind it as the production store would on sign-in.
+    setHubRelayIdentity('u');
 
     useAuthStore.setState({ user: { id: 'u', username: 'ana-lima' } });
     syncPlayService.connectWithRoom('sp_room10', 'member-999');
@@ -576,6 +593,91 @@ describe('SyncPlayService - Reconnect ladder', () => {
 
     randomSpy.mockRestore();
     syncPlayService.off('onConnectionStateChange');
+  });
+
+  // ── S-data-15 (review mobile__data 015) ──────────────────────────────────
+  // A null endpoint resolution is TRANSIENT state (no vault JWT, no hub
+  // session, relay token not yet minted), not a verdict. The arm used to
+  // dead-end in 'error' with no retry — the group never auto-joined when the
+  // credential landed. Now: 'error' still shows on the rail, but the capped
+  // ladder keeps re-resolving, and a credential that arrives mid-outage is
+  // picked up by the next tick.
+  it('null endpoint resolution keeps probing on the ladder instead of dead-ending (mobile__data 015)', async () => {
+    // Empty vault for the direct lane → resolveSyncPlayWsEndpoint returns
+    // null (never constructs a socket).
+    mockSecureStorage.getAccessToken.mockResolvedValue(null);
+
+    const stateChange = jest.fn();
+    syncPlayService.on('onConnectionStateChange', stateChange as any);
+    // Deterministic jitter: 0.5 → delay = ceiling·¾ exactly.
+    const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+
+    syncPlayService.connect('member-123');
+    await pump();
+
+    // The tokenless-dial law is UNCHANGED: no socket is ever constructed.
+    expect(MockWebSocket.builds).toBe(0);
+    // The UI rail stays honest about the failure...
+    expect(stateChange).toHaveBeenLastCalledWith('error');
+    // ...but each ladder tick re-reads the vault: resolution is retried.
+    const vaultReads = () => mockSecureStorage.getAccessToken.mock.calls.length;
+    expect(vaultReads()).toBe(1);
+
+    // Fast ladder: attempt n ceiling 1000·2^(n-1) · ¾ → 750/1500/3000/6000/
+    // 12000 ms, five retries past the initial dial.
+    for (const [wait, expectedReads] of [[750, 2], [1500, 3], [3000, 4], [6000, 5], [12000, 6]] as const) {
+      jest.advanceTimersByTime(wait - 1);
+      await pump();
+      expect(vaultReads()).toBe(expectedReads - 1); // not yet
+      jest.advanceTimersByTime(1);
+      await pump();
+      expect(vaultReads()).toBe(expectedReads);
+      expect(MockWebSocket.builds).toBe(0);
+    }
+
+    // Budget spent (5 attempts) → the parked cadence keeps probing at 60 s
+    // instead of terminating: the same never-dead-end law as the drop ladder.
+    jest.advanceTimersByTime(59_999);
+    await pump();
+    expect(vaultReads()).toBe(6); // the park tick has NOT fired yet
+    jest.advanceTimersByTime(1);
+    await pump();
+    expect(vaultReads()).toBe(7);
+
+    // The credential LANDS (re-login / session hydration). The parked dial
+    // restarted the fast ladder (attempts reset to 0), so the next tick is
+    // 750 ms away — and it DIALS with the bearer carrier.
+    mockSecureStorage.getAccessToken.mockResolvedValue(DIRECT_JWT);
+    jest.advanceTimersByTime(750);
+    await pump();
+    expect(MockWebSocket.builds).toBe(1);
+    expect(MockWebSocket.lastProtocols).toEqual(['bearer', DIRECT_JWT]);
+
+    randomSpy.mockRestore();
+    syncPlayService.off('onConnectionStateChange');
+  });
+
+  // A no-server-root cold configuration (effectiveServerUrl '') resolves to
+  // null the same way — and now rides the same ladder instead of a terminal
+  // 'error'. This pins that the retry loop survives a config that becomes
+  // valid mid-flight.
+  it('null endpoint from an empty server root re-dials once the root is configured (mobile__data 015)', async () => {
+    setupMocks({ effectiveServerUrl: '' });
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+
+    syncPlayService.connect('member-123');
+    await pump();
+    expect(MockWebSocket.builds).toBe(0);
+
+    // The server URL is entered in Settings while the ladder is already
+    // stepping; the very next tick must pick it up and dial.
+    setupMocks();
+    jest.advanceTimersByTime(750);
+    await pump();
+    expect(MockWebSocket.builds).toBe(1);
+    expect(MockWebSocket.lastUrl).toBe('wss://192.168.1.100:8097/api/v1/syncplay/ws');
+
+    (Math.random as jest.Mock).mockRestore();
   });
 });
 
