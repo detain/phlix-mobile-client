@@ -1273,26 +1273,6 @@ const PlayerScreen: React.FC = () => {
     }
   };
 
-  // TODO(E3): wire these discrete play/pause handlers + SkipButton overlay.
-  // Retained as the player-completion entry points; not referenced yet.
-  const _handlePlay = () => {
-    dispatchPlayerCommand(playerRef, 'play');
-    setIsPlaying(true);
-    playerSetIsPlaying(true);
-    if (isHost) {
-      syncPlayService.sendPlay(toSyncPlayPositionMs(currentTime));
-    }
-  };
-
-  const _handlePause = () => {
-    dispatchPlayerCommand(playerRef, 'pause');
-    setIsPlaying(false);
-    playerSetIsPlaying(false);
-    if (isHost) {
-      syncPlayService.sendPause(toSyncPlayPositionMs(currentTime));
-    }
-  };
-
   /**
    * THE single seek choke point — every seek surface (the M-MOBILE-13 scrub bar
    * commit, the ±15 buttons, SkipButton intro/outro jumps) lands here, so the
