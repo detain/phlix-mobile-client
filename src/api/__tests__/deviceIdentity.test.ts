@@ -76,20 +76,48 @@ describe('deviceIdentity', () => {
       );
     });
 
-    it('falls back to temp id on AsyncStorage failure', async () => {
-      // Force an error on first getItem call
-      (AsyncStorage.getItem as jest.Mock).mockRejectedValueOnce(
-        new Error('storage error')
+    // S-data-27 (phlix-mobile-data-037): a read failure must hand back the
+    // TEMP id for THAT CALL ONLY — it must never be cached, so the next call
+    // re-reads disk and persists the real id. Needs a fresh module instance:
+    // the shared module cache from the earlier tests in this file would
+    // short-circuit getDeviceId before any getItem could be failed.
+    it('read failure returns TEMP for that call only; next call re-reads and persists the real id', async () => {
+      jest.resetModules();
+      // Re-require AFTER the reset: jest re-runs the mock factory, and the
+      // fresh deviceIdentity instance below shares this same fresh mock.
+      const storage = require('@react-native-async-storage/async-storage');
+      const deviceIdentity = jest.requireActual('../deviceIdentity');
+
+      (storage.getItem as jest.Mock).mockRejectedValueOnce(
+        new Error('disk failure')
       );
 
-      const { getDeviceId } = getDeviceIdModule();
-      const id = await getDeviceId();
-
-      // Should still return an id (temp fallback)
-      expect(id).toBeDefined();
-      expect(id).toMatch(
+      const tempId = await deviceIdentity.getDeviceId();
+      // The failed call still answers with a usable id (temp fallback)...
+      expect(tempId).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
       );
+      // ...but nothing was persisted from it.
+      expect(await storage.getItem('phlix_device_id')).toBeNull();
+
+      // The temp id was NOT cached: the next call re-reads disk, generates
+      // the real id, and persists it. (If the temp id were cached — the old
+      // defect — this would return `tempId` and persist nothing.)
+      const realId = await deviceIdentity.getDeviceId();
+      expect(realId).not.toBe(tempId);
+      expect(realId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      );
+      expect(await storage.getItem('phlix_device_id')).toBe(realId);
+      expect(
+        (storage.setItem as jest.Mock).mock.calls.filter(
+          (call) => call[0] === 'phlix_device_id'
+        )
+      ).toHaveLength(1);
+
+      // From then on the real id is cached, async and sync alike.
+      expect(await deviceIdentity.getDeviceId()).toBe(realId);
+      expect(deviceIdentity.getCachedDeviceId()).toBe(realId);
     });
   });
 

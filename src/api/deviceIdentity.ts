@@ -84,6 +84,8 @@ let resolvePromise: Promise<string> | null = null;
 /**
  * Resolve the persisted device id, generating + persisting one on first call.
  * Idempotent: concurrent callers share a single AsyncStorage round-trip.
+ * A failed round-trip returns the temp id WITHOUT caching it, so the next
+ * call retries the disk read and persists the real id.
  */
 export const getDeviceId = async (): Promise<string> => {
   if (cachedDeviceId) {
@@ -105,8 +107,11 @@ export const getDeviceId = async (): Promise<string> => {
       cachedDeviceId = fresh;
       return fresh;
     } catch {
-      // AsyncStorage failure: fall back to the in-memory temp id for this run.
-      cachedDeviceId = TEMP_DEVICE_ID;
+      // AsyncStorage failure: hand the caller the in-memory temp id for THIS
+      // call only. Do NOT cache it — caching would pin the temp id for the
+      // life of the process, so one transient disk failure at boot would
+      // permanently shadow the real id (the next call must re-read disk and
+      // generate + persist the real one). phlix-mobile-data-037.
       return TEMP_DEVICE_ID;
     } finally {
       resolvePromise = null;
