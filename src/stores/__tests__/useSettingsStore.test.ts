@@ -378,13 +378,24 @@ describe('useSettingsStore', () => {
       // Pre-cure, flipping Notifications OFF mid-play left the pinned
       // "Now Playing" banner up: the player's update path early-returns on
       // the setting, so its dismiss arms never ran. The OFF intent itself
-      // must cancel it. Window = the switch's onValueChange body.
+      // must cancel it. S-ui-22 re-anchored the window: the old inline
+      // onValueChange body became the handleNotificationsToggle handler, so
+      // the window is that whole handler (up to the next component-level
+      // const declaration). The old '} else {' law keeps its meaning in the
+      // early-return shape as `if (!next) {`: the OFF intent gates the arm,
+      // and the cancel call rides inside that gate ahead of its early
+      // `return;` — proving the cancel is OFF-only, never unconditional.
+      const handler = screen.indexOf('const handleNotificationsToggle');
+      expect(handler).toBeGreaterThan(-1);
       const arm = screen.slice(
-        screen.indexOf('setEnableNotifications(next);'),
-        screen.indexOf('trackColor', screen.indexOf('setEnableNotifications(next);')),
+        handler,
+        screen.indexOf('\n  const ', handler + 1),
       );
-      expect(arm).toContain('} else {');
-      expect(arm).toContain('notificationService.cancelPlaybackNotification()');
+      const gateAt = arm.indexOf('if (!next) {');
+      expect(gateAt).toBeGreaterThanOrEqual(0);
+      const offArm = arm.slice(gateAt, arm.indexOf('return;', gateAt));
+      expect(offArm).toContain('setEnableNotifications(false);');
+      expect(offArm).toContain('notificationService.cancelPlaybackNotification();');
     });
   });
 });
