@@ -2,6 +2,8 @@
 
 This document provides technical documentation for developers working on Phlix Mobile.
 
+> Estate shorthand used below (wire law, lane, venue, mint, rails) is defined in the README's *Reading the docs* glossary — see [README.md](README.md#reading-the-docs).
+
 ## Architecture Overview
 
 Phlix Mobile follows a **modular architecture** with clear separation of concerns:
