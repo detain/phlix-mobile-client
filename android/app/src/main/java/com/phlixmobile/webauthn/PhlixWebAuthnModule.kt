@@ -32,8 +32,10 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class PhlixWebAuthnModule(
@@ -41,6 +43,22 @@ class PhlixWebAuthnModule(
 ) : ReactContextBaseJavaModule(reactContext) {
 
     override fun getName(): String = "PhlixWebAuthn"
+
+    // Ceremonies run on ONE module-held scope tied to the reactContext lifecycle:
+    // RN calls invalidate() when the context is torn down, and the held Job is
+    // cancelled there. A scope created ad-hoc per call (CoroutineScope(...).launch)
+    // would be an orphan — nothing ever cancels it, so a pending Credential
+    // Manager ceremony keeps running after the host/activity is gone and can
+    // resolve its promise against a dead bridge.
+    private val ceremonyJob = Job()
+    private val ceremonyScope = CoroutineScope(Dispatchers.Main + ceremonyJob)
+
+    override fun invalidate() {
+        // Tear down with the reactContext: cancel in-flight ceremonies instead of
+        // letting them outlive the bridge.
+        ceremonyJob.cancel()
+        super.invalidate()
+    }
 
     private val credentialManager: CredentialManager by lazy {
         CredentialManager.create(reactContext)
@@ -66,7 +84,7 @@ class PhlixWebAuthnModule(
             requestJson = optionsJson
         )
 
-        CoroutineScope(Dispatchers.Main).launch {
+        ceremonyScope.launch {
             try {
                 val response = credentialManager.createCredential(
                     context = activity,
@@ -77,6 +95,10 @@ class PhlixWebAuthnModule(
                 promise.resolve(response.registrationResponseJson)
             } catch (e: CreateCredentialCancellationException) {
                 promise.reject("user_canceled", "Passkey prompt was cancelled.", e)
+            } catch (e: CancellationException) {
+                // Scope cancelled with the reactContext (invalidate()): nothing
+                // left to resolve against; rethrow so structured cancellation works.
+                throw e
             } catch (e: CreateCredentialException) {
                 promise.reject("ceremony_failed", e.message ?: "Passkey registration failed.", e)
             } catch (e: Exception) {
@@ -100,7 +122,7 @@ class PhlixWebAuthnModule(
             credentialOptions = listOf(option)
         )
 
-        CoroutineScope(Dispatchers.Main).launch {
+        ceremonyScope.launch {
             try {
                 val response: GetCredentialResponse = credentialManager.getCredential(
                     context = activity,
@@ -119,6 +141,10 @@ class PhlixWebAuthnModule(
                 }
             } catch (e: GetCredentialCancellationException) {
                 promise.reject("user_canceled", "Passkey prompt was cancelled.", e)
+            } catch (e: CancellationException) {
+                // Scope cancelled with the reactContext (invalidate()): nothing
+                // left to resolve against; rethrow so structured cancellation works.
+                throw e
             } catch (e: GetCredentialException) {
                 promise.reject("ceremony_failed", e.message ?: "Passkey authentication failed.", e)
             } catch (e: Exception) {
