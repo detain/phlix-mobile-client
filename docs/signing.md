@@ -45,7 +45,10 @@ If you have a certificate on another Mac, export it:
 
 ```bash
 # Export from Keychain Access
-security export -k "Apple Distribution: Your Name (TEAMID)" -t identity -f pkcs12 -o cert.p12
+# security(1) grammar: -k takes the KEYCHAIN path (optional — omit to search
+# the default keychain list), the identity is selected with -s, and the class
+# passed to -t is 'identities'.
+security export -k ~/Library/Keychains/login.keychain -t identities -s "Apple Distribution: Your Name (TEAMID)" -f pkcs12 -o cert.p12
 ```
 
 To import a certificate on a new machine:
