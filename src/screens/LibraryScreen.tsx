@@ -91,7 +91,12 @@ const LibraryScreen: React.FC = () => {
   const loadLibraries = async () => {
     try {
       setError(null);
-      const libs = await libraryManager.getLibraries().catch(() => []);
+      // M-MOBILE-02 (phlix-mobile-ui-029): NO inline `.catch(() => [])` here.
+      // It swallowed every libraries failure into an empty array, made the
+      // outer setError below dead code for this path, and a server hiccup
+      // read as "you have no libraries". A rejection now falls into the
+      // catch and the render shows the ErrorView retry arm instead.
+      const libs = await libraryManager.getLibraries();
       setLibraries(libs);
       // Auto-select the first BROWSABLE library — music + photo libs route to
       // their dedicated screens on tap and have no items grid (E9a/E9b).
