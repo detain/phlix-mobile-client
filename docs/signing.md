@@ -240,7 +240,9 @@ When you are ready to wire CI to sign builds automatically:
 > step reverses the `default-keychain`/search-list changes on self-hosted
 > runners. Honest framing, same posture as the `CODE_SIGNING_ALLOWED=NO`
 > note above: this recipe is **not exercised by this repository's CI today**
-> (both `build-ios.yml` invocations are compile gates only, `:67,:141`) and
+> (all three `build-ios.yml` compile legs — steps 'Build iOS (Debug)',
+> 'Build iOS (Release)', 'Build iOS (Release, device slice, unsigned)' — pass
+> `CODE_SIGNING_ALLOWED=NO` and sign nothing) and
 > could not be executed for verification in this environment (macOS-only;
 > no runner available), so validate it on a Mac before trusting a signed
 > release build to it.<!-- S-mobile-once-48 -->
