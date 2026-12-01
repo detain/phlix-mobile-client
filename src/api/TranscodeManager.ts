@@ -58,7 +58,9 @@ class TranscodeManager {
    * `master_url`/`hls_url` come back ABSOLUTE + signed. `dash_url` is always
    * present as `string | null` — server S59 restored it (signed
    * `/dash/{job}/manifest.mpd` when the job published a manifest, null for an
-   * mpegts job; see `TranscodeJob`).
+   * mpegts job; see `TranscodeJob`). A server may also report the optional
+   * `playlist_ready` here (data-041); `prepare()` uses it to skip the first
+   * poll when present, and treats its absence as "not ready yet".
    */
   async startTranscode(itemId: string, profile?: string): Promise<TranscodeJob> {
     const params = profile ? { profile } : undefined;
@@ -160,7 +162,10 @@ class TranscodeManager {
         }
       };
 
-      // Kick off: start the job, then poll. A reused/already-ready job short-circuits.
+      // Kick off: start the job, then poll. A reused/already-ready job
+      // short-circuits, and so does one whose start response already reports
+      // `playlist_ready: true` (data-041) — no forced first poll. An absent
+      // field keeps the poll path (current servers never send it at start).
       void (async () => {
         try {
           const job = await this.startTranscode(itemId, opts.profile);
@@ -173,7 +178,7 @@ class TranscodeManager {
             reject(new Error('Transcode failed'));
             return;
           }
-          if (isReady(job.status, false)) {
+          if (isReady(job.status, job.playlist_ready === true)) {
             finishReady(job.master_url, job.subtitles);
             return;
           }

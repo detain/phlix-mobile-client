@@ -169,6 +169,18 @@ export interface TranscodeJob {
    * master). See `@phlix/contracts` `Rendition`.
    */
   variants?: Rendition[] | null;
+  /**
+   * Ready-before-complete fast path (phlix-mobile-data-041): a server that has
+   * the master playlist on disk when the job-creation response is built can
+   * report `playlist_ready: true` here, and `TranscodeManager.prepare()` then
+   * begins playback immediately instead of forcing the first status poll.
+   * OPTIONAL by contract: phlix-server's start response carries readiness only
+   * on `GET /transcode/{job}/status` (`TranscodeStatus.playlist_ready`), and
+   * `@phlix/contracts` `TranscodeStartResponse` has no such key — an absent
+   * field means "not known ready at start" and keeps today's poll path, so
+   * old and current servers stay honest without a server leg landing first.
+   */
+  playlist_ready?: boolean;
 }
 
 /**

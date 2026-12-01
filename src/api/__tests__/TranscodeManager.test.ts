@@ -128,6 +128,39 @@ describe('TranscodeManager', () => {
       expect(mockedClient.get).not.toHaveBeenCalled();
     });
 
+    // data-041: the start arm must thread the optional `playlist_ready` from
+    // the job-creation response into the readiness check instead of hardcoding
+    // false — a ready-before-complete server begins playback with no poll.
+    it('begins immediately when the start response reports playlist_ready (no forced first poll)', async () => {
+      mockedClient.post.mockResolvedValue(
+        makeJob({ status: 'encoding', playlist_ready: true }),
+      );
+
+      const { promise } = transcodeManager.prepare('m1', { pollIntervalMs: 1000 });
+      await jest.runOnlyPendingTimersAsync();
+      const result = await promise;
+
+      expect(result.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+      expect(mockedClient.get).not.toHaveBeenCalled();
+    });
+
+    it('keeps the poll path when the start response omits playlist_ready (current servers)', async () => {
+      // `makeJob` carries no `playlist_ready` key — exactly what the live
+      // phlix-server start response sends today; the absent field must NOT
+      // short-circuit, and the first status poll still drives readiness.
+      mockedClient.post.mockResolvedValue(makeJob({ status: 'encoding' }));
+      mockedClient.get.mockResolvedValueOnce(
+        makeStatus({ status: 'ready', playlist_ready: true }),
+      );
+
+      const { promise } = transcodeManager.prepare('m1', { pollIntervalMs: 1000 });
+      await jest.runOnlyPendingTimersAsync();
+      const result = await promise;
+
+      expect(mockedClient.get).toHaveBeenCalledTimes(1);
+      expect(result.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+    });
+
     it('polls status until playlist_ready, then resolves with master + subtitles', async () => {
       mockedClient.post.mockResolvedValue(makeJob({ status: 'encoding' }));
       mockedClient.get
