@@ -91,6 +91,73 @@ describe('downloadStore', () => {
       const taskId = await store.addDownload(makeItem({ id: 'item-1' }), '1080p');
       expect(useDownloadStore.getState().tasks[taskId].quality).toBe('1080p');
     });
+
+    // phlix-mobile-data-036 — 'failed' rows are covered by the dedupe: the
+    // retryable row is revived in place (retryDownload's shape) and no second
+    // row can ever be appended for the same item.
+    it('revives a failed row in place instead of appending a second row', async () => {
+      const item = makeItem({ id: 'item-1' });
+      const taskId = await useDownloadStore.getState().addDownload(item);
+      useDownloadStore.setState((state) => ({
+        tasks: {
+          ...state.tasks,
+          [taskId]: {
+            ...state.tasks[taskId],
+            status: 'failed' as const,
+            error: 'Network timeout',
+            progress: 0.5,
+            downloadedBytes: 250000,
+            resumeOffset: 250000,
+          },
+        },
+      }));
+
+      const again = await useDownloadStore.getState().addDownload(item);
+      const tasks = useDownloadStore.getState().tasks;
+      expect(again).toBe(taskId);
+      expect(Object.keys(tasks)).toEqual([taskId]);
+      const revived = tasks[taskId];
+      expect(revived.status).toBe('queued');
+      expect(revived.error).toBeUndefined();
+      expect(revived.progress).toBe(0);
+      expect(revived.downloadedBytes).toBe(0);
+      expect(revived.resumeOffset).toBeUndefined();
+
+      // The revival reaches disk like every other mutation of the map:
+      // the addDownload contract has always awaited persistTasks().
+      const stored = JSON.parse((await AsyncStorage.getItem('phlix_downloads_v2')) as string);
+      expect(stored[taskId].status).toBe('queued');
+    });
+
+    // Predicate-parity with DownloadService.startDownload (data-036): the
+    // pass-through set is exactly queued/downloading/paused — in-flight rows
+    // are handed back untouched (no revival, no second row).
+    it.each(['downloading', 'paused'] as const)(
+      'reuses a %s row untouched (store guard equals service predicate)',
+      async (status) => {
+        useDownloadStore.setState({
+          tasks: { 'task-1': makeTask({ id: 'task-1', itemId: 'item-1', status }) },
+        });
+        const again = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-1' }));
+        const tasks = useDownloadStore.getState().tasks;
+        expect(again).toBe('task-1');
+        expect(Object.keys(tasks)).toEqual(['task-1']);
+        expect(tasks['task-1'].status).toBe(status);
+      },
+    );
+
+    // ...and terminal completed/cancelled rows block nothing on either side of
+    // the pair, so a genuinely new request still gets a fresh row.
+    it('still appends a fresh row after a cancelled row (cancelled excluded on both sides)', async () => {
+      useDownloadStore.setState({
+        tasks: { 'task-1': makeTask({ id: 'task-1', itemId: 'item-1', status: 'cancelled' }) },
+      });
+      const again = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-1' }));
+      const tasks = useDownloadStore.getState().tasks;
+      expect(again).not.toBe('task-1');
+      expect(Object.keys(tasks).length).toBe(2);
+      expect(tasks[again].status).toBe('queued');
+    });
   });
 
   describe('removeDownload', () => {

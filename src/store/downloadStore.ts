@@ -103,6 +103,16 @@ export interface DownloadTask {
   resumeOffset?: number;
 }
 
+/**
+ * phlix-mobile-data-036 — the single retry shape shared by `retryDownload`
+ * and the failed-row arm of `addDownload`: a failed task re-enters the queue
+ * from zero with its error and half-progress bytes cleared, so the two revival
+ * paths can never drift apart.
+ */
+function requeuedFrom(task: DownloadTask): DownloadTask {
+  return { ...task, status: 'queued', progress: 0, downloadedBytes: 0, error: undefined, resumeOffset: undefined };
+}
+
 interface DownloadState {
   tasks: Record<string, DownloadTask>;
   queue: { id: string; maxConcurrent: number; currentDownloadIds: string[] };
@@ -157,11 +167,27 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
   addDownload: async (item: MediaItem, quality = 'original') => {
     const { tasks } = get();
+    // phlix-mobile-data-036 — the pass-through guard predicate now equals
+    // DownloadService.startDownload's exactly: a row is 'existing' while it is
+    // queued/downloading/paused, and completed/cancelled rows never block a
+    // fresh add. 'failed' used to sit in this branch, which dead-ended the
+    // service path for a retryable item: the service lets failed rows through
+    // its guard, the store then handed the untouched failed row back, and
+    // nothing re-entered the queue. 'failed' is now covered by the dedupe
+    // below — the row is revived in place (retryDownload's own shape via
+    // requeuedFrom), so a retryable item can never append a second row.
     const existing = Object.values(tasks).find(
-      (t) => t.itemId === item.id && t.status !== 'completed' && t.status !== 'cancelled'
+      (t) => t.itemId === item.id && t.status !== 'completed' && t.status !== 'cancelled' && t.status !== 'failed'
     );
     if (existing) {
       return existing.id;
+    }
+
+    const failed = Object.values(tasks).find((t) => t.itemId === item.id && t.status === 'failed');
+    if (failed) {
+      set((state) => ({ tasks: { ...state.tasks, [failed.id]: requeuedFrom(failed) }, error: null }));
+      await get().persistTasks();
+      return failed.id;
     }
 
     const taskId = `dl_${item.id}_${Date.now()}`;
@@ -221,12 +247,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   retryDownload: (taskId: string) => {
     const task = get().tasks[taskId];
     if (task && task.status === 'failed') {
-      set((state) => ({
-        tasks: {
-          ...state.tasks,
-          [taskId]: { ...task, status: 'queued', progress: 0, downloadedBytes: 0, error: undefined, resumeOffset: undefined },
-        },
-      }));
+      set((state) => ({ tasks: { ...state.tasks, [taskId]: requeuedFrom(task) } }));
       get().persistTasks();
     }
   },
