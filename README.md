@@ -226,26 +226,28 @@ No configuration is required to start: the app defaults to
 ```env
 PHLIX_BASE_URL=http://192.168.1.10:8096
 PHLIX_SYNCPLAY_WS_PORT=8097
+PHLIX_HUB_RELAY_PORT=8804
 ```
 
 Three facts about this file, from how the code consumes it
-(`src/api/client.ts`, `src/syncplay/wsEndpoint.ts`):
+(`src/api/client.ts`, `src/syncplay/wsEndpoint.ts`, `src/syncplay/hubRelay.ts`):
 
-- Both keys are read at **native build time** by react-native-config,
+- All three keys are read at **native build time** by react-native-config,
   so after changing them you must rebuild the app (`npm run android` / a fresh
   Xcode build) — reloading Metro is not enough. The module is already wired
   on both platforms (`dotenv.gradle` in `android/app/build.gradle`, the
   autolinked pod on iOS), so `npm ci --allow-git=all` + `pod install` is all
   it takes.
-  These are the only two keys the app reads; `.env` is git-ignored, but
+  These are the only keys the app reads; `.env` is git-ignored, but
   anything in it ships inside the app bundle unencrypted — put no secrets
   there.
 - `PHLIX_SYNCPLAY_WS_PORT` overrides the port the **direct-mode** SyncPlay
   WebSocket dials (default `8097`; a malformed value falls back to the
-  default). Asymmetry to know when self-hosting: the hub **relay** port is
-  the compiled constant `8804` (`HUB_SYNC_PLAY_PORT` in
-  `src/syncplay/hubRelay.ts`) with no env override — remapping it requires a
-  code change.
+  default), and `PHLIX_HUB_RELAY_PORT` overrides the **hub relay** port the
+  same way (default `8804`, the `HUB_SYNC_PLAY_PORT` constant in
+  `src/syncplay/hubRelay.ts`; resolved by `hubRelayPort()`, which accepts a
+  value only if it parses as a valid TCP port `1..65535` and otherwise falls
+  back to the default).
 - The `PHLIX_BASE_URL` value is the server **root**: the client appends
   `/api/v1` to every request, so leave that suffix off.
 
