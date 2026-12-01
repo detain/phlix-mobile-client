@@ -23,6 +23,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class PhlixDownloaderModule(
@@ -43,6 +44,15 @@ class PhlixDownloaderModule(
     // taskId -> control flags for the running download thread.
     private val controls = ConcurrentHashMap<String, Control>()
 
+    // Listener gate — Android counterpart to the iOS module's RCTEventEmitter
+    // startObserving/stopObserving -> `hasListeners` flag
+    // (ios/LocalPods/PhlixPlayer/PhlixDownloader.swift). RN's
+    // NativeEventEmitter calls addListener(eventName) once per JS
+    // subscription and removeListeners(count) as subscriptions are torn
+    // down; counting them here yields the same hasListeners semantics, so
+    // EVENT_* emits stay gated identically on both platforms.
+    private val listenerCount = AtomicInteger(0)
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -62,6 +72,12 @@ class PhlixDownloaderModule(
     }
 
     private fun emit(name: String, body: WritableMap) {
+        // Contract symmetry with iOS (PhlixDownloader.swift emit helper:
+        // `guard hasListeners else { return }`). Frames produced while no JS
+        // listener is observing are dropped on both platforms.
+        if (listenerCount.get() <= 0) {
+            return
+        }
         reactContext
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit(name, body)
@@ -203,10 +219,21 @@ class PhlixDownloaderModule(
         }
     }
 
-    // Required for RN's NativeEventEmitter on Android (no-op listener counters).
+    // Required for RN's NativeEventEmitter on Android. These are the
+    // module-side hooks equivalent to iOS RCTEventEmitter's
+    // startObserving/stopObserving overrides: the JS layer (DownloadService
+    // -> NativeEventEmitter.addListener) drives them as subscriptions come
+    // and go, and emit() gates on the resulting count (hasListeners parity,
+    // phlix-mobile-native-031).
     @ReactMethod
-    fun addListener(eventName: String) { /* no-op: events are fire-and-forget */ }
+    fun addListener(eventName: String) {
+        listenerCount.incrementAndGet()
+    }
 
     @ReactMethod
-    fun removeListeners(count: Int) { /* no-op */ }
+    fun removeListeners(count: Int) {
+        // Decrement by the reported count, floored at zero so a stray
+        // removeListeners can never drive the gate negative.
+        listenerCount.updateAndGet { (it - count).coerceAtLeast(0) }
+    }
 }
