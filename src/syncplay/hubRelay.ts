@@ -404,7 +404,17 @@ export function openHubRelayConnection(config: HubRelayConfig): void {
   // open would deliver the new config's frames to the old socket and leak it.
   if (hubWs) {
     stopHubPingLoop(); // the superseded socket's watchdog dies with it
+    // S-data-16 (phlix-mobile-data-017): the full four-handler detach that
+    // handleHubRelayBackground already practises. Nulling only onclose left
+    // onmessage alive — its closure reads the MODULE-level hubConfig, which
+    // is reassigned below, so a late frame from the retired endpoint sailed
+    // through both the null-guard and the cross-server check against the NEW
+    // config and delivered to the new consumer. A late onopen likewise reset
+    // the ladder counter and armed a ping cadence driving the current socket.
+    hubWs.onopen = null;
+    hubWs.onmessage = null;
     hubWs.onclose = null;
+    hubWs.onerror = null;
     hubWs.close();
     hubWs = null;
   }
@@ -600,7 +610,15 @@ export function closeHubRelayConnection(): void {
     hubReconnectTimer = null;
   }
   if (hubWs) {
+    // S-data-16 (phlix-mobile-data-017): full detach, mirroring the
+    // background/rebind teardown. A frame or handshake event that races the
+    // close must mutate nothing: with only onclose nulled, a late onopen on
+    // the retired pipe still reset the attempt counter and armed the ping
+    // cadence on a lane whose intent this call has just cancelled.
+    hubWs.onopen = null;
+    hubWs.onmessage = null;
     hubWs.onclose = null;
+    hubWs.onerror = null;
     hubWs.close();
     hubWs = null;
   }

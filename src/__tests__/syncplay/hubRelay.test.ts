@@ -588,6 +588,115 @@ describe('openHubRelayConnection — rebinding identity (review mobile__secnet m
   });
 });
 
+// ── S-data-16 (phlix-mobile-data-017): full four-handler teardown ─────────────
+// The background/zombie/foreground-rec-b teardowns already detached all four
+// handlers; the rebind path and closeHubRelayConnection nulled only onclose.
+// The retired socket's onmessage closure reads the MODULE-level hubConfig —
+// after a rebind that variable holds the NEW config, so a late frame from the
+// retired endpoint passed the null-guard AND the cross-server check and drove
+// the new consumer; a late onopen re-armed the watchdog against the current
+// socket. Law: once a socket is retired (rebind or close), NOTHING it delivers
+// may mutate any state.
+describe('S-data-16 — retired sockets mutate nothing', () => {
+  const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
+    serverId: 'srv-1',
+    hubBaseUrl: 'http://127.0.0.1:8800',
+    tokenProvider: () => 'relay-token-1',
+    onPendingCommand: jest.fn(),
+    ...over,
+  });
+
+  it('a server-id rebind detaches all four handlers on the superseded socket', () => {
+    openHubRelayConnection(config({ serverId: 'srv-1' }));
+    const first = socket();
+    openHubRelayConnection(config({ serverId: 'srv-2' }));
+    expect(first.onopen).toBeNull();
+    expect(first.onmessage).toBeNull();
+    expect(first.onclose).toBeNull();
+    expect(first.onerror).toBeNull();
+    expect(first.closed).toBe(true);
+  });
+
+  it('a hubBaseUrl rebind detaches all four handlers too (m6 pair identity)', () => {
+    openHubRelayConnection(config());
+    const first = socket();
+    openHubRelayConnection(config({ hubBaseUrl: 'http://hub.example:8800' }));
+    expect(first.onopen).toBeNull();
+    expect(first.onmessage).toBeNull();
+    expect(first.onclose).toBeNull();
+    expect(first.onerror).toBeNull();
+    expect(first.closed).toBe(true);
+  });
+
+  it('closeHubRelayConnection detaches all four handlers', () => {
+    openHubRelayConnection(config());
+    const ws = socket();
+    closeHubRelayConnection();
+    expect(ws.onopen).toBeNull();
+    expect(ws.onmessage).toBeNull();
+    expect(ws.onclose).toBeNull();
+    expect(ws.onerror).toBeNull();
+    expect(ws.closed).toBe(true);
+  });
+
+  it('a late frame on a superseded socket delivers nothing to the new config', () => {
+    const oldCommand = jest.fn();
+    const newCommand = jest.fn();
+    openHubRelayConnection(config({ serverId: 'srv-1', onPendingCommand: oldCommand }));
+    const retired = socket();
+    openHubRelayConnection(config({ serverId: 'srv-2', onPendingCommand: newCommand }));
+    // The frame is well-formed, seconds-fresh, AND carries the NEW server id
+    // — under the defect it cleared the size cap, the parse, the replay
+    // window and the cross-server check (all reading the reassigned module
+    // hubConfig) and launched the new lane's consumer.
+    retired.deliver({
+      type: 'pending_command',
+      command: 'play_media',
+      server_id: 'srv-2',
+      media_id: 'ghost-launch',
+      title: 'Frame From The Retired Endpoint',
+      issued_at: Math.floor(Date.now() / 1000),
+    });
+    expect(newCommand).not.toHaveBeenCalled();
+    expect(oldCommand).not.toHaveBeenCalled();
+  });
+
+  it('a late frame after closeHubRelayConnection delivers nothing', () => {
+    const onPendingCommand = jest.fn();
+    openHubRelayConnection(config({ onPendingCommand }));
+    const retired = socket();
+    closeHubRelayConnection();
+    retired.deliver({
+      type: 'pending_command',
+      command: 'play_media',
+      server_id: 'srv-1',
+      media_id: 'media-9',
+      title: 'Inception',
+      issued_at: Math.floor(Date.now() / 1000),
+    });
+    expect(onPendingCommand).not.toHaveBeenCalled();
+  });
+
+  it('a late onopen on a superseded socket does not arm the watchdog against the live socket', () => {
+    jest.useFakeTimers();
+    try {
+      openHubRelayConnection(config({ serverId: 'srv-1' }));
+      const retired = socket();
+      openHubRelayConnection(config({ serverId: 'srv-2' }));
+      // The NEW socket was never opened in this test, so it must never see a
+      // ping. Under the defect the retired socket's surviving onopen ran
+      // startHubPingLoop, whose immediate probe goes through the module-level
+      // hubWs — the new socket — and whose interval keeps ticking.
+      retired.open();
+      jest.advanceTimersByTime(RELAY_PING_INTERVAL_MS * 2);
+      expect(socket().sent).toHaveLength(0);
+      expect(retired.sent).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 // ── MW-122 (review mobile__crossfe #3): liveness watchdog + OS lifecycle ──────
 // The relay lane adopted the SyncPlay lane's reconnect ladder and park, but
 // never its two liveness halves: nothing noticed a zombie socket whose
