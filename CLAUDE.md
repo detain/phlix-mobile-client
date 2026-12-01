@@ -7,7 +7,7 @@ See `@./DEVELOPER.md` for full architecture/native module deep-dive and `@./READ
 ## Commands
 
 ```bash
-npm install                              # install JS deps
+npm ci --allow-git=all                   # install JS deps (CI form)
 cd ios && pod install && cd ..           # iOS pods (macOS only)
 npm start                                # Metro bundler
 npm run ios                              # react-native run-ios
