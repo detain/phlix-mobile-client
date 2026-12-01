@@ -166,7 +166,14 @@ When you are ready to wire CI to sign builds automatically:
    - `CERTIFICATE_PASSWORD` — password for the `.p12` file
    - `PROVISIONING_PROFILE` — base64-encoded `.mobileprovision` file
 
-2. In `.github/workflows/build-ios.yml`, add an `Import Certificate` step before building:
+2. In `.github/workflows/build-ios.yml`, add the steps below before the
+   build. Import the certificate into a **dedicated build keychain** under
+   `$RUNNER_TEMP`, not into the machine's `login.keychain`: the job does not
+   know the login keychain's password, a key imported there outlives the job
+   on self-hosted runners, and the login recipe left the decoded `.p12`
+   sitting at the fixed, world-visible `/tmp/cert.p12` past its own import.
+   A disposable keychain with a random per-job password keeps the exported
+   private key's lifetime inside the build.
 
 ```yaml
 - name: Import Certificate
@@ -174,14 +181,41 @@ When you are ready to wire CI to sign builds automatically:
     CERTIFICATE: ${{ secrets.CERTIFICATE }}
     CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
   run: |
-    echo "$CERTIFICATE" | base64 -d > /tmp/cert.p12
-    security import /tmp/cert.p12 -k ~/Library/Keychains/login.keychain -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/codesign_allocate
+    KEYCHAIN_PATH="$RUNNER_TEMP/phlix-build.keychain"
+    # Random per-job password: the keychain is disposable, so nothing needs
+    # to be stored or added to the secrets list above.
+    KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+    security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+    security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+    # Auto-lock after 30 idle minutes so the key is not left unlocked for
+    # the life of the runner.
+    security set-keychain-settings -t 1800 "$KEYCHAIN_PATH"
+    security default-keychain -s "$KEYCHAIN_PATH"
+    security list-keychains -d user -s "$KEYCHAIN_PATH" "$HOME/Library/Keychains/login.keychain-db"
+    echo "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/cert.p12"
+    security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" \
+      -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/codesign_allocate
+    # Shred the decoded .p12 the moment the import consumes it.
+    rm -f "$RUNNER_TEMP/cert.p12"
+    # Runs AFTER the import — it applies to the key the import just placed.
+    # See the set-key-partition-list note below for why it is mandatory.
+    security set-key-partition-list -S apple-tool:,apple: -s \
+      -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
 - name: Install Provisioning Profile
   env:
     PROVISIONING_PROFILE: ${{ secrets.PROVISIONING_PROFILE }}
   run: |
     echo "$PROVISIONING_PROFILE" | base64 -d > ~/Library/MobileDevice/Provisioning\ Profiles/profile.mobileprovision
+
+- name: Remove build keychain
+  if: always()
+  run: |
+    # No-op on GitHub-hosted runners (the VM is destroyed at job end); this
+    # matters on self-hosted Macs, where the redirects above and the
+    # keychain file would otherwise outlive the build.
+    security default-keychain -s "$HOME/Library/Keychains/login.keychain-db"
+    security delete-keychain "$RUNNER_TEMP/phlix-build.keychain"
 ```
 
 > **base64 portability (M-MOBILE-21, review mobile__devops MIN-4)**: these
@@ -192,6 +226,24 @@ When you are ready to wire CI to sign builds automatically:
 > with no GNU-style long options. `base64 -d` + shell redirection is the one
 > invocation that decodes identically on GNU (ubuntu runners) and BSD
 > (macos runners); keep it that way.
+
+> **The dedicated keychain and `set-key-partition-list` are what make the
+> import headless** (phlix-mobile-once-048): a private key imported without
+> a partition list is still guarded by a keychain ACL, so the first
+> `codesign` that touches it asks for user approval — a GUI dialog nobody
+> can click on a CI Mac, which surfaces as a build that hangs until its
+> timeout. `-S apple-tool:,apple:` grants Apple's signing tools that access
+> without a prompt, and it must run after `security import` because it
+> applies to the key the import just placed. Belt-and-braces in the recipe
+> above: the decoded `.p12` is removed immediately after import, the
+> keychain auto-locks after 30 idle minutes, and the `Remove build keychain`
+> step reverses the `default-keychain`/search-list changes on self-hosted
+> runners. Honest framing, same posture as the `CODE_SIGNING_ALLOWED=NO`
+> note above: this recipe is **not exercised by this repository's CI today**
+> (both `build-ios.yml` invocations are compile gates only, `:67,:141`) and
+> could not be executed for verification in this environment (macOS-only;
+> no runner available), so validate it on a Mac before trusting a signed
+> release build to it.<!-- S-mobile-once-48 -->
 
 3. Remove `CODE_SIGNING_ALLOWED=NO` from the release build step and provide `EXPORT_OPTIONS_PATH` pointing to a plist with `method`, `signingCertificate`, and `provisioningProfiles` entries.
 
