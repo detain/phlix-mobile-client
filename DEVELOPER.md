@@ -281,7 +281,11 @@ that `usePlayerStore` carries are re-exported VERBATIM from
 `@phlix/contracts` by `src/types/playback.ts:57` — the local mirror that once
 existed here was deleted deliberately (the file's header records why), and
 the pinned tag (`github:detain/phlix-contracts#v0.5.8`) is the wire source
-of truth. Don't re-declare track shapes in this repo.
+of truth. Don't re-declare track shapes in this repo. Their `language`
+fields describe the MEDIA track (server-advertised per title) and say
+nothing about app UI language — the interface itself is **English-only
+today** (no i18n extraction yet; see README §User Features).
+<!-- S-mobile-once-39 -->
 
 ## State Management
 
@@ -385,8 +389,8 @@ interface SettingsState {
                           //          from this and writes fresh picks back
   autoplay: boolean; // true
   autoPlayNextEpisode: boolean; // true
-  defaultSubtitleLanguage: string; // 'en'
-  defaultAudioLanguage: string; // 'en'
+  defaultSubtitleLanguage: string; // 'en' — STORE-ONLY, not yet exposed (see below)
+  defaultAudioLanguage: string; // 'en' — STORE-ONLY, not yet exposed (see below)
   // Downloads
   downloadQuality: string; // 'high'
   maxConcurrentDownloads: number; // 2
@@ -404,8 +408,8 @@ interface SettingsState {
   setDefaultQuality: (quality: string) => void;
   setAutoplay: (autoplay: boolean) => void;
   setAutoPlayNextEpisode: (autoplay: boolean) => void;
-  setDefaultSubtitleLanguage: (language: string) => void;
-  setDefaultAudioLanguage: (language: string) => void;
+  setDefaultSubtitleLanguage: (language: string) => void; // no UI caller today
+  setDefaultAudioLanguage: (language: string) => void; // no UI caller today
   setDownloadQuality: (quality: string) => void;
   setMaxConcurrentDownloads: (max: number) => void;
   setDownloadPath: (path: string) => void;
@@ -420,6 +424,17 @@ interface SettingsState {
   resetSettings: () => void;
 }
 ```
+
+**Media-language prefs are STORE-ONLY today**<!-- S-mobile-once-39 -->:
+`defaultSubtitleLanguage`/`defaultAudioLanguage` are typed, persisted and
+settable, but no Settings screen exposes them and no playback code reads
+them — dormant groundwork for future default-track selection, NOT a live
+preference. The app's own UI is likewise **English-only today**: strings are
+inline English with no translation catalog extracted (the estate precedent
+is the console client's `Lang` + `resources/lang/*` catalogs with a parity
+guard — a separate project here). The only user-facing "language" surface is
+per-title subtitle/audio track selection in the player. Do not add a locale
+switcher without first wiring that extraction.
 
 The persisted blob (`phlix_settings` in AsyncStorage) passes through
 `sanitizeSettings` on load: unknown keys are dropped, wrong-typed scalars

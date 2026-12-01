@@ -49,6 +49,13 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 - **Quality Selection**: When a title falls back to on-demand transcoding (the direct file isn't natively playable), a quality menu in the player lets you pick **Auto** — native adaptive bitrate — or pin a specific resolution rung; the menu is hidden entirely for titles that play back directly. Your choice is remembered as your default for next time, and switching mid-playback resumes from where you left off instead of restarting.
 - **Search**: Global text search across all media types, plus an **advanced filter sheet** (filter by genre, content rating, and year range, and choose the sort field — name, year, rating, date added, or runtime — with an ascending/descending toggle). When browsing (no text query) with name sorting, an **A–Z jump rail** appears down the right edge so you can leap straight to titles starting with any letter (letters with no matches are greyed out); results page in as you scroll.
 - **User Preferences**: Customizable playback settings and app preferences
+- **App Language**: the interface is **English-only today** — every UI string
+  ships in English and there is no in-app language switcher. Media *track*
+  languages are a separate thing: subtitle and audio tracks come from your
+  server's content per title and are selectable in the player's track menus.
+  Extracting the app's own strings into translatable catalogs is a separate
+  project (the console client's `Lang` catalogs are the estate precedent),
+  not a setting available in this app today.<!-- S-mobile-once-39 -->
 - **Continue Watching**: Resume playback from where you left off
 - **SyncPlay rooms**: The player carries a SyncPlay control for
   synchronized co-watching: create a room (optionally **public**, with an
