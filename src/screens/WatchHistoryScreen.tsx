@@ -24,6 +24,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useWatchHistoryStore } from '../stores/useWatchHistoryStore';
+import { apiErrorMessage } from '../api/client';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import { fireHaptic } from '../utils/haptics';
 import type { MediaItem } from '../types/media';
@@ -76,8 +77,16 @@ const WatchHistoryScreen: React.FC = () => {
           onPress: async () => {
             try {
               await deleteItem(item.id);
-            } catch {
-              // Error is handled in store
+            } catch (err) {
+              // phlix-mobile-ui-030: the store records the failure in `error`,
+              // but the ErrorView gate below only renders it when the list is
+              // EMPTY — a rejected delete over an intact list was silently
+              // swallowed here. Surface it as an Alert; the rows stay, the
+              // user learns the remove failed.
+              Alert.alert(
+                'Remove Failed',
+                apiErrorMessage(err, 'Could not remove that item from your watch history.'),
+              );
             }
           },
         },
@@ -100,8 +109,14 @@ const WatchHistoryScreen: React.FC = () => {
           onPress: async () => {
             try {
               await clearHistory();
-            } catch {
-              // Error is handled in store
+            } catch (err) {
+              // phlix-mobile-ui-030: same store-error gate blind spot as the
+              // per-item delete — while any rows remain, the store's `error`
+              // never reaches the screen. The failure must be visible here.
+              Alert.alert(
+                'Clear Failed',
+                apiErrorMessage(err, 'Could not clear your watch history.'),
+              );
             }
           },
         },
