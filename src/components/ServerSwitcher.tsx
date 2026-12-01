@@ -24,6 +24,7 @@ import {
   Modal,
   StyleSheet,
   FlatList,
+  Alert,
 } from 'react-native';
 import CloseGlyph from './ui/CloseGlyph'; // MW-103
 import { useHubStore } from '../store/hubStore';
@@ -66,13 +67,38 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
   }) => {
     const isActive = item.serverId === activeServerId;
 
+    // phlix-mobile-ui-015 (review mobile__ui): switching to an OFFLINE server
+    // was a one-tap dead end — the tap landed, the modal closed, and the app
+    // spoke to a server that was not there. Offline rows now confirm first
+    // (Cancel + destructive action, the SettingsScreen sign-out idiom); the
+    // coordinated store-side refusal state is routed to phlix-mobile-data.
+    const handleSwitchPress = () => {
+      if (item.status === 'offline') {
+        Alert.alert(
+          'Server offline',
+          `${item.serverName} (${item.hostname}) is not reachable right now. Switch to it anyway?`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Switch anyway',
+              style: 'destructive',
+              onPress: () => {
+                setActiveServer(item.serverId);
+                onClose();
+              },
+            },
+          ]
+        );
+        return;
+      }
+      setActiveServer(item.serverId);
+      onClose();
+    };
+
     return (
       <TouchableOpacity
         style={[styles.serverItem, isActive && styles.serverItemActive]}
-        onPress={() => {
-          setActiveServer(item.serverId);
-          onClose();
-        }}
+        onPress={handleSwitchPress}
       >
         <View style={styles.serverInfo}>
           <View
@@ -109,7 +135,15 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
         activeOpacity={1}
         onPress={onClose}
       >
-        <View style={styles.modalContent}>
+        <View
+          style={styles.modalContent}
+          // phlix-mobile-ui-014 (review mobile__ui): taps landing on the
+          // card's own padding (header, mode-rail gutters, empty-state)
+          // bubbled to the overlay's dismiss press and closed the switcher.
+          // The card claims the responder — the SettingsScreen/
+          // ParentalControlsScreen sheet idiom.
+          onStartShouldSetResponder={() => true}
+        >
           <View style={styles.header}>
             <Text style={styles.headerTitle}>Switch Server</Text>
             <CloseGlyph onPress={onClose} accessibilityLabel="Close server switcher" color="#888" />
