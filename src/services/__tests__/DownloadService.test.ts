@@ -12,6 +12,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MediaItem } from '../../types/media';
 import { useDownloadStore } from '../../store/downloadStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
+// S-native-20 (finding mobile-native-037): the scrub helper is a pure module
+// export; importing it top-level is the proven pattern from the sibling
+// DownloadService.failureCopy.test.ts.
+import { scrubSignedUrlQueries } from '../DownloadService';
 
 // ── playbackManager mock (E2 signed stream URL resolver) ───────────────────────
 const mockGetStreamUrl = jest.fn();
@@ -406,6 +410,87 @@ describe('DownloadService', () => {
       await service.deleteDownload(taskId);
       expect(native!.deleteFile).toHaveBeenCalledWith('/Documents/item-1.mp4');
       expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
+    });
+  });
+
+  // S-native-20 (finding mobile-native-037): native error strings can embed
+  // the failing SIGNED stream URL — its ?exp=…&sig=… query is a delegation
+  // credential, and handleNativeError echoes the string to the device console
+  // (logcat-visible). Every URL's query must be stripped at all three emit
+  // sites before the text rides on.
+  describe('signed-URL query scrub (S-native-20)', () => {
+    it('strips query and fragment from embedded URLs, keeps scheme+host+path', () => {
+      expect(
+        scrubSignedUrlQueries(
+          'Failed https://srv.example.com/api/v1/stream/master.m3u8?exp=1700000000&sig=deadbeef after 3 retries'
+        )
+      ).toBe('Failed https://srv.example.com/api/v1/stream/master.m3u8 after 3 retries');
+      expect(scrubSignedUrlQueries('err http://h/a/b.ts#frag=1 tail')).toBe(
+        'err http://h/a/b.ts tail'
+      );
+    });
+
+    it('leaves query-free URLs and plain prose untouched', () => {
+      expect(scrubSignedUrlQueries('Network down')).toBe('Network down');
+      expect(
+        scrubSignedUrlQueries('see https://example.com/poster.jpg and C:\\path\\file')
+      ).toBe('see https://example.com/poster.jpg and C:\\path\\file');
+    });
+
+    it('survives quoted/JSON-ish context: only the query is dropped', () => {
+      expect(scrubSignedUrlQueries('{"url":"https://h/p/m3u8?sig=x","status":403}')).toBe(
+        '{"url":"https://h/p/m3u8","status":403}'
+      );
+    });
+
+    it('handleNativeError console line carries no signed query', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const { service } = loadService({ withNative: true });
+        const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+        await flush();
+
+        service.handleNativeError(
+          taskId,
+          'Task failed https://srv.example.com/api/v1/stream/master.m3u8?exp=1700000000&sig=supersecrettoken'
+        );
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const line = String(warnSpy.mock.calls[0][0]);
+        expect(line).toContain('native failure');
+        expect(line).toContain('master.m3u8');
+        expect(line).not.toContain('supersecrettoken');
+        expect(line).not.toContain('sig=');
+        expect(line).not.toContain('exp=');
+        expect(useDownloadStore.getState().tasks[taskId].status).toBe('failed');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('the two native emit sites strip URL queries too (permanent law pin)', () => {
+      // fs-read gate precedent: the scoped-storage pin above. The native
+      // lanes have no CI-compiled unit harness in this venue, so the scrub
+      // wiring is pinned by source text.
+      const swift = fs.readFileSync(
+        path.resolve(__dirname, '../../../ios/LocalPods/PhlixPlayer/PhlixPlayerView.swift'),
+        'utf8'
+      );
+      expect(swift).toContain('signedUrlQueryPattern');
+      expect(swift).toContain('onError?(["error": Self.scrubbedForLog(raw)])');
+
+      const kotlin = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          '../../../android/app/src/main/java/com/phlixmobile/player/PhlixPlayerView.kt'
+        ),
+        'utf8'
+      );
+      expect(kotlin).toContain('SIGNED_URL_QUERY.replace(it)');
+
+      const ts = fs.readFileSync(path.resolve(__dirname, '../DownloadService.ts'), 'utf8');
+      expect(ts).toContain('${scrubSignedUrlQueries(error)}');
     });
   });
 });

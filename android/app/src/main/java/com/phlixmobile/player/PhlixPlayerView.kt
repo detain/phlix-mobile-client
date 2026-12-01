@@ -27,6 +27,18 @@ import com.facebook.react.bridge.ReactContext
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.uimanager.events.RCTEventEmitter
 
+// S-native-20 (finding mobile-native-037): Media3 error messages can embed the
+// failing media URI — and Phlix stream URLs are signed, so the `?exp=…&sig=…`
+// query is a delegation credential. The error text crosses the bridge to the
+// JS lane and from there to consoles visible via adb logcat / USB debugging,
+// so every URL's query (and fragment) is scrubbed before the emit;
+// scheme+host+path stay for field diagnosis. Mirror copies of this pattern
+// live in DownloadService.ts and PhlixPlayerView.swift — all three move
+// together.
+private val SIGNED_URL_QUERY = Regex(
+    """([a-zA-Z][a-z0-9+.-]*://[^\s"'<>\\^`|{}()\[\]?#]+)[?#][^\s"'<>\\^`|{}()\[\]]*""",
+)
+
 class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private var playerView: PlayerView? = null
     private var player: ExoPlayer? = null
@@ -118,8 +130,12 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // S-native-20: strip signed-URL credentials from the message
+            // before it crosses the bridge (see SIGNED_URL_QUERY).
+            val message = (error.message ?: "Unknown playback error")
+                .let { SIGNED_URL_QUERY.replace(it) { match -> match.groupValues[1] } }
             val map = Arguments.createMap().apply {
-                putString("error", error.message ?: "Unknown playback error")
+                putString("error", message)
             }
             onError?.invoke(map)
         }

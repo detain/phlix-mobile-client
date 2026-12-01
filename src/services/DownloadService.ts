@@ -39,8 +39,9 @@ export { DOWNLOAD_EVENTS };
  * None of it tells a user what to DO — the list used to render verbatim
  * after "Failed: ". `describeDownloadFailure` parses every known shape at
  * this boundary into one short, actionable sentence; unmappable text falls
- * to the generic retry copy instead of echoing machine noise. The raw
- * string survives for field diagnosis in handleNativeError's console line.
+ * to the generic retry copy instead of echoing machine noise. The string
+ * survives for field diagnosis in handleNativeError's console line — with
+ * signed-URL queries scrubbed (S-native-20, finding mobile-native-037).
  */
 const DOWNLOAD_CONNECTIVITY = 'Your connection was interrupted — check the network and try again.';
 const DOWNLOAD_DISK_FULL = 'Not enough free storage on this device — make space and try again.';
@@ -96,6 +97,23 @@ export const describeDownloadFailure = (raw: string): string => {
   }
   return DOWNLOAD_GENERIC;
 };
+
+/* ── S-native-20 (finding mobile-native-037): signed-URL credential scrub ────
+ * Native failure strings routinely embed the failing media URL, and Phlix
+ * stream URLs are signed — the `?exp=…&sig=…` query is a delegation
+ * credential. handleNativeError echoes the raw text to the device console
+ * (adb logcat / USB-debug output), so every URL's query (and fragment) is
+ * stripped before the string rides on; scheme+host+path stay for field
+ * diagnosis. The user-facing lane never saw raw text anyway (the MW-045
+ * mapped prose above). The two native emit sites (PhlixPlayerView.swift,
+ * PhlixPlayerView.kt) carry mirror copies of this pattern — all three move
+ * together.
+ */
+const SIGNED_URL_QUERY =
+  /([a-zA-Z][a-z0-9+.-]*:\/\/[^\s"'<>\\^`|{}()[\]?#]+)[?#][^\s"'<>\\^`|{}()[\]]*/gi;
+
+export const scrubSignedUrlQueries = (raw: string): string =>
+  raw.replace(SIGNED_URL_QUERY, '$1');
 
 function getNativeDownloader(): PhlixDownloaderInterface | undefined {
   return NativeModules.PhlixDownloader as PhlixDownloaderInterface | undefined;
@@ -461,9 +479,15 @@ class DownloadService {
   }
 
   handleNativeError(taskId: string, error: string): void {
-    // MW-045: the user gets the mapped prose; the raw native/OS string stays
+    // MW-045: the user gets the mapped prose; the native/OS string stays
     // in the console for field diagnosis (it is never user-facing copy).
-    console.warn(`[DownloadService] native failure for ${taskId}: ${error}`);
+    // S-native-20 (finding mobile-native-037): "stays" means the URL-query
+    // SCRUBBED string — a native error can embed the failing signed stream
+    // URL, and its exp/sig credentials must not reach logcat. The
+    // scheme+host+path remain, which is everything a field diagnosis needs.
+    console.warn(
+      `[DownloadService] native failure for ${taskId}: ${scrubSignedUrlQueries(error)}`,
+    );
     const store = useDownloadStore.getState();
     store.updateTaskStatus(taskId, 'failed', describeDownloadFailure(error));
     this.activeDownloads.delete(taskId);

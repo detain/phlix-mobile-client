@@ -54,6 +54,29 @@ class PhlixPlayerViewWrapper: UIView {
     private var _volume: Float = 1.0
     private var _muted: Bool = false
 
+    // S-native-20 (finding mobile-native-037): AVFoundation's
+    // localizedDescription can embed the failing media URL — and Phlix stream
+    // URLs are signed, so the `?exp=…&sig=…` query is a delegation credential.
+    // The JS lane echoes error text to the device console, so every URL's
+    // query (and fragment) is scrubbed before the string crosses the bridge;
+    // scheme+host+path stay for field diagnosis. Mirror copies of this pattern
+    // live in DownloadService.ts and PhlixPlayerView.kt — all three move
+    // together.
+    private static let signedUrlQueryPattern: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "([a-zA-Z][a-z0-9+.-]*://[^\\s\"'<>\\\\^`|{}()\\[\\]?#]+)[?#][^\\s\"'<>\\\\^`|{}()\\[\\]]*",
+        options: []
+    )
+
+    private static func scrubbedForLog(_ raw: String) -> String {
+        guard let regex = signedUrlQueryPattern else { return raw }
+        return regex.stringByReplacingMatches(
+            in: raw,
+            options: [],
+            range: NSRange(location: 0, length: (raw as NSString).length),
+            withTemplate: "$1"
+        )
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         setupPlayer()
@@ -148,7 +171,10 @@ class PhlixPlayerViewWrapper: UIView {
             if playerItem?.status == .readyToPlay {
                 onPlaybackEvent?(["event": "ready"])
             } else if playerItem?.status == .failed {
-                onError?(["error": playerItem?.error?.localizedDescription ?? "Unknown error"])
+                // S-native-20: scrub signed-URL credentials before the error
+                // string crosses the bridge to the JS console lane.
+                let raw = playerItem?.error?.localizedDescription ?? "Unknown error"
+                onError?(["error": Self.scrubbedForLog(raw)])
             }
         } else if keyPath == "isPlaybackBufferEmpty" {
             if playerItem?.isPlaybackBufferEmpty == true {
