@@ -467,6 +467,8 @@ home for auth JWTs — four `react-native-keychain` generic-password slots
 | `phlix_hub_session` | Sanitized hub envelope `{ hubUrl, session: { expiresAt, userId }, activeServerId, connectionMode }` — written through the single `buildSanitizedHubBlob` builder, so a JWT field can never drift back into it |
 | `user` | Server user profile (from the auth response / `getMe`) — the one live key without the `phlix_` prefix |
 | `phlix.access_issued_host` | Which host minted the stored server pair — integrity metadata, not a credential: the direct SyncPlay dial is checked against it |
+| `phlix.access_issued_origin` | The RAW minting base URL of the stored server pair (MW-108) — integrity metadata, not a credential: the logout revoke leg calls back at this origin even after the current-server setting moves; stored only when the writer handed an absolute http(s) URL, and consumers fall back to the current setting otherwise |
+| `phlix.hub_issued_host` | Which hub host minted the stored hub pair (MOB-8) — integrity metadata, not a credential: welded to the hub slots' lifecycle (written by `storeHubTokens`, wiped by `clearHubTokens`); consumers FAIL CLOSED for a pre-pin pair |
 | `phlix_settings` · `phlix_active_profile_id` · `phlix_device_id` · `phlix_downloads_v2` · `phlix_download_storage` | Preferences, profile id, device identity, download records |
 
 **Legacy migration is never-orphan.** Pre-vault sessions kept JWTs as
