@@ -225,6 +225,19 @@ const SearchScreen: React.FC = () => {
     [handleMediaPress]
   );
 
+  // S-ui-43 (phlix-mobile-ui-074): the rail is built ONCE per letter-index
+  // change, not once per parent render. Its only inputs are `enabledLetters`
+  // (memoized off the store's letterIndex object) and the referentially
+  // stable `jumpToLetter` store action, so every other screen render —
+  // each keystroke, each filter draft toggle, each pagination flag flip —
+  // hands React the IDENTICAL element and reconciliation skips the whole
+  // 27-button subtree. Element memo rather than a memoized child component
+  // on purpose: the M-MOBILE-19 r2 geometry law is pinned on the RENDERED
+  // tree of this screen (SearchScreen.test.tsx has no component-rendering
+  // venue), and a separate component would step outside that pin; the
+  // screen-level test's identity probe (railBefore === railAfter) reddens
+  // if this memo is ripped back out into a per-render renderRail() call.
+  //
   // Touch-target law (M-MOBILE-19): each letter occupies a full 44x44pt laid-
   // out square, computed once via railLetterTouchRect() into RAIL_LETTER_TOUCH
   // (no hitSlop, so neighbours can never overlap), and the 27-square column —
@@ -237,34 +250,37 @@ const SearchScreen: React.FC = () => {
   // copy, so no message-catalog entry is needed and none would be correct in
   // any locale); the role makes screen readers announce it as a button and
   // accessibilityState mirrors the disabled (no-entry) letters.
-  const renderRail = () => (
-    <ScrollView
-      style={styles.rail}
-      contentContainerStyle={styles.railContent}
-      decelerationRate="fast"
-    >
-      {RAIL_LETTERS.map((letter) => {
-        const enabled = enabledLetters.has(letter);
-        return (
-          <TouchableOpacity
-            key={letter}
-            disabled={!enabled}
-            onPress={() => jumpToLetter(letter)}
-            style={styles.railButton}
-            accessibilityRole="button"
-            accessibilityLabel={letter}
-            accessibilityState={{ disabled: !enabled }}
-          >
-            <Text
-              style={[styles.railText, !enabled && styles.railTextDisabled]}
-              maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
+  const railElement = useMemo(
+    () => (
+      <ScrollView
+        style={styles.rail}
+        contentContainerStyle={styles.railContent}
+        decelerationRate="fast"
+      >
+        {RAIL_LETTERS.map((letter) => {
+          const enabled = enabledLetters.has(letter);
+          return (
+            <TouchableOpacity
+              key={letter}
+              disabled={!enabled}
+              onPress={() => jumpToLetter(letter)}
+              style={styles.railButton}
+              accessibilityRole="button"
+              accessibilityLabel={letter}
+              accessibilityState={{ disabled: !enabled }}
             >
-              {letter}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
-    </ScrollView>
+              <Text
+                style={[styles.railText, !enabled && styles.railTextDisabled]}
+                maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
+              >
+                {letter}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+    ),
+    [enabledLetters, jumpToLetter]
   );
 
   const renderResults = () => {
@@ -316,7 +332,7 @@ const SearchScreen: React.FC = () => {
             ) : undefined
           }
         />
-        {showRail && renderRail()}
+        {showRail && railElement}
       </View>
     );
   };
@@ -354,118 +370,133 @@ const SearchScreen: React.FC = () => {
         transparent
         onRequestClose={() => setFiltersOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          {/* M-MOBILE-47 (review mobile__gameux m13): the sheet had no
-              keyboard avoidance and its body ScrollView swallowed the first
-              tap (keyboard-dismiss) — Apply/year fields could sit under the
-              keyboard and the button needed a wasted press. `padding`
-              behavior on BOTH platforms: inside a transparent Modal,
-              Android's activity-level adjustResize never sees the dialog
-              window, and 'height' snaps known layout bugs — padding is the
-              portable honest shift. */}
-          <KeyboardAvoidingView behavior="padding" style={styles.modalSheet}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Filters</Text>
-              <TouchableOpacity onPress={clearFilters}>
-                <Text style={styles.modalClear}>Clear</Text>
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              style={styles.modalBody}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={styles.fieldLabel}>Genres (comma-separated)</Text>
-              <TextInput
-                style={styles.input}
-                value={genreText}
-                onChangeText={setGenreText}
-                placeholder="Action, Drama"
-                placeholderTextColor="#888"
-                autoCapitalize="words"
-              />
-
-              <Text style={styles.fieldLabel}>Rating</Text>
-              <View style={styles.chipRow}>
-                {RATING_OPTIONS.map((rating) => {
-                  const active = (draft.ratings ?? []).includes(rating);
-                  return (
-                    <TouchableOpacity
-                      key={rating}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => toggleRating(rating)}
-                    >
-                      <Text
-                        style={[styles.chipText, active && styles.chipTextActive]}
-                      >
-                        {rating}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+        {/* S-ui-43 (phlix-mobile-ui-074): late-mount law — the sheet body is
+            NULL while the modal is closed. The Modal used to carry the whole
+            form inline (~120 nodes: genre field, rating/sort chip maps, year
+            inputs, footer), so every keystroke and draft-driven parent render
+            rebuilt that JSX behind a closed sheet nothing could see. Gating on
+            filtersOpen makes the closed state free; the draft round-trip
+            (openFilters seeds draft/genre/year from the store BEFORE
+            setFiltersOpen(true)) lands children and visible=true in the same
+            commit, so the slide-IN plays in full. Pinned trade-off: closing
+            clears the children in the same commit as the visible=false flip,
+            so the slide-OUT carries an emptied container — accepted for a
+            bottom sheet whose content is meaningless the moment Cancel/Apply
+            has resolved. SearchScreen.test.tsx reddens if either law drifts. */}
+        {filtersOpen ? (
+          <View style={styles.modalOverlay}>
+            {/* M-MOBILE-47 (review mobile__gameux m13): the sheet had no
+                keyboard avoidance and its body ScrollView swallowed the first
+                tap (keyboard-dismiss) — Apply/year fields could sit under the
+                keyboard and the button needed a wasted press. `padding`
+                behavior on BOTH platforms: inside a transparent Modal,
+                Android's activity-level adjustResize never sees the dialog
+                window, and 'height' snaps known layout bugs — padding is the
+                portable honest shift. */}
+            <KeyboardAvoidingView behavior="padding" style={styles.modalSheet}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Filters</Text>
+                <TouchableOpacity onPress={clearFilters}>
+                  <Text style={styles.modalClear}>Clear</Text>
+                </TouchableOpacity>
               </View>
 
-              <Text style={styles.fieldLabel}>Year range</Text>
-              <View style={styles.yearRow}>
-                <TextInput
-                  style={[styles.input, styles.yearInput]}
-                  value={yearFromText}
-                  onChangeText={setYearFromText}
-                  placeholder="From"
-                  placeholderTextColor="#888"
-                  keyboardType="number-pad"
-                />
-                <TextInput
-                  style={[styles.input, styles.yearInput]}
-                  value={yearToText}
-                  onChangeText={setYearToText}
-                  placeholder="To"
-                  placeholderTextColor="#888"
-                  keyboardType="number-pad"
-                />
-              </View>
-
-              <Text style={styles.fieldLabel}>Sort by</Text>
-              <View style={styles.chipRow}>
-                {SORT_OPTIONS.map((sort) => {
-                  const active = draft.sort === sort;
-                  return (
-                    <TouchableOpacity
-                      key={sort}
-                      style={[styles.chip, active && styles.chipActive]}
-                      onPress={() => setSort(sort)}
-                    >
-                      <Text
-                        style={[styles.chipText, active && styles.chipTextActive]}
-                      >
-                        {sort}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <Text style={styles.fieldLabel}>Order</Text>
-              <TouchableOpacity style={styles.orderToggle} onPress={toggleOrder}>
-                <Text style={styles.orderToggleText}>
-                  {draft.order === 'desc' ? '↓ Descending' : '↑ Ascending'}
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
-
-            <View style={styles.modalFooter}>
-              <TouchableOpacity
-                style={styles.cancelButton}
-                onPress={() => setFiltersOpen(false)}
+              <ScrollView
+                style={styles.modalBody}
+                keyboardShouldPersistTaps="handled"
               >
-                <Text style={styles.cancelButtonText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.applyButton} onPress={applyFilters}>
-                <Text style={styles.applyButtonText}>Apply</Text>
-              </TouchableOpacity>
-            </View>
-          </KeyboardAvoidingView>
-        </View>
+                <Text style={styles.fieldLabel}>Genres (comma-separated)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={genreText}
+                  onChangeText={setGenreText}
+                  placeholder="Action, Drama"
+                  placeholderTextColor="#888"
+                  autoCapitalize="words"
+                />
+
+                <Text style={styles.fieldLabel}>Rating</Text>
+                <View style={styles.chipRow}>
+                  {RATING_OPTIONS.map((rating) => {
+                    const active = (draft.ratings ?? []).includes(rating);
+                    return (
+                      <TouchableOpacity
+                        key={rating}
+                        style={[styles.chip, active && styles.chipActive]}
+                        onPress={() => toggleRating(rating)}
+                      >
+                        <Text
+                          style={[styles.chipText, active && styles.chipTextActive]}
+                        >
+                          {rating}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.fieldLabel}>Year range</Text>
+                <View style={styles.yearRow}>
+                  <TextInput
+                    style={[styles.input, styles.yearInput]}
+                    value={yearFromText}
+                    onChangeText={setYearFromText}
+                    placeholder="From"
+                    placeholderTextColor="#888"
+                    keyboardType="number-pad"
+                  />
+                  <TextInput
+                    style={[styles.input, styles.yearInput]}
+                    value={yearToText}
+                    onChangeText={setYearToText}
+                    placeholder="To"
+                    placeholderTextColor="#888"
+                    keyboardType="number-pad"
+                  />
+                </View>
+
+                <Text style={styles.fieldLabel}>Sort by</Text>
+                <View style={styles.chipRow}>
+                  {SORT_OPTIONS.map((sort) => {
+                    const active = draft.sort === sort;
+                    return (
+                      <TouchableOpacity
+                        key={sort}
+                        style={[styles.chip, active && styles.chipActive]}
+                        onPress={() => setSort(sort)}
+                      >
+                        <Text
+                          style={[styles.chipText, active && styles.chipTextActive]}
+                        >
+                          {sort}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.fieldLabel}>Order</Text>
+                <TouchableOpacity style={styles.orderToggle} onPress={toggleOrder}>
+                  <Text style={styles.orderToggleText}>
+                    {draft.order === 'desc' ? '↓ Descending' : '↑ Ascending'}
+                  </Text>
+                </TouchableOpacity>
+              </ScrollView>
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity
+                  style={styles.cancelButton}
+                  onPress={() => setFiltersOpen(false)}
+                >
+                  <Text style={styles.cancelButtonText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.applyButton} onPress={applyFilters}>
+                  <Text style={styles.applyButtonText}>Apply</Text>
+                </TouchableOpacity>
+              </View>
+            </KeyboardAvoidingView>
+          </View>
+        ) : null}
       </Modal>
     </SafeContainer>
   );
@@ -522,7 +553,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     textAlign: 'center',
   },
-  // A–Z rail — see renderRail + searchScreenHelpers for the 44pt law. The
+  // A–Z rail — see railElement + searchScreenHelpers for the 44pt law. The
   // dimensions below come from RAIL_LETTER_TOUCH (the seam), not from raw
   // constants; RAIL_BUTTON_LAYOUT contributes the centering shape.
   rail: {

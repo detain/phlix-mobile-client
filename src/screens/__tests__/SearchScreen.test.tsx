@@ -45,6 +45,14 @@
 // MediaCard's React.memo on every keystroke. The hook host's useCallback is
 // a real deps-honouring memo slot (not identity), so reverting to an inline
 // render fn or a bound arrow turns this file red.
+//
+// Third law pinned here (S-ui-43 / phlix-mobile-ui-074): the filter sheet
+// late-mounts — the Modal's children are NULL while closed, so keystroke
+// renders rebuild nothing — and the A–Z rail element is memoized per letter-
+// index change, proven by element identity across a keystroke round-trip.
+// This required the hook host's useMemo to grow real deps-honouring React
+// semantics (it used to recompute every render, which could not observe a
+// memo cache at all).
 
 // ── controlled hook host (ported from PlayerScreen.test.tsx) ─────────────
 interface EffectSlot {
@@ -92,6 +100,26 @@ class HookHost {
     if (same) return prev!.fn;
     this.slots[i] = { fn, deps };
     return fn;
+  }
+
+  // Deps-honouring value memo (React semantics). Upgraded by S-ui-43: the
+  // memoized-rail law is only observable when useMemo caches like React does
+  // — with the old always-recompute stub the cached rail element could never
+  // survive a re-render, and the S-ui-43 identity probe would test the stub
+  // instead of the screen.
+  useMemo<T>(factory: () => T, deps?: unknown[]): T {
+    const i = this.cursor++;
+    const prev = this.slots[i] as { value: T; deps?: unknown[] } | undefined;
+    const same =
+      !!prev &&
+      !!deps &&
+      !!prev.deps &&
+      deps.length === prev.deps.length &&
+      deps.every((d, j) => Object.is(d, (prev.deps as unknown[])[j]));
+    if (same) return prev!.value;
+    const value = factory();
+    this.slots[i] = { value, deps };
+    return value;
   }
 
   useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
@@ -151,7 +179,8 @@ jest.mock('react', () => {
     useRef: (init: unknown) => mockHost.current!.useRef(init),
     useCallback: (fn: unknown, deps?: unknown[]) =>
       mockHost.current!.useCallback(fn, deps),
-    useMemo: (fn: () => unknown) => fn(),
+    useMemo: (factory: () => unknown, deps?: unknown[]) =>
+      mockHost.current!.useMemo(factory, deps),
     useEffect: (fn: () => void | (() => void), deps?: unknown[]) =>
       mockHost.current!.useEffect(fn, deps),
   };
@@ -187,7 +216,14 @@ const mockSearchState: {
   loading: false,
   error: null,
   letterIndex: null,
-  setQuery: jest.fn(),
+  // S-ui-43: write-through like the real store (`setQuery: (query) => set({
+  // query })`) so the screen's keystroke round-trip — handleChangeText →
+  // store → selector — drives the REAL gating on rerender, not a hand-edited
+  // fixture field. (jest.clearAllMocks keeps this implementation; only
+  // resetAllMocks would strip it.)
+  setQuery: jest.fn((query: string) => {
+    mockSearchState.query = query;
+  }),
   setFilters: jest.fn(),
   search: jest.fn(async () => {
     mockSearchState.results = [{ id: 'm1' }];
@@ -240,7 +276,15 @@ jest.mock('../../components/ui/ErrorView', () => ({
   ErrorView: () => null,
 }));
 
-import { FlatList, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import {
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import SearchScreen from '../SearchScreen';
 import { railLetterTouchRect, RAIL_LETTERS } from '../search/searchScreenHelpers';
 
@@ -503,5 +547,149 @@ describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => 
       MediaCard: { $$typeof?: symbol };
     };
     expect(actual.MediaCard.$$typeof).toBe(Symbol.for('react.memo'));
+  });
+});
+
+// ── S-ui-43 (phlix-mobile-ui-074) ─────────────────────────────────────────
+// Two laws pinned here:
+//   1. LATE MOUNT: while the filter modal is CLOSED its children are null —
+//      the keystroke/draft-driven parent renders must not rebuild the sheet
+//      body (~120 nodes) behind a hidden dialog. Tearing the gate out
+//      (children rendered unconditionally under visible=false) reddens the
+//      closed-state assertions; the M-MOBILE-47 keyboard-avoidance law is
+//      re-pinned on the OPEN tree so the gate cannot silently drop the sheet.
+//   2. MEMOIZED RAIL: the rail element is built once per letter-index change.
+//      The acceptance probe: a keystroke round-trip (browse → type → backspace)
+//      while the modal stays closed hands React the IDENTICAL rail element —
+//      `railAfter === railBefore` fails the moment the useMemo is ripped out
+//      into a per-render rebuild.
+describe('SearchScreen filter modal + memoized rail — late-mount law (S-ui-43 / phlix-mobile-ui-074)', () => {
+  const SHEET_ONLY_LABEL = 'Genres (comma-separated)'; // lives ONLY in the sheet
+
+  const modalEl = (tree: unknown): El => {
+    const modal = findEl(tree, (el) => el.type === Modal);
+    expect(modal).not.toBeNull();
+    return modal!;
+  };
+
+  const filtersButton = (tree: unknown): El => {
+    const btn = findEl(
+      tree,
+      (el) =>
+        el.type === TouchableOpacity &&
+        findEls(
+          el.props.children,
+          (c) =>
+            typeof c.props.children === 'string' &&
+            (c.props.children as string).startsWith('⚙ Filters')
+        ).length > 0
+    );
+    expect(btn).not.toBeNull();
+    return btn!;
+  };
+
+  // Rating chips carry no a11y role; the rail letters DO (isRailLetter), so
+  // the role check keeps a single-glyph letter like 'G' from shadowing 'PG'.
+  const ratingChip = (tree: unknown, label: string): El => {
+    const chip = findEl(
+      tree,
+      (el) =>
+        el.type === TouchableOpacity &&
+        el.props.accessibilityRole === undefined &&
+        findEls(el.props.children, (c) => c.props.children === label).length > 0
+    );
+    expect(chip).not.toBeNull();
+    return chip!;
+  };
+
+  const cancelButton = (tree: unknown): El => {
+    const btn = findEl(
+      tree,
+      (el) =>
+        el.type === TouchableOpacity &&
+        findEls(el.props.children, (c) => c.props.children === 'Cancel')
+          .length > 0
+    );
+    expect(btn).not.toBeNull();
+    return btn!;
+  };
+
+  it('ships a NULL sheet body while the modal is closed', async () => {
+    const h = await bootBrowseWithResults();
+    const modal = modalEl(h.host.tree);
+    expect(modal.props.visible).toBe(false);
+    // Unconstructed, not merely hidden:
+    expect(modal.props.children).toBeNull();
+    expect(
+      findEls(h.host.tree, (el) => el.props.children === SHEET_ONLY_LABEL)
+    ).toHaveLength(0);
+  });
+
+  it('mounts the sheet body when Filters opens the modal (and keeps the M-MOBILE-47 KAV law)', async () => {
+    const h = await bootBrowseWithResults();
+    (filtersButton(h.host.tree).props.onPress as () => void)();
+    h.rerender();
+    const modal = modalEl(h.host.tree);
+    expect(modal.props.visible).toBe(true);
+    expect(isEl(modal.props.children)).toBe(true);
+    expect(
+      findEls(modal.props.children, (el) => el.props.children === SHEET_ONLY_LABEL)
+    ).toHaveLength(1);
+    // The keyboard-avoidance sheet survived the re-gate intact:
+    const kav = findEl(modal.props.children, (el) => el.type === KeyboardAvoidingView);
+    expect(kav).not.toBeNull();
+    expect(kav!.props.behavior).toBe('padding');
+  });
+
+  it('keystroke while closed does not re-render the rail (acceptance probe)', async () => {
+    const h = await bootBrowseWithResults();
+    const railBefore = findEl(h.host.tree, isRailScroll);
+    expect(railBefore).not.toBeNull();
+
+    const bar = findEl(h.host.tree, (el) => el.type === SearchBarStub);
+    expect(bar).not.toBeNull();
+    const keystroke = (text: string) => {
+      (bar!.props.onChangeText as (t: string) => void)(text);
+      h.rerender();
+    };
+
+    keystroke('h'); // text search: the browse-only gate drops the rail
+    expect(findEl(h.host.tree, isRailScroll)).toBeNull();
+    keystroke(''); // back to browse: the rail comes BACK — the SAME element
+    const railAfter = findEl(h.host.tree, isRailScroll);
+    expect(railAfter).toBe(railBefore);
+    expect(railLetters(h.host.tree)).toHaveLength(27);
+
+    // …and every keystroke-driven render left the closed sheet unbuilt.
+    const modal = modalEl(h.host.tree);
+    expect(modal.props.visible).toBe(false);
+    expect(modal.props.children).toBeNull();
+  });
+
+  it('pure re-renders never rebuild the rail element (memo law)', async () => {
+    const h = await bootBrowseWithResults();
+    const rail = findEl(h.host.tree, isRailScroll)!;
+    h.rerender();
+    h.rerender();
+    expect(findEl(h.host.tree, isRailScroll)).toBe(rail);
+  });
+
+  it('open → draft edit → cancel keeps the rail stable and re-clears the sheet', async () => {
+    const h = await bootBrowseWithResults();
+    const railBefore = findEl(h.host.tree, isRailScroll)!;
+
+    (filtersButton(h.host.tree).props.onPress as () => void)();
+    h.rerender();
+    (ratingChip(h.host.tree, 'PG').props.onPress as () => void)();
+    h.rerender();
+
+    // Draft state lives in the sheet only — the rail's memo inputs never
+    // moved, so it stays the identical element across open + draft edits.
+    expect(findEl(h.host.tree, isRailScroll)).toBe(railBefore);
+
+    (cancelButton(h.host.tree).props.onPress as () => void)();
+    h.rerender();
+    expect(modalEl(h.host.tree).props.children).toBeNull();
+    expect(findEl(h.host.tree, isRailScroll)).toBe(railBefore);
   });
 });
