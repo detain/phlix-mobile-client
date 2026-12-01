@@ -13,6 +13,10 @@ import { apiErrorMessage } from '../api/client';
 import { hostOf } from '../utils/serverHost';
 import { secureStorage } from '../services/SecureStorage';
 import { resetServerScopedState } from './serverScope';
+// S-data-12: hubStore drives the relay-token provider identity from the ONE
+// sanctioned direction (hubStore -> wsEndpoint; wsEndpoint never imports the
+// store, keeping the graph acyclic per the serverScope dependency law).
+import { setHubRelayIdentity } from '../syncplay/wsEndpoint';
 
 export type ConnectionMode = 'direct' | 'relay';
 
@@ -176,6 +180,11 @@ export const useHubStore = create<HubState>((set, get) => {
       }
       set(patch);
 
+      // S-data-12: bind the relay-token cache to the signed-in hub user; a
+      // different account than the last holder evicts the previous identity's
+      // providers before any resolve can serve them.
+      setHubRelayIdentity(session.userId);
+
       // Persist session
       await persistSession(hubUrl, session, activeServerId);
     } catch (err) {
@@ -190,6 +199,9 @@ export const useHubStore = create<HubState>((set, get) => {
   },
 
   signOutOfHub: async () => {
+    // S-data-12: evict the relay-token provider cache in the FIRST frame —
+    // no token minted under this hub identity outlives the sign-out.
+    setHubRelayIdentity(null);
     // Cut the hub-side lineage BEFORE wiping local state (M-MOBILE-53d): the
     // revoke call is best-effort inside HubAuthService.signOut, so a dead hub
     // cannot block the teardown below.
@@ -235,6 +247,9 @@ export const useHubStore = create<HubState>((set, get) => {
           ? { ...newSession, displayName: session.displayName }
           : newSession;
       set({ session: merged });
+      // S-data-12: same user → idempotent no-op (rotation must not drop the
+      // cache); a hub answer naming a different user is an identity move.
+      setHubRelayIdentity(merged.userId);
       await persistSession(hubUrl, merged, get().activeServerId);
     } catch (err) {
       // Refresh token expired - sign out
@@ -463,6 +478,9 @@ export const useHubStore = create<HubState>((set, get) => {
             patch.serverGeneration = nextGeneration;
           }
           set(patch);
+          // S-data-12: a cold-start restore re-binds the relay-token cache to
+          // the hydrated hub user.
+          setHubRelayIdentity(hydrated.userId);
         }
       }
     } catch {

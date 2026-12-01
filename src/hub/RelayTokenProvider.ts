@@ -50,6 +50,16 @@ interface RelayTokenProviderOptions {
   /** The server the token must be scoped to. */
   serverId: string;
   /**
+   * S-data-12 (finding phlix-mobile-data-002): LIVE reader for the hub user id
+   * the cache is bound to. When supplied, a null identity FAILS CLOSED (no
+   * cached token is served, no mint attempted) and a CHANGED identity drops
+   * the cache before re-minting — a token minted for user A can never be
+   * served to user B. Omitted preserves today's identity-oblivious behavior
+   * for the per-sync pending-command consumer, which builds a fresh provider
+   * on every connection and holds no cross-identity cache.
+   */
+  getUserId?: () => string | null;
+  /**
    * The hub host the vault's hub pair was minted for (MOB-8). Defaults to the
    * vault pin; the mint FAILS CLOSED (null) unless it equals `hostOf(hubUrl)`.
    */
@@ -66,6 +76,11 @@ interface RelayTokenProviderOptions {
  * The returned function is safe to call on EVERY reconnect attempt: it returns
  * the cached token while it is still fresh and only mints over HTTP when the
  * cache is empty or within {@link RE_MINT_LEAD_SECONDS} of expiry.
+ *
+ * When {@link RelayTokenProviderOptions.getUserId} is supplied the cache is
+ * additionally bound to the hub identity that minted it: an absent or changed
+ * identity clears the cache instead of serving the previous account's token
+ * (S-data-12).
  */
 export function createHubRelayTokenProvider(
   options: RelayTokenProviderOptions
@@ -74,6 +89,7 @@ export function createHubRelayTokenProvider(
     hubUrl,
     getAccessToken,
     serverId,
+    getUserId,
     fetchImpl = fetch,
     getIssuedHubHost = () => secureStorage.getHubIssuedHost(),
     now = () => Math.floor(Date.now() / 1000),
@@ -81,6 +97,16 @@ export function createHubRelayTokenProvider(
 
   let cachedToken: string | null = null;
   let cachedExpiresAt = 0;
+  // S-data-12: the hub identity cachedToken was minted for; only consulted
+  // when the provider is identity-scoped via options.getUserId.
+  let cachedForUserId: string | null = null;
+
+  /** Drop every cached fact — the one place the reset can never miss a field. */
+  const invalidate = (): void => {
+    cachedToken = null;
+    cachedExpiresAt = 0;
+    cachedForUserId = null;
+  };
 
   // Review mobile__exploiter M6: the mint is a raw fetch BEYOND the three
   // bannered seams and carries `Authorization: Bearer <hub JWT>`. Report the
@@ -95,9 +121,22 @@ export function createHubRelayTokenProvider(
     // (getAccessToken → null) clears the cache immediately.
     const accessToken = getAccessToken();
     if (!accessToken) {
-      cachedToken = null;
-      cachedExpiresAt = 0;
+      invalidate();
       return null;
+    }
+
+    // S-data-12 (finding phlix-mobile-data-002): identity binding, read beside
+    // the session check and BEFORE the cache. A scoped provider that cannot
+    // name its hub user fails closed (same shape as sign-out); a CHANGED id
+    // means the cached token belongs to the account we just left — evict it
+    // and fall through to a fresh mint under the new identity.
+    const mintedFor = getUserId ? getUserId() : null;
+    if (getUserId && mintedFor === null) {
+      invalidate();
+      return null;
+    }
+    if (getUserId && cachedToken !== null && mintedFor !== cachedForUserId) {
+      invalidate();
     }
 
     if (cachedToken !== null && nowSec < cachedExpiresAt - RE_MINT_LEAD_SECONDS) {
@@ -108,8 +147,7 @@ export function createHubRelayTokenProvider(
       // MOB-8: the hub JWT may ride ONLY to the hub that minted it.
       const pinnedHub = await getIssuedHubHost();
       if (pinnedHub === null || pinnedHub === '' || pinnedHub !== hostOf(hubUrl)) {
-        cachedToken = null;
-        cachedExpiresAt = 0;
+        invalidate();
         return null;
       }
       // Review mobile__asphp M12: bound the mint — see MINT_TIMEOUT_MS.
@@ -129,22 +167,20 @@ export function createHubRelayTokenProvider(
         clearTimeout(timer);
       }
       if (!response.ok) {
-        cachedToken = null;
-        cachedExpiresAt = 0;
+        invalidate();
         return null;
       }
       const body = (await response.json()) as MintResponse;
       if (typeof body.token !== 'string' || body.token === '') {
-        cachedToken = null;
-        cachedExpiresAt = 0;
+        invalidate();
         return null;
       }
       cachedToken = body.token;
       cachedExpiresAt = typeof body.expires_at === 'number' ? body.expires_at : nowSec + DEFAULT_TTL_SECONDS;
+      cachedForUserId = mintedFor;
       return cachedToken;
     } catch {
-      cachedToken = null;
-      cachedExpiresAt = 0;
+      invalidate();
       return null;
     }
   };

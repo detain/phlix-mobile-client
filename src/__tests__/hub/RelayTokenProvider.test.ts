@@ -229,4 +229,73 @@ describe('createHubRelayTokenProvider', () => {
       expect(calls).toHaveLength(0);
     }
   });
+
+  it('S-data-12: identity switch drops the cached token and re-mints for B', async () => {
+    let identity: string | null = 'user-A';
+    const { fetchImpl, calls } = makeFetch([
+      mintResponse({ token: 'relay-token-A', expires_at: 2_000_000_000 }),
+      mintResponse({ token: 'relay-token-B', expires_at: 2_000_000_000 }),
+    ]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => ACCESS_TOKEN,
+      getUserId: () => identity,
+      fetchImpl,
+      now: () => 1_900_000_000,
+    });
+
+    expect(await provider()).toBe('relay-token-A');
+    expect(await provider()).toBe('relay-token-A'); // cached for the same identity
+    expect(calls).toHaveLength(1);
+
+    identity = 'user-B';
+    expect(await provider()).toBe('relay-token-B');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('S-data-12: null identity fails closed and clears the cache', async () => {
+    let identity: string | null = 'user-A';
+    const { fetchImpl, calls } = makeFetch([
+      mintResponse({ token: 'relay-token-1' }),
+      mintResponse({ token: 'relay-token-2' }),
+    ]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => ACCESS_TOKEN,
+      getUserId: () => identity,
+      fetchImpl,
+      now: () => 1_900_000_000,
+    });
+
+    expect(await provider()).toBe('relay-token-1');
+    identity = null; // signed out of the hub
+    expect(await provider()).toBeNull();
+    expect(calls).toHaveLength(1);
+    identity = 'user-A'; // a fresh sign-in must NOT resurrect the old token
+    expect(await provider()).toBe('relay-token-2');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('S-data-12: same identity with a rotated access token keeps serving the cache', async () => {
+    let accessToken = 'hub-session-jwt-1';
+    const { fetchImpl, calls } = makeFetch([mintResponse({ expires_at: 2_000_000_000 })]);
+    const provider = createHubRelayTokenProvider({
+      hubUrl: HUB_URL,
+      getIssuedHubHost: async () => '127.0.0.1',
+      serverId: SERVER_ID,
+      getAccessToken: () => accessToken,
+      getUserId: () => 'user-A',
+      fetchImpl,
+      now: () => 1_900_000_000,
+    });
+
+    expect(await provider()).toBe('relay-token-1');
+    accessToken = 'hub-session-jwt-2'; // refresh inside one identity: no re-mint
+    expect(await provider()).toBe('relay-token-1');
+    expect(calls).toHaveLength(1);
+  });
 });

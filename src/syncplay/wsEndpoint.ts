@@ -152,11 +152,34 @@ export function buildDirectSyncPlayWsUrl(
   return `${scheme}://${hostOf(serverRoot)}:${port}/api/v1/syncplay/ws`;
 }
 
-// One relay-token provider per (hub, server) — the provider caches the minted
-// token and re-mints before expiry, exactly as the pending-command consumer
-// does. Re-creating it per connect would throw away the cache every
+// One relay-token provider per (hub, server, hub-user) — each provider caches
+// its minted token and re-mints before expiry, exactly as the pending-command
+// consumer does. Re-creating it per connect would throw away the cache every
 // reconnect-attempt boundary.
 const relayTokenProviders = new Map<string, () => Promise<string | null>>();
+
+// S-data-12 (finding phlix-mobile-data-002): the hub user the shared provider
+// cache is currently keyed for. hubStore PUSHES every identity move here —
+// this module must not import hubStore (that would close a dependency cycle),
+// so the store drives the setter instead of the resolver reading the store.
+let hubUserIdentity: string | null = null;
+
+/**
+ * Bind the shared relay-token provider cache to the active hub user
+ * (S-data-12). hubStore calls this on every identity move: sign-in, session
+ * hydration, refresh, and with `null` at sign-out. A CHANGE evicts every
+ * cached provider — each holds a token minted by the identity being left, and
+ * user B signing into the same (hub, server) must never be served user A's
+ * unexpired token. Same-value calls are a no-op, so a token rotation inside
+ * one session never drops the cache.
+ */
+export function setHubRelayIdentity(userId: string | null): void {
+  if (userId === hubUserIdentity) {
+    return;
+  }
+  hubUserIdentity = userId;
+  relayTokenProviders.clear();
+}
 
 /**
  * A TYPED refusal from the direct lane's minted-host pin: the vault's server
@@ -181,7 +204,8 @@ export class SyncPlayHostPinError extends Error {
  * Resolve the SyncPlay WS endpoint for the current connection mode.
  *
  * Returns `null` when the lane is not usable (no server root, no stored
- * server JWT, no hub session, or a relay token that will not mint) — callers
+ * server JWT, no hub session, no bound hub identity (S-data-12), or a relay
+ * token that will not mint) — callers
  * must treat null as "do not open the socket", never as "open without a
  * credential": both listeners reject unauthenticated upgrades, and a tokenless
  * attempt only burns a reconnect slot.
@@ -200,13 +224,24 @@ export async function resolveSyncPlayWsEndpoint(source: SyncPlayWsSource): Promi
     if (!source.getHubAccessToken()) {
       return null; // signed out of the hub — the mint would only fail
     }
-    const providerKey = `${hubUrl}|${activeServerId}`;
+    // S-data-12: no bound hub identity means we cannot prove WHO a minted
+    // token belongs to — refuse before a provider is even created (a live
+    // access token with an unbound identity is an inconsistent state; the
+    // resolver fails closed rather than guessing).
+    const hubUserId = hubUserIdentity;
+    if (hubUserId === null) {
+      return null;
+    }
+    const providerKey = `${hubUrl}|${activeServerId}|${hubUserId}`;
     let provider = relayTokenProviders.get(providerKey);
     if (!provider) {
       provider = createHubRelayTokenProvider({
         hubUrl,
         getAccessToken: source.getHubAccessToken,
         serverId: activeServerId,
+        // Second identity belt inside the provider: if the bound user moves
+        // while this provider sits cached, it drops its own token too.
+        getUserId: () => hubUserIdentity,
       });
       relayTokenProviders.set(providerKey, provider);
     }

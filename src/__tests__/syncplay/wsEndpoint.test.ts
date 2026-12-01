@@ -21,6 +21,10 @@
  *   suggested — it dials only the host the token was MINTED for (vault-pinned
  *   at every issuance), and a mismatch/unpinned vault throws a typed refusal
  *   the service surfaces to the viewer (review mobile__exploiter M2).
+ * - the relay lane keys its shared token-provider cache per hub USER and
+ *   refuses to mint while no identity is bound — sign-out / account switch
+ *   evicts every provider, so user B never dials :8804 with A's token
+ *   (S-data-12 / phlix-mobile-data-002).
  */
 
 import Config from 'react-native-config';
@@ -32,6 +36,7 @@ import {
   SYNCPLAY_WS_DEFAULT_PORT,
   SyncPlayHostPinError,
   __resetRelayTokenProvidersForTests,
+  setHubRelayIdentity,
   type SyncPlayWsSource,
 } from '../../syncplay/wsEndpoint';
 import { secureStorage } from '../../services/SecureStorage';
@@ -134,6 +139,7 @@ describe('resolveSyncPlayWsEndpoint', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     __resetRelayTokenProvidersForTests();
+    setHubRelayIdentity('user-A');
   });
 
   it('direct: reads the server JWT from the vault and returns :8097 + bearer carrier', async () => {
@@ -252,10 +258,11 @@ describe('resolveSyncPlayWsEndpoint', () => {
       hubUrl: 'https://hub.example.com',
       getAccessToken: expect.any(Function),
       serverId: 'srv-9',
+      getUserId: expect.any(Function),
     });
   });
 
-  it('relay: reuses ONE cached token provider per (hub, server) across resolves', async () => {
+  it('relay: reuses ONE cached token provider per (hub, server, user) across resolves', async () => {
     mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
 
     await resolveSyncPlayWsEndpoint(relaySource());
@@ -284,5 +291,57 @@ describe('resolveSyncPlayWsEndpoint', () => {
     mockCreateProvider.mockImplementation(() => async () => null);
 
     await expect(resolveSyncPlayWsEndpoint(relaySource())).resolves.toBeNull();
+  });
+
+  it('relay: refuses while no hub identity is bound (no provider, no mint)', async () => {
+    mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
+    setHubRelayIdentity(null);
+
+    await expect(resolveSyncPlayWsEndpoint(relaySource())).resolves.toBeNull();
+    // The identity gate sits BEFORE the provider is built — nothing minted.
+    expect(mockCreateProvider).not.toHaveBeenCalled();
+  });
+
+  it('relay: keys providers per (hub, server, user) — B never reuses A provider', async () => {
+    mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
+
+    await resolveSyncPlayWsEndpoint(relaySource());
+    setHubRelayIdentity('user-B');
+    await resolveSyncPlayWsEndpoint(relaySource());
+
+    expect(mockCreateProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it('relay: sign-out evicts the cached provider — re-sign-in re-creates it', async () => {
+    mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
+
+    await resolveSyncPlayWsEndpoint(relaySource());
+    setHubRelayIdentity(null); // hubStore at sign-out…
+    setHubRelayIdentity('user-A'); // …and a fresh sign-in of the SAME user
+    await resolveSyncPlayWsEndpoint(relaySource());
+
+    expect(mockCreateProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it('relay: S-data-12 behavior — B after A sign-out never dials with A token', async () => {
+    mockCreateProvider.mockImplementation(
+      (options: { getUserId: () => string | null }) => async () =>
+        `relay-token-for-${options.getUserId()}`
+    );
+
+    const first = await resolveSyncPlayWsEndpoint(relaySource());
+    expect(first).toEqual({
+      url: 'wss://hub.example.com:8804/syncplay/srv-9',
+      protocols: ['bearer', 'relay-token-for-user-A'],
+    });
+
+    setHubRelayIdentity(null); // A signs out…
+    setHubRelayIdentity('user-B'); // …B signs in to the SAME hub + server
+    const second = await resolveSyncPlayWsEndpoint(relaySource());
+    expect(second).toEqual({
+      url: 'wss://hub.example.com:8804/syncplay/srv-9',
+      protocols: ['bearer', 'relay-token-for-user-B'],
+    });
+    expect(second!.protocols).not.toContain('relay-token-for-user-A');
   });
 });
