@@ -104,18 +104,37 @@ Alternatively, configure signing in the Xcode project directly:
 
 #### 5. Build a Signed IPA (Manual)
 
+This is a two-step process: first the `archive` action produces a signed
+`.xcarchive`, then the separate `-exportArchive` action repackages that
+archive into an `.ipa`. A single `xcodebuild` invocation cannot do both —
+`-exportArchive` is a distinct action that requires an archive that already
+exists on disk, so `-archivePath` on its own (without the `archive` action)
+builds nothing to export.
+
 ```bash
 cd ios
+
+# 1. Archive — produces build/PhlixMobile.xcarchive
 xcodebuild -workspace PhlixMobile.xcworkspace \
   -scheme PhlixMobile \
   -configuration Release \
+  archive \
   -archivePath build/PhlixMobile.xcarchive \
-  -exportArchive \
-  -exportOptionsPlist exportOptions.plist \
   CODE_SIGNING_ALLOWED=YES
+
+# 2. Export — reads the .xcarchive produced above and writes the .ipa
+xcodebuild -exportArchive \
+  -archivePath build/PhlixMobile.xcarchive \
+  -exportOptionsPlist exportOptions.plist \
+  -exportPath build/ipa
 ```
 
-Create `exportOptions.plist`:
+As a GUI alternative to both steps, Xcode's **Product → Archive** menu runs
+the archive action and the Organizer window (**Window → Organizer → Distribute
+App**) performs the export with the same options — see step 4 above for the
+click-through flow.
+
+Create `exportOptions.plist` (in the `ios/` directory, next to the workspace) before step 2:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
