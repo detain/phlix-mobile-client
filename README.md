@@ -295,6 +295,8 @@ The passkey authenticator is a native module on both platforms:
 
 The TypeScript surface is `src/native/types.ts` (`PhlixWebAuthnInterface`) wrapped by `src/native/PhlixWebAuthn.ts`. The bridge passes the server's WebAuthn options in as a JSON string and returns the authenticator's response as a JSON string; all base64url encoding/decoding happens natively. The wrapper is guarded so JavaScript and Jest run fine without the native module present (passkey UI is simply hidden).
 
+## Building & Running
+
 ### Building for iOS
 
 #### Prerequisites
@@ -367,7 +369,7 @@ npm start
 npx react-native run-android
 ```
 
-### Versioning
+## Versioning
 
 The root `package.json` `"version"` is **the single source of truth**<!-- reviews M-MOBILE-15 / M-MOBILE-25 -->:
 
