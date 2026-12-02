@@ -46,6 +46,14 @@ class PhlixPlayerView: RCTViewManager {
         withPlayerView(reactTag) { $0.muted = muted }
     }
 
+    // S-mobile-once-12 (finding mobile-once-012): playback-rate arm. The
+    // bridge routes dispatchViewManagerCommand args positionally, so the
+    // extern's `rate:` label names the arg slot without changing the
+    // selector the JS side addresses (setPlaybackRate:rate:).
+    @objc func setPlaybackRate(_ reactTag: NSNumber, rate: Double) {
+        withPlayerView(reactTag) { $0.setPlaybackRate(rate) }
+    }
+
     @objc func startPiP(_ reactTag: NSNumber) {
         withPlayerView(reactTag) { $0.startPiP() }
     }
@@ -103,6 +111,23 @@ class PhlixPlayerViewWrapper: UIView {
 
     @objc var muted: Bool = false {
         didSet { applyVolumeState() }
+    }
+
+    // S-mobile-once-12 (finding mobile-once-012): the selected playback rate,
+    // stored on the VIEW (not the player) so the arm survives player
+    // recreation — loadVideo() re-applies it, matching the volume/muted law
+    // above and Android's currentVolume precedent. AVPlayer's `rate` is
+    // play-state (0 while paused); we only write it when something is
+    // actually playing, and the play()/ready paths re-apply the selection.
+    private(set) var playbackRate: Float = 1.0
+
+    /// Clamp to the 0.5..3.0 sheet range, remember, and push onto a LIVE
+    /// (playing) player. Paused players adopt it at the next play()/ready.
+    func setPlaybackRate(_ rate: Double) {
+        playbackRate = max(0.5, min(3.0, Float(rate)))
+        if let player, player.rate != 0 {
+            player.rate = playbackRate
+        }
     }
 
     /// Single source of truth mapping (volume, muted) onto the live player.
@@ -211,6 +236,12 @@ class PhlixPlayerViewWrapper: UIView {
         if autoPlay {
             ensureAudioSession()
             player?.play()
+            // S-mobile-once-12: the freshly created player runs at rate 1.0 —
+            // adopt the stored selection so a speed change survives a src
+            // swap without waiting for the next play()/ready re-arm.
+            if playbackRate != 1.0 {
+                player?.rate = playbackRate
+            }
         }
 
         // Observe playback end
@@ -269,6 +300,11 @@ class PhlixPlayerViewWrapper: UIView {
     @objc func play() {
         ensureAudioSession()
         player?.play()
+        // S-mobile-once-12: AVPlayer.play() resumes/starts at rate 1.0 —
+        // adopt the selected speed on every explicit play.
+        if playbackRate != 1.0 {
+            player?.rate = playbackRate
+        }
         onPlaybackEvent?(["event": "play"])
     }
 

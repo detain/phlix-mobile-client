@@ -88,6 +88,13 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setMuted(args.getBoolean(0))
                 }
             }
+            // S-mobile-once-12 (finding mobile-once-012): 0.5..3.0 rate arm
+            // (view-side clamp), iOS PhlixPlayerViewManager.m parity.
+            "setPlaybackRate" -> {
+                if (args != null && args.size() > 0) {
+                    view.setPlaybackRate(args.getDouble(0))
+                }
+            }
         }
     }
 

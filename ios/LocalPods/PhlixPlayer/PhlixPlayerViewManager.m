@@ -20,13 +20,16 @@ RCT_EXPORT_VIEW_PROPERTY(onError, RCTDirectEventBlock)
 // method up by exported name and PREPENDING the view's tag — without it the
 // command never reaches the view (the old reactTag-less externs made every
 // iOS command a silent no-op). Command names are unified with Android's
-// receiveCommand set (play/pause/seekTo/setVolume/setMuted); startPiP/stopPiP
-// are iOS-only (no Android branch).
+// receiveCommand set (play/pause/seekTo/setVolume/setMuted/setPlaybackRate);
+// startPiP/stopPiP are iOS-only (no Android branch).
 RCT_EXTERN_METHOD(play:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(pause:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(seekTo:(nonnull NSNumber *)reactTag position:(double)position)
 RCT_EXTERN_METHOD(setVolume:(nonnull NSNumber *)reactTag volume:(float)volume)
 RCT_EXTERN_METHOD(setMuted:(nonnull NSNumber *)reactTag muted:(BOOL)muted)
+// S-mobile-once-12 (finding mobile-once-012): 0.5..3.0 rate arm, clamped
+// view-side; mirrors Android's receiveCommand "setPlaybackRate" branch.
+RCT_EXTERN_METHOD(setPlaybackRate:(nonnull NSNumber *)reactTag rate:(double)rate)
 // P3-S4: Picture-in-Picture
 RCT_EXTERN_METHOD(startPiP:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(stopPiP:(nonnull NSNumber *)reactTag)

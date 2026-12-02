@@ -21,6 +21,8 @@ import {
   Alert,
   Platform,
   Dimensions,
+  Modal,
+  ScrollView,
   GestureResponderEvent,
 } from 'react-native';
 import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
@@ -56,6 +58,8 @@ import {
   activeQualityLabel,
 } from '../components/player/quality';
 import { ErrorView } from '../components/ui/ErrorView';
+import CloseGlyph from '../components/ui/CloseGlyph';
+import { useSheetBottomPad } from '../components/ui/ModalSheet';
 import { downloadService } from '../services/DownloadService';
 import { playbackProgressReporter } from '../services/PlaybackProgressReporter';
 import type { PlaybackEvent, PhlixPlayerViewProps, PhlixPlayerCommandName } from '../native/types';
@@ -134,17 +138,85 @@ const dispatchPlayerCommand = (
 // seconds state and the native player keep seconds.
 const toSyncPlayPositionMs = (seconds: number): number => seconds * 1000;
 
+// S-mobile-once-12 (finding phlix-mobile-once-012): playback-speed menu.
+// The bridge gained a REAL cross-platform `setPlaybackRate` arm (iOS
+// AVPlayer.rate, Android Media3 PlaybackParameters), so the UI now exposes
+// the 0.5x..3x ladder. The sheet lives INLINE in this file on purpose: the
+// step's lock set is {types.ts, PlayerScreen.tsx} and components/player/*
+// files belong to sibling lanes — QualityMenu.tsx is the shape template,
+// not an edit target.
+const SPEED_OPTIONS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const formatPlaybackRate = (rate: number): string => `${rate}×`;
+
+const SpeedMenu: React.FC<{
+  visible: boolean;
+  selectedRate: number;
+  onSelect: (rate: number) => void;
+  onClose: () => void;
+}> = ({ visible, selectedRate, onSelect, onClose }) => {
+  // M-MOBILE-81: the content view swallows touches (onStartShouldSetResponder)
+  // so taps inside the sheet never fall through to the scrim-close.
+  const sheetBottomPad = useSheetBottomPad();
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent
+      onRequestClose={onClose}
+    >
+      <TouchableOpacity
+        style={styles.speedScrim}
+        activeOpacity={1}
+        onPress={onClose}
+      >
+        <View
+          style={[styles.speedSheet, { paddingBottom: sheetBottomPad }]}
+          onStartShouldSetResponder={() => true}
+        >
+          <View style={styles.speedSheetHeader}>
+            <Text style={styles.speedSheetTitle}>Playback speed</Text>
+            <CloseGlyph
+              onPress={onClose}
+              accessibilityLabel="Close playback speed menu"
+            />
+          </View>
+          <ScrollView style={styles.speedList}>
+            {SPEED_OPTIONS.map((rate) => {
+              const isSelected = rate === selectedRate;
+              return (
+                <TouchableOpacity
+                  key={rate}
+                  style={styles.speedRow}
+                  onPress={() => onSelect(rate)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={`Speed ${formatPlaybackRate(rate)}`}
+                >
+                  <Text style={styles.speedRowText}>
+                    {formatPlaybackRate(rate)} {isSelected ? '✓' : ''}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </TouchableOpacity>
+    </Modal>
+  );
+};
+
 /**
  * S407 NAMED REFUSAL (audio tracks): the picker persists the viewer's choice
  * to the store, but APPLYING it to the native player is unsupported — the JS
  * bridge exposes no audio-selection surface at all:
  *  - iOS exports exactly 9 props (src/autoPlay/startPosition/volume/muted/
- *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 7 reactTag:-routed
- *    commands (play/pause/seekTo/setVolume/setMuted/startPiP/stopPiP —
- *    names unified with Android; startPiP/stopPiP iOS-only) —
+ *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 8 reactTag:-routed
+ *    commands (play/pause/seekTo/setVolume/setMuted/setPlaybackRate/
+ *    startPiP/stopPiP — names unified with Android; setPlaybackRate joins
+ *    the shared set at S-mobile-once-12; startPiP/stopPiP iOS-only) —
  *    `ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m`, no
  *    `selectMediaOption`/`AVAudioMediaSelectionOption` anywhere in the pod.
- *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted
+ *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate
  *    — `android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt`.
  * Inventing a native method is out of bounds; the refusal is stated visibly at
  * the picker instead. `src/screens/__tests__/NativeAudioSelectionBoundary.test.ts`
@@ -444,6 +516,23 @@ const PlayerScreen: React.FC = () => {
   const controlsOpacity = useRef(new Animated.Value(1)).current;
   const hideControlsTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const playerRef = useRef<any>(null);
+
+  // S-mobile-once-12 (finding phlix-mobile-once-012): playback speed.
+  // playbackRateRef is the dispatch-time read (callback-law per the
+  // isPlayingRef idiom above) so the 'ready' re-arm never closes over a
+  // stale rate; the state value only drives the button label/active pill.
+  const [playbackRate, setPlaybackRateState] = useState<number>(1);
+  const playbackRateRef = useRef(1);
+  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
+  const selectPlaybackRate = useCallback((rate: number) => {
+    // Mirror the native clamp (iOS/Android both coerce to 0.5..3.0) so the
+    // label and the bridge can never disagree on an out-of-range dispatch.
+    const clamped = Math.max(0.5, Math.min(3, rate));
+    playbackRateRef.current = clamped;
+    setPlaybackRateState(clamped);
+    dispatchPlayerCommand(playerRef, 'setPlaybackRate', [clamped]);
+    setShowSpeedMenu(false);
+  }, []);
 
   // Store actions
   const setPlayerStreamInfo = usePlayerStore((state) => state.setStreamInfo);
@@ -1187,6 +1276,14 @@ const PlayerScreen: React.FC = () => {
           setDuration(dur);
           playerSetDuration(dur);
         }
+        // S-mobile-once-12: the native rate lives on the player INSTANCE,
+        // so a recreation (src/quality swap reload) silently resets it to
+        // 1x. Re-apply the selection on every ready when it is non-default.
+        if (playbackRateRef.current !== 1) {
+          dispatchPlayerCommand(playerRef, 'setPlaybackRate', [
+            playbackRateRef.current,
+          ]);
+        }
         break;
       case 'play':
         setIsPlaying(true);
@@ -1617,6 +1714,25 @@ const PlayerScreen: React.FC = () => {
                 </TouchableOpacity>
               )}
 
+              {/* S-mobile-once-12 (finding phlix-mobile-once-012): playback-
+                  speed pill — a REAL native arm now exists on both bridges
+                  (AVPlayer.rate / Media3 PlaybackParameters, 0.5..3.0 clamp
+                  view-side). Text-pill shape follows the quality button:
+                  rate labels vary in width and the fixed 44px circle class
+                  is glyph-only (M-MOBILE-14 wrap law keeps the row intact). */}
+              <TouchableOpacity
+                style={[
+                  styles.qualityButton,
+                  playbackRate !== 1 && styles.qualityButtonActive,
+                ]}
+                onPress={() => setShowSpeedMenu(true)}
+                accessibilityLabel="Playback speed"
+              >
+                <Text style={styles.qualityButtonText}>
+                  {formatPlaybackRate(playbackRate)}
+                </Text>
+              </TouchableOpacity>
+
               {/* SyncPlay entry (MW-117, review mobile__gameux #2): while IN a
                   room the pill is room STATE, not chrome — it lives on its own
                   always-on layer below the overlay so the control fade can no
@@ -1667,7 +1783,7 @@ const PlayerScreen: React.FC = () => {
 
               {/* P3-S4: Picture-in-Picture button. M-MOBILE-02 (review
                   mobile__casualgamer): Android's native receiveCommand
-                  implements only play|pause|seekTo|setVolume|setMuted
+                  implements only play|pause|seekTo|setVolume|setMuted|setPlaybackRate
                   (PhlixPlayerViewManager.kt) — a tap here dispatched a
                   command no branch matched, so the control was decorative
                   there. It is now iOS-only, where PiP genuinely exists
@@ -1845,6 +1961,14 @@ const PlayerScreen: React.FC = () => {
         }}
         onCancel={clearTimer}
         onClose={() => setShowSleepTimer(false)}
+      />
+
+      {/* S-mobile-once-12: speed sheet (rows dispatch setPlaybackRate). */}
+      <SpeedMenu
+        visible={showSpeedMenu}
+        selectedRate={playbackRate}
+        onSelect={selectPlaybackRate}
+        onClose={() => setShowSpeedMenu(false)}
       />
     </View>
   );
@@ -2142,6 +2266,48 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontSize: 14,
     marginTop: 4,
+  },
+
+  // S-mobile-once-12: speed sheet chrome (MW-123 token family; the scrim
+  // rgba matches the controlsOverlay/syncPlayButton raw-rgba precedent in
+  // this same StyleSheet — both fonts ride at/above the M-MOBILE-45 12pt
+  // floor: 20pt title, 16pt rows).
+  speedScrim: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+  },
+  speedSheet: {
+    backgroundColor: colors.sheetBackground,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    maxHeight: '70%',
+  },
+  speedSheetHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  speedSheetTitle: {
+    color: colors.textPrimary,
+    fontSize: 20,
+    fontWeight: '600',
+  },
+  speedList: {
+    maxHeight: 300,
+  },
+  speedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.cardSurface,
+  },
+  speedRowText: {
+    color: colors.textPrimary,
+    fontSize: 16,
   },
 });
 

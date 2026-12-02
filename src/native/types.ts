@@ -68,9 +68,11 @@ export interface PhlixPlayerViewProps {
  *     prepends the view tag when routing a dispatched command).
  *   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
  *     — receiveCommand branches.
- * Cross-platform commands are the shared five; startPiP/stopPiP are iOS-only
+ * Cross-platform commands are the shared six; startPiP/stopPiP are iOS-only
  * (Android has no PiP branch and PlayerScreen gates the PiP control with
- * Platform.OS === 'ios').
+ * Platform.OS === 'ios'). setPlaybackRate joins the shared set at
+ * S-mobile-once-12 (finding mobile-once-012): both bridges carry a
+ * 0.5..3.0 rate arm (AVPlayer.rate / Media3 PlaybackParameters).
  *
  * NativeAudioSelectionBoundary.test.ts asserts this runtime surface against
  * both managers — the typed interface cannot fabricate commands.
@@ -81,6 +83,10 @@ export const PHLIX_PLAYER_COMMANDS = {
   seekTo: 'seekTo',
   setVolume: 'setVolume',
   setMuted: 'setMuted',
+  // S-mobile-once-12 (finding mobile-once-012): the playback-rate arm —
+  // a number in 0.5..3.0 on BOTH bridges (AVPlayer.rate / Media3
+  // PlaybackParameters), so the cross-platform set is six commands now.
+  setPlaybackRate: 'setPlaybackRate',
   startPiP: 'startPiP',
   stopPiP: 'stopPiP',
 } as const;
@@ -96,6 +102,7 @@ export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandNa
   'seekTo',
   'setVolume',
   'setMuted',
+  'setPlaybackRate',
 ];
 
 /** Commands iOS exports but Android's receiveCommand has no branch for. */

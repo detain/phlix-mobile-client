@@ -1424,15 +1424,16 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     return { close, topBar, cluster: cluster as El };
   }
 
-  // Max crowded ONLINE state: ladder (quality pill) + subtitle rail (CC) +
-  // audio rail (🎧) + running sleep timer (countdown badge) + cast glyph +
-  // PiP = SIX simultaneous inline children in a grouped boot (the in-group
-  // SyncPlay pill rides its always-on layer since MW-117, not this row).
+  // Max crowded ONLINE state: ladder (quality pill) + SPEED pill
+  // (S-mobile-once-12) + subtitle rail (CC) + audio rail (🎧) + running
+  // sleep timer (countdown badge) + cast glyph + PiP = SEVEN simultaneous
+  // inline children in a grouped boot (the in-group SyncPlay pill rides its
+  // always-on layer since MW-117, not this row).
   // The offline badge is EXCLUSIVE with the ladder by load path (a local
   // file never transcodes). S-mobile-once-16 joined the cluster (renders
   // whenever itemId is set — this fixture carries 'm-1'): UNGROUPED, the 👥
-  // entry replaces the pill's old seat, so seven-simultaneous inline is now
-  // REACHABLE (quality + CC + audio + 👥 + sleep + PiP + cast) — the
+  // entry replaces the pill's old seat, so eight-simultaneous inline is now
+  // REACHABLE (quality + speed + CC + audio + 👥 + sleep + PiP + cast) — the
   // grouped boot this harness drives is the worst INLINE set it enumerates.
   async function bootMaxCrowding() {
     mockMarkerManager.getPlaybackInfo.mockResolvedValue(GOLDEN_PLAYBACK_INFO);
@@ -1490,19 +1491,21 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
   // LEFT the cluster — it now rides an always-on layer (the chrome fade used
   // to erase it, which was the finding). The crowded group row kept its
   // five INLINE targets then; S-mobile-once-16 adds the cast glyph (renders
-  // whenever itemId is set — this fixture supplies 'm-1'), so the crowded
-  // group row carries SIX inline members at tip. The pill's pressable
-  // footprint stays asserted at its new home; nothing about the non-shrink
-  // law or the press-handler law changed.
-  it('the crowded cluster renders six inline targets (pill on its layer, MW-117; cast joins S-mobile-once-16), each pressable 44pt+', async () => {
+  // whenever itemId is set — this fixture supplies 'm-1'); S-mobile-once-12
+  // adds the SPEED pill (unconditional once the native rate arm exists), so
+  // the crowded group row carries SEVEN inline members at tip. The pill's
+  // pressable footprint stays asserted at its new home; nothing about the
+  // non-shrink law or the press-handler law changed.
+  it('the crowded cluster renders seven inline targets (pill on its layer, MW-117; cast joins S-mobile-once-16; speed joins S-mobile-once-12), each pressable 44pt+', async () => {
     const h = await bootMaxCrowding();
     const { close, cluster } = barParts(h.host.tree);
 
-    // All six inline members present (accessibility labels for the inline
+    // All seven inline members present (accessibility labels for the inline
     // JSX controls; component-reference identity for the row-mounted ones).
     const kids = (Array.isArray(cluster.props.children) ? cluster.props.children : [])
       .filter(isEl);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Video quality')).toBe(true);
+    expect(kids.some((k) => k.props.accessibilityLabel === 'Playback speed')).toBe(true);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Subtitles')).toBe(true);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Audio tracks')).toBe(true);
     expect(kids.some((k) => k.type === SleepTimerDisplay)).toBe(true);
@@ -1514,7 +1517,7 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     // length equality locks the full enumeration so a future row change can
     // not silently skip this census again.
     expect(kids.some((k) => k.type === CastButton)).toBe(true);
-    expect(kids.length).toBe(6);
+    expect(kids.length).toBe(7);
     // The pill is NOT in the row any more — and the entry glyph must not
     // appear while in a room either (exactly one SyncPlay surface per state).
     expect(kids.some((k) => k.type === SyncPlayOverlay)).toBe(false);
@@ -1564,10 +1567,10 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
 
     // ZERO-Glyph structural minimum of one row (TEXT WIDTHS DELIBERATELY
     // EXCLUDED — the premise must not depend on font metrics):
-    // 5 inline 44 circles + overlay minWidth + sleep badge paddingH only.
+    // 6 inline 44 circles + overlay minWidth + sleep badge paddingH only.
     const oneRowMin =
       kids.length * (right.gap as number) - (right.gap as number) +
-      44 * 5 + // CC, audio, PiP, quality (minWidth 44), cast (S-mobile-once-16)
+      44 * 6 + // CC, audio, PiP, quality (minWidth 44), speed (S-mobile-once-12), cast (S-mobile-once-16)
       80 + // SyncPlayOverlay minWidth
       10 * 2; // SleepTimerDisplay paddingHorizontal, no text
     const clusterBudgetAt = (w: number) => w - structural;
@@ -2601,5 +2604,114 @@ describe('PlayerScreen — local download never satisfies the transcode-fallback
     firePlayerError(h, 'network died');
     await flush();
     expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+  });
+});
+
+// S-mobile-once-12 (finding phlix-mobile-once-012): playback speed UI tests.
+// Same component-props idiom as the S407 picker tests: jest.setup's UIManager
+// stub makes dispatchPlayerCommand a no-op, so the NATIVE rate change is NOT
+// observable here (NativeAudioSelectionBoundary.test.ts pins the bridge arms
+// on both platforms instead — no phantom JS can survive that). This suite
+// owns the JS surface: pill presence, sheet visibility, selection state,
+// the clamp, and the state persistence across a player (re)creation.
+describe('PlayerScreen — S-mobile-once-12 playback speed sheet', () => {
+  // The sheet is declared in PlayerScreen's own module (step lock set) and
+  // not exported, so identity lookup is by its unique prop shape — the same
+  // predicate style findQualityMenu uses (onSelect + options).
+  const findSheet = (tree: unknown): El | null =>
+    findEl(
+      tree,
+      (el) =>
+        'selectedRate' in el.props &&
+        'visible' in el.props &&
+        typeof el.props.onSelect === 'function',
+    );
+
+  const pillLabel = (tree: unknown): string | null => {
+    const pill = findButton(tree, 'Playback speed');
+    const text = pill
+      ? findEl(pill.props.children, (el) => typeof el.props.children === 'string')
+      : null;
+    return text ? (text.props.children as string) : null;
+  };
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    mockSyncplayStore.currentGroup = null;
+    mockSyncplayStore.isHost = false;
+    (RNPlatform as unknown as { OS: 'ios' | 'android' }).OS = 'ios';
+  });
+
+  it('renders the speed pill on iOS AND Android with a 1× default and a hidden sheet', async () => {
+    for (const os of ['ios', 'android'] as const) {
+      (RNPlatform as unknown as { OS: 'ios' | 'android' }).OS = os;
+      const h = await bootDirectPlay();
+      expect(findButton(h.host.tree, 'Playback speed')).not.toBeNull();
+      expect(pillLabel(h.host.tree)).toBe('1×');
+      const sheet = findSheet(h.host.tree);
+      expect(sheet).not.toBeNull();
+      expect(sheet!.props.visible).toBe(false);
+      expect(sheet!.props.selectedRate).toBe(1);
+      h.host.unmount();
+      mountedHost = null;
+    }
+  });
+
+  it('the pill opens the sheet; selecting 1.5× closes it and tracks label + selection', async () => {
+    const h = await bootDirectPlay();
+    const pill = findButton(h.host.tree, 'Playback speed')!;
+    (pill.props.onPress as () => void)();
+    h.rerender();
+    expect(findSheet(h.host.tree)!.props.visible).toBe(true);
+
+    (findSheet(h.host.tree)!.props.onSelect as (rate: number) => void)(1.5);
+    h.rerender();
+    const sheet = findSheet(h.host.tree)!;
+    expect(sheet.props.visible).toBe(false); // a selection dismisses the sheet
+    expect(sheet.props.selectedRate).toBe(1.5);
+    expect(pillLabel(h.host.tree)).toBe('1.5×');
+  });
+
+  it('selections clamp to the 0.5..3.0 native range and 1× clears the pill back', async () => {
+    const h = await bootDirectPlay();
+    const sheet = () => findSheet(h.host.tree)!;
+    const pick = (rate: number) => {
+      (sheet().props.onSelect as (r: number) => void)(rate);
+      h.rerender();
+    };
+
+    pick(99); // hostile out-of-range: the ladder UI never sends this, the
+    expect(sheet().props.selectedRate).toBe(3); // JS clamp must not trust it
+    expect(pillLabel(h.host.tree)).toBe('3×');
+    pick(-4);
+    expect(sheet().props.selectedRate).toBe(0.5);
+    expect(pillLabel(h.host.tree)).toBe('0.5×');
+    pick(1);
+    expect(sheet().props.selectedRate).toBe(1);
+    expect(pillLabel(h.host.tree)).toBe('1×');
+  });
+
+  it('a player recreation (ready event) never crushes the selection — state persists', async () => {
+    const h = await bootDirectPlay();
+    const pill = findButton(h.host.tree, 'Playback speed')!;
+    (pill.props.onPress as () => void)();
+    h.rerender();
+    (findSheet(h.host.tree)!.props.onSelect as (rate: number) => void)(2);
+    h.rerender();
+    expect(pillLabel(h.host.tree)).toBe('2×');
+
+    // Simulate the post-reload ready callback: the handler re-dispatches the
+    // rate to the FRESH native instance (jest's dispatch is the no-op that
+    // makes this arm observable only as state persistence — the dispatch
+    // itself is proven at the bridge boundary test).
+    const player = findPlayer(h.host.tree);
+    (player!.props.onPlaybackEvent as (e: unknown) => void)({
+      nativeEvent: { event: 'ready', currentTime: 0, duration: 600 },
+    });
+    await flush();
+    h.rerender();
+    expect(pillLabel(h.host.tree)).toBe('2×');
+    expect(findSheet(h.host.tree)!.props.selectedRate).toBe(2);
   });
 });

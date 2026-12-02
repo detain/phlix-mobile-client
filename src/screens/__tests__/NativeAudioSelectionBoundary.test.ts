@@ -32,11 +32,12 @@
 // command-surface itself — no Xcode/Android-SDK build runs in this venue:
 // every RCT_EXTERN_METHOD must take `reactTag:` first (without it Paper and
 // the Fabric interop layer can never route the command to the view), and the
-// iOS/Android shared command names must be unified (setVolume/setMuted).
+// iOS/Android shared command names must be unified (setVolume/setMuted/
+// setPlaybackRate — the rate arm joins the shared set at S-mobile-once-12).
 //
-// Bridge evidence (re-verified at this commit):
+// Bridge evidence (re-verified at S-mobile-once-12):
 //   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — 9 RCT props,
-//     7 RCT commands (each reactTag:-routed on the manager, names unified with
+//     8 RCT commands (each reactTag:-routed on the manager, names unified with
 //     Android; startPiP/stopPiP iOS-only); NO selectMediaOption/
 //     AVAudioMediaSelectionOption anywhere in the pod.
 //   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
@@ -161,6 +162,7 @@ describe('S407 native bridge surface — the audio refusal is the TRUTH, not an 
         'play',
         'seekTo',
         'setMuted',
+        'setPlaybackRate',
         'setVolume',
         'startPiP',
         'stopPiP',
@@ -205,9 +207,16 @@ describe('S407 native bridge surface — the audio refusal is the TRUTH, not an 
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate', () => {
     const android = androidCommandNames();
-    expect(android).toEqual(['pause', 'play', 'seekTo', 'setMuted', 'setVolume']);
+    expect(android).toEqual([
+      'pause',
+      'play',
+      'seekTo',
+      'setMuted',
+      'setPlaybackRate',
+      'setVolume',
+    ]);
     expect(android.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual([]);
   });
 

@@ -47,6 +47,10 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private var currentStartPosition: Double = 0.0
     private var currentVolume: Float = 1.0f
     private var currentMuted: Boolean = false
+    // S-mobile-once-12 (finding mobile-once-012): selected playback rate,
+    // 0.5..3.0. Stored view-side (like currentVolume) so player recreation
+    // in initializePlayer()/updatePlayerState() re-adopts it.
+    private var currentPlaybackRate: Float = 1.0f
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, or "" for off.
     private var currentSubtitleUrl: String = ""
 
@@ -253,6 +257,12 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
             } else {
                 p.volume = currentVolume.coerceIn(0f, 1f)
             }
+            // S-mobile-once-12: one arm point for volume/muted/rate — the
+            // freshly built player adopts all three (Android parity with the
+            // iOS wrapper, where didSet/loadVideo re-apply).
+            p.playbackParameters = p.playbackParameters.withSpeed(
+                currentPlaybackRate.coerceIn(0.5f, 3.0f),
+            )
         }
     }
 
@@ -345,6 +355,19 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
             player?.volume = 0f
         } else {
             player?.volume = currentVolume.coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * S-mobile-once-12 (finding mobile-once-012): playback-rate arm —
+     * Media3 playback speed (pitch preserved), clamped to the 0.5..3.0
+     * sheet range. Media3 keeps the speed across pause/resume; recreation
+     * re-applies it via updatePlayerState().
+     */
+    fun setPlaybackRate(rate: Double) {
+        currentPlaybackRate = rate.toFloat().coerceIn(0.5f, 3.0f)
+        player?.let { p ->
+            p.playbackParameters = p.playbackParameters.withSpeed(currentPlaybackRate)
         }
     }
 
