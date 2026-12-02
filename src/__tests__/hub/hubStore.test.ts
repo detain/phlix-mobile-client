@@ -15,6 +15,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as fs from 'fs';
 import * as path from 'path';
 import { secureStorage } from '../../services/SecureStorage';
+// S-data-11 server-lane sweeps drive the REAL AuthManager against the real
+// SecureStorage + the auto-mocked AsyncStorage below. No extra module mocks:
+// the swept read paths issue no HTTP, and hubStore itself imports the live
+// apiErrorMessage from '../../api/client' — mocking client file-wide would
+// blind the suites above.
+import { authManager } from '../../api/AuthManager';
 
 jest.mock('@react-native-async-storage/async-storage');
 jest.mock('../../hub/HubAuthService');
@@ -1516,5 +1522,205 @@ describe('hubStore bootstrap hydration idempotency (MW-099)', () => {
     expect(consumerAt).toBeGreaterThan(-1);
     expect(hydrateAt).toBeLessThan(consumerAt);
     expect(app).toContain('useHubStore.getState().loadPersistedState();');
+  });
+});
+
+// ============================================================================
+// S-data-11 (findings phlix-mobile-data-024 / phlix-mobile-data-029) — the
+// blob is the COMMIT MARKER. Writes lead with the vault and trail with the
+// AsyncStorage marker (hubStore.persistSession, AuthManager.saveCredentials),
+// so a vault pair with no marker is crash residue from an interrupted save,
+// never a live session. Boot reads now say so: the hub lane sweeps the orphan
+// on blob-absent and on corrupt (unparseable / non-object) blobs — the
+// corrupt arm previously re-threw or returned every boot forever, leaving
+// both corpse and pair resident. signOutOfHub tears down vault-first,
+// marker-last so an interrupted teardown strands the harmless direction
+// (marker-present / pair-empty), which the boot read's no-credentials arm
+// already sweeps. Server lane: getCurrentUser's absent-marker arm sweeps the
+// orphaned pair; a PRESENT-but-unreadable marker keeps its tokens (the
+// S-data-26 law: refreshMe rewrites the snapshot from GET /auth/me).
+// Runs last in the file on purpose — its vault seeding cannot leak into the
+// law suites above, and its own beforeEach pins every input it consumes.
+// ============================================================================
+describe('hub/session blob-vault commit-marker sweeps (S-data-11)', () => {
+  const keychainMock = jest.requireMock('react-native-keychain') as {
+    __resetKeychainMock: () => void;
+  };
+
+  const futureExpiresAt = () => Math.floor(Date.now() / 1000) + 3600;
+
+  const sanitizedMarker = () =>
+    JSON.stringify({
+      hubUrl: 'https://hub.example.com',
+      session: { expiresAt: futureExpiresAt(), userId: 'user-123' },
+      activeServerId: 'server-2',
+      connectionMode: 'relay',
+    });
+
+  const markerServer = [
+    {
+      serverId: 'server-2',
+      serverName: 'Other Server',
+      version: '0.9.0',
+      status: 'online' as const,
+      hostname: 'https://192.168.1.101:32400',
+    },
+  ];
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    __resetHubHydrationForTests();
+    useHubStore.setState({
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      connectionMode: 'direct',
+      effectiveServerUrl: '',
+      serverGeneration: 0,
+      isLoading: false,
+      error: null,
+    });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
+    (AsyncStorage.removeItem as jest.Mock).mockResolvedValue(undefined);
+    // Every case starts from the residue premise unless it says otherwise:
+    // a hub vault pair with NO commit marker (getItem answers null). The
+    // seed proof below is a tripwire — if the stand-in ever stops holding
+    // pairs, the sweeps would pass vacuously.
+    await secureStorage.storeHubTokens(
+      'orphan-access',
+      'orphan-refresh',
+      'https://hub.example.com'
+    );
+    await expect(secureStorage.getHubAccessToken()).resolves.toBe(
+      'orphan-access'
+    );
+  });
+
+  it('a boot with NO marker sweeps the orphaned vault pair (data-024)', async () => {
+    await useHubStore.getState().loadPersistedState();
+
+    expect(await secureStorage.getHubAccessToken()).toBeNull();
+    expect(await secureStorage.getHubRefreshToken()).toBeNull();
+    expect(useHubStore.getState().hubUrl).toBeNull();
+    expect(useHubStore.getState().session).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+  });
+
+  it('the blob-absent sweep is idempotent: a genuinely fresh boot stays fresh', async () => {
+    await secureStorage.clearHubTokens();
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(await secureStorage.getHubAccessToken()).toBeNull();
+  });
+
+  it.each([
+    ['unparseable bytes', '{"hubUrl": "https://hub.example.com", "sess'],
+    ['a scalar blob', JSON.stringify('pwned')],
+    ['an array blob', JSON.stringify([{ pwn: true }])],
+  ])('a corrupt marker (%s) is removed AND its pair swept (data-029)', async (_shape, body) => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(body);
+
+    await expect(
+      useHubStore.getState().loadPersistedState()
+    ).resolves.toBeUndefined();
+
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+    expect(await secureStorage.getHubAccessToken()).toBeNull();
+    expect(await secureStorage.getHubRefreshToken()).toBeNull();
+    expect(useHubStore.getState().hubUrl).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+  });
+
+  it('a corrupt boot FINALISES the memo — no endless re-parse of the corpse', async () => {
+    // Pre-S-data-11 the parse throw reached the outer catch, which RE-ARMS:
+    // every later read re-parsed the same corpse. The swept-corpse return is
+    // a clean final restore now: disk is hit once for the whole process.
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue('{"broken');
+
+    await useHubStore.getState().loadPersistedState();
+    await useHubStore.getState().loadPersistedState();
+
+    expect(AsyncStorage.getItem).toHaveBeenCalledTimes(1);
+    // The MARKER is removed once, not once per read (clearHubTokens does its
+    // own AsyncStorage hygiene on a different key — filter to the marker).
+    expect(
+      (AsyncStorage.removeItem as jest.Mock).mock.calls.filter(
+        ([key]) => key === 'phlix_hub_session'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('sign-out tears down vault-first, marker-last (commit-marker law)', async () => {
+    const order: string[] = [];
+    const clearSpy = jest
+      .spyOn(secureStorage, 'clearHubTokens')
+      .mockImplementation(async () => {
+        order.push('vault');
+      });
+    (AsyncStorage.removeItem as jest.Mock).mockImplementation(async () => {
+      order.push('marker');
+    });
+    useHubStore.setState({
+      hubUrl: 'https://hub.example.com',
+      session: {
+        accessToken: 'hub-access-token',
+        refreshToken: 'hub-refresh-token',
+        expiresAt: futureExpiresAt(),
+        userId: 'user-123',
+      },
+    });
+
+    await useHubStore.getState().signOutOfHub();
+
+    expect(order).toEqual(['vault', 'marker']);
+    clearSpy.mockRestore();
+  });
+
+  it('crash marker-last strands marker-present/pair-empty: boot sweeps it', async () => {
+    // The ONLY residue shape the inverted teardown can strand — and it was
+    // already sweepable by the load gate's no-credentials arm. This pin
+    // proves the two halves compose: interrupted sign-out self-heals.
+    await secureStorage.clearHubTokens();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(sanitizedMarker());
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(
+      markerServer
+    );
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+    expect(useHubStore.getState().session).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+  });
+
+  it('server lane: an orphaned pair with no profile marker is swept on read', async () => {
+    await secureStorage.storeTokens(
+      'acc-s',
+      'ref-s',
+      'https://login.example/api/v1'
+    );
+
+    await expect(authManager.getCurrentUser()).resolves.toBeNull();
+
+    expect(await secureStorage.getAccessToken()).toBeNull();
+    expect(await secureStorage.getRefreshToken()).toBeNull();
+  });
+
+  it('server lane: a present-but-corrupt marker KEEPS its tokens (S-data-26 law)', async () => {
+    await secureStorage.storeTokens(
+      'acc-s',
+      'ref-s',
+      'https://login.example/api/v1'
+    );
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue('{not json');
+
+    await expect(authManager.getCurrentUser()).resolves.toBeNull();
+
+    expect(await secureStorage.getAccessToken()).toBe('acc-s');
   });
 });

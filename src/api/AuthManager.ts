@@ -185,6 +185,10 @@ class AuthManager {
       data.refresh_token,
       getApiBaseUrl()
     );
+    // WRITE ORDER IS LAW (S-data-11, finding phlix-mobile-data-024): the vault
+    // leads and the profile blob TRAILS — the marker is the commit point that
+    // attests the pair, and a marker-less pair is crash residue that
+    // getCurrentUser sweeps. Mirrors hubStore.persistSession.
     await AsyncStorage.setItem('user', JSON.stringify(data.user));
   }
 
@@ -227,10 +231,18 @@ class AuthManager {
       // Best-effort — the local teardown below always proceeds.
     }
     await secureStorage.clearTokens();
+    // Teardown order follows the commit-marker law (S-data-11): vault first,
+    // marker LAST — a crash between the two awaits strands marker-present /
+    // vault-empty (harmless: the read gate rejects it for lack of
+    // credentials), never the orphan pair the marker-less state used to hide.
     await AsyncStorage.removeItem('user');
   }
 
-  // Check if user is authenticated
+  // Check if user is authenticated. VAULT-ONLY BY LAW: the presence of a
+  // token is the credential truth, pinned by AuthManager.test.ts ("follows
+  // the vault across logout") with no marker resident. A pair stranded
+  // without its commit marker (crash-residue case, S-data-11) is swept by
+  // the getCurrentUser read below, which every boot path issues.
   async isAuthenticated(): Promise<boolean> {
     const token = await secureStorage.getAccessToken();
     return !!token;
@@ -247,6 +259,15 @@ class AuthManager {
   async getCurrentUser(): Promise<User | null> {
     const userData = await AsyncStorage.getItem('user');
     if (userData === null) {
+      // S-data-11 (finding phlix-mobile-data-024, server lane): the profile
+      // blob is the commit marker for the vault pair (saveCredentials writes
+      // vault-first, marker-last). A pair with no marker is only ever crash
+      // residue from an interrupted save — this boot read is where the server
+      // lane can tell residue from a live session, so it sweeps. A PRESENT
+      // but unreadable marker deliberately does NOT sweep: S-data-26's law
+      // keeps valid tokens alive across a corrupt snapshot (refreshMe
+      // rewrites it from GET /auth/me).
+      await secureStorage.clearTokens();
       return null;
     }
     try {

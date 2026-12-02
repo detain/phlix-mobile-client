@@ -223,10 +223,17 @@ export const useHubStore = create<HubState>((set, get) => {
       patch.serverGeneration = nextGeneration;
     }
     set(patch);
-    await AsyncStorage.removeItem(HUB_STORAGE_KEY);
     // The JWT half of the session lives in the vault — sign-out must
     // wipe it too, not just the metadata blob (M-MOBILE-05).
+    // S-data-11 (finding phlix-mobile-data-024): the blob is the COMMIT
+    // MARKER, so the teardown must drop the vault FIRST and remove the
+    // marker LAST. A crash between the two awaits leaves marker-present /
+    // vault-empty — the boot read's no-credentials arm sweeps it. The old
+    // marker-first order could instead strand an orphaned vault pair that
+    // no read path used to touch (the blob-absent sweep added in this
+    // commit is the backstop, not the plan).
     await secureStorage.clearHubTokens();
+    await AsyncStorage.removeItem(HUB_STORAGE_KEY);
     // Best-effort hub-side lineage cut (M-MOBILE-53d): HubAuthService.signOut
     // swallows every failure by design, so this last await can neither strand
     // the already-committed teardown nor reject sign-out.
@@ -336,10 +343,28 @@ export const useHubStore = create<HubState>((set, get) => {
     try {
       const data = await AsyncStorage.getItem(HUB_STORAGE_KEY);
       if (data) {
-        const parsed: unknown = JSON.parse(data);
+        // S-data-11 (finding phlix-mobile-data-029): corrupt bytes used to be
+        // a silent no-restore, never a cleanup. A malformed-JSON blob threw
+        // to the outer catch — which RE-ARMS the memo — so every later read
+        // re-parsed the same corpse; a non-object blob returned with it still
+        // resident. Both shapes are dead markers now: the blob is the commit
+        // marker (persistSession writes vault FIRST, blob LAST), so a corpse
+        // vouches for nothing and neither it nor the pair it once attested
+        // may survive the call.
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          await AsyncStorage.removeItem(HUB_STORAGE_KEY);
+          await secureStorage.clearHubTokens();
+          return;
+        }
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
           // M-MOBILE-31 — a non-object blob is corruption/tampering: nothing
-          // below this line may run against it.
+          // below this line may run against it. S-data-11: and it is swept,
+          // not just refused (finding phlix-mobile-data-029).
+          await AsyncStorage.removeItem(HUB_STORAGE_KEY);
+          await secureStorage.clearHubTokens();
           return;
         }
         const { hubUrl, session, activeServerId } = parsed as Record<string, unknown>;
@@ -490,6 +515,16 @@ export const useHubStore = create<HubState>((set, get) => {
           // the hydrated hub user.
           setHubRelayIdentity(hydrated.userId);
         }
+      } else {
+        // S-data-11 (finding phlix-mobile-data-024): every crash-residue sweep
+        // used to live INSIDE the `if (data)` branch — but a hub boot with NO
+        // marker is exactly the orphan case. persistSession writes the vault
+        // first and the blob LAST, so a vault pair with no marker is only ever
+        // crash residue from an interrupted save (or the pre-S-data-11
+        // sign-out order, inverted in this commit): the boot read now clears
+        // it. Hydration is awaited at bootstrap before any hub UI exists, so
+        // no in-flight persistSession can race this sweep.
+        await secureStorage.clearHubTokens();
       }
     } catch {
       // Ignore errors loading persisted state — BUT re-arm the memo: a
@@ -564,6 +599,13 @@ function resolveEffectiveUrl(
  * vault module's docblock claims every auth JWT, and hub sign-in mints
  * its own access+refresh pair (`HubAuthService.HubSession`), which the
  * old whole-session serialization leaked in the app sandbox.
+ *
+ * WRITE ORDER IS LAW (S-data-11, finding phlix-mobile-data-024): the vault
+ * write leads and the blob write TRAILS — the AsyncStorage marker is the
+ * commit point that attests the pair. A reader that finds a vault pair with
+ * no marker (blob-absent or corrupt boot) treats it as crash residue and
+ * sweeps it; signOutOfHub tears down in the same direction (vault first,
+ * marker last). Same shape as AuthManager.saveCredentials server-side.
  */
 async function persistSession(
   hubUrl: string,
