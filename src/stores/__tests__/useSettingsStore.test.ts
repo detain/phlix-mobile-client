@@ -9,6 +9,8 @@
 import fs from 'fs';
 import path from 'path';
 import { useSettingsStore } from '../useSettingsStore';
+import { useDownloadStore } from '../../store/downloadStore';
+import type { MediaItem } from '../../types/media';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 jest.mock('@react-native-async-storage/async-storage', () =>
@@ -33,6 +35,9 @@ describe('useSettingsStore', () => {
       enableBiometricAuth: false,
       serverUrl: '',
       serverName: '',
+      // S-data-04: the persist-failure notice is transient state — reset it
+      // between tests like every other slot.
+      error: null,
     });
   });
 
@@ -307,6 +312,33 @@ describe('useSettingsStore', () => {
 
       // Should not throw
       await useSettingsStore.getState().saveSettings();
+
+      // S-data-04 (phlix-mobile-data-023): "should not throw" was the ENTIRE
+      // coverage — the failed write itself was invisible, so every autosave
+      // setter reported success on data that never reached disk. A rejected
+      // persist must surface in the store error slot, cause included.
+      const error = useSettingsStore.getState().error;
+      expect(error).toContain('Failed to save settings to device storage');
+      expect(error).toContain('storage full');
+    });
+
+    it('a successful save retires a stale persist-failure notice (S-data-04)', async () => {
+      useSettingsStore.setState({ error: 'Failed to save settings to device storage (earlier)' });
+
+      await useSettingsStore.getState().saveSettings();
+
+      // Disk and memory agree again — the notice must not haunt the slot.
+      expect(useSettingsStore.getState().error).toBeNull();
+    });
+
+    it('the notice is transient state — never written into the persisted blob (S-data-04)', async () => {
+      useSettingsStore.setState({ error: 'do not persist me', theme: 'light' });
+
+      await useSettingsStore.getState().saveSettings();
+
+      const stored = JSON.parse((await AsyncStorage.getItem('phlix_settings'))!);
+      expect(stored).not.toHaveProperty('error');
+      expect(stored.theme).toBe('light');
     });
   });
 
@@ -318,15 +350,52 @@ describe('useSettingsStore', () => {
         serverUrl: 'https://evil.com',
       });
 
-      useSettingsStore.getState().resetSettings();
+      // S-data-04 (phlix-mobile-data-033): awaited now — the removal is PART
+      // of the reset, not a side effect that may never settle.
+      await useSettingsStore.getState().resetSettings();
 
       const state = useSettingsStore.getState();
       expect(state.defaultQuality).toBe('auto');
       expect(state.theme).toBe('dark');
       expect(state.serverUrl).toBe('');
+      expect(state.error).toBeNull();
 
       const stored = await AsyncStorage.getItem('phlix_settings');
       expect(stored).toBeNull();
+    });
+
+    it('returns an awaitable promise — the floating-promise shape is gone (S-data-04)', () => {
+      // Pre-cure, resetSettings returned void while firing an un-awaited,
+      // uncaught removeItem: a rejection floated as an unhandled promise
+      // rejection (RedBox in dev, silent data loss in prod). The signature
+      // itself is the anti-regression pin: callers can never strand the
+      // removal because they are handed the promise.
+      const pending = useSettingsStore.getState().resetSettings();
+      expect(pending).toBeInstanceOf(Promise);
+      return pending;
+    });
+
+    it('catches a rejected removal into the error slot; the in-memory reset stands (S-data-04)', async () => {
+      useSettingsStore.setState({ theme: 'light', error: null });
+      (AsyncStorage.removeItem as jest.Mock).mockRejectedValueOnce(new Error('io failure'));
+
+      // Awaiting must not reject — the catch lives inside (no unhandled
+      // rejection, no caller-throw): the user's reset intent lands in memory
+      // even though the disk clear failed.
+      await useSettingsStore.getState().resetSettings();
+
+      const state = useSettingsStore.getState();
+      expect(state.theme).toBe('dark');
+      expect(state.error).toContain('Failed to clear settings from device storage');
+      expect(state.error).toContain('io failure');
+    });
+
+    it('a successful reset clears any earlier save-failure notice (S-data-04)', async () => {
+      useSettingsStore.setState({ error: 'Failed to save settings to device storage (stale)' });
+
+      await useSettingsStore.getState().resetSettings();
+
+      expect(useSettingsStore.getState().error).toBeNull();
     });
   });
 
@@ -419,5 +488,64 @@ describe('useSettingsStore', () => {
       expect(offArm).toContain('setEnableNotifications(false);');
       expect(offArm).toContain('notificationService.cancelPlaybackNotification();');
     });
+  });
+});
+
+// S-data-04 (phlix-mobile-data-023) — the download lane's share of the
+// persist-failure law. Lives here (not downloadStore.test.ts) under this
+// step's file set; cross-module law pins from this file are established
+// precedent (it already reads DownloadService.ts / SettingsScreen.tsx).
+describe('downloadStore persist-failure law (S-data-04)', () => {
+  const makeItem = (): MediaItem => ({
+    id: 'media-persist-1',
+    name: 'Persist Movie',
+    type: 'movie',
+    overview: 'A movie for the persist law',
+    poster_url: 'https://example.com/poster.jpg',
+    year: 2026,
+    runtime: 6000,
+    genres: ['Test'],
+  });
+
+  beforeEach(() => {
+    useDownloadStore.setState({
+      tasks: {},
+      isLoading: false,
+      error: null,
+      totalStorageUsed: 0,
+      availableStorage: 0,
+    });
+  });
+
+  it('a rejected persist sets the store error slot with the cause — console.error is no longer the only trace', async () => {
+    (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error('quota exceeded'));
+
+    await useDownloadStore.getState().persistTasks();
+
+    const error = useDownloadStore.getState().error;
+    expect(error).toContain('Failed to save downloads to device storage');
+    expect(error).toContain('quota exceeded');
+  });
+
+  it('addDownload still hands back its task id on a failed persist, but the slot tells the truth (no silent success)', async () => {
+    (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error('disk full'));
+
+    const taskId = await useDownloadStore.getState().addDownload(makeItem());
+
+    // The void-ish caller contract is unchanged…
+    expect(taskId).toMatch(/^dl_/);
+    expect(useDownloadStore.getState().tasks[taskId]).toBeDefined();
+    // …but "success" no longer implies durability: the failure is visible.
+    const error = useDownloadStore.getState().error;
+    expect(error).toContain('Failed to save downloads to device storage');
+    expect(error).toContain('disk full');
+  });
+
+  it('a later successful persist retires the stale notice', async () => {
+    useDownloadStore.setState({ error: 'Failed to save downloads to device storage (earlier)' });
+
+    await useDownloadStore.getState().persistTasks();
+
+    expect(useDownloadStore.getState().error).toBeNull();
   });
 });

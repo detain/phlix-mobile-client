@@ -48,6 +48,13 @@ interface SettingsState {
   serverUrl: string;
   serverName: string;
 
+  // S-data-04 (phlix-mobile-data-023/-033): the persist-failure slot — the
+  // settings mirror of downloadStore's `error`. NOT part of defaultSettings
+  // on purpose: saveSettings persists an explicit field list and
+  // sanitizeSettings whitelists against defaultSettings keys, so a transient
+  // notice can never be written to, or resurrected from, the blob.
+  error: string | null;
+
   // Actions
   setDefaultQuality: (quality: string) => void;
   setAutoplay: (autoplay: boolean) => void;
@@ -64,7 +71,9 @@ interface SettingsState {
   setServerName: (name: string) => void;
   loadSettings: () => Promise<void>;
   saveSettings: () => Promise<void>;
-  resetSettings: () => void;
+  // S-data-04 (phlix-mobile-data-033): returns the awaited removal — the
+  // fire-and-forget void shape was the floating-promise bug itself.
+  resetSettings: () => Promise<void>;
 }
 
 const SETTINGS_KEY = 'phlix_settings';
@@ -124,6 +133,9 @@ const defaultSettings = {
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   ...defaultSettings,
+  // S-data-04: declared here, deliberately NOT inside defaultSettings — see
+  // the interface docblock (blob must never carry or revive the notice).
+  error: null,
 
   setDefaultQuality: (quality) => {
     set({ defaultQuality: quality });
@@ -218,13 +230,35 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         serverName: state.serverName,
       };
       await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      // S-data-04 (phlix-mobile-data-023): a successful write means disk and
+      // memory agree again, so retire any prior persist-failure notice.
+      if (get().error !== null) {
+        set({ error: null });
+      }
     } catch (error) {
+      // S-data-04 (phlix-mobile-data-023): console.error alone let every
+      // autosave setter (setTheme, setServerUrl, …) report success on data
+      // that never reached disk — a quota/IO failure silently lost settings
+      // on the next kill. Surface it in the store `error` slot as well.
       console.error('Failed to save settings:', error);
+      const reason = error instanceof Error ? error.message : String(error);
+      set({ error: `Failed to save settings to device storage (${reason})` });
     }
   },
 
-  resetSettings: () => {
-    set(defaultSettings);
-    AsyncStorage.removeItem(SETTINGS_KEY);
+  resetSettings: async () => {
+    // S-data-04 (phlix-mobile-data-033): the reset must reach disk. Await the
+    // removal and catch a rejection into the store error slot — an un-awaited
+    // removeItem floated as an unhandled rejection (RedBox in dev, silent in
+    // prod). The in-memory reset still lands first so the UI reflects intent,
+    // and it clears any earlier save-failure notice along with the blob.
+    set({ ...defaultSettings, error: null });
+    try {
+      await AsyncStorage.removeItem(SETTINGS_KEY);
+    } catch (error) {
+      console.error('Failed to clear settings:', error);
+      const reason = error instanceof Error ? error.message : String(error);
+      set({ error: `Failed to clear settings from device storage (${reason})` });
+    }
   },
 }));

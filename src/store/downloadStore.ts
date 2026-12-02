@@ -441,7 +441,26 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify(tasks)),
         AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ totalStorageUsed, availableStorage })),
       ]);
-    } catch (err) { console.error('[downloadStore] Failed to persist:', err); }
+      // S-data-04 (phlix-mobile-data-023): a later successful write proves the
+      // in-memory map and the on-disk blob agree again, so the persist-failure
+      // notice retires instead of haunting the slot forever. Conditional set
+      // keeps clean persists identity-stable.
+      if (get().error !== null) {
+        set({ error: null });
+      }
+    } catch (err) {
+      // S-data-04 (phlix-mobile-data-023): console.error alone let every
+      // caller — addDownload handing back its taskId, clear/cancel/retry
+      // returning normally — report success on data that never reached disk
+      // (quota/IO failure), losing rows on kill. The store `error` slot
+      // exists for exactly this failure class; surface it there as well as
+      // the console. Callers keep their void-ish contract: the truth lives
+      // in the slot, not in a thrown exception the fire-and-forget arms
+      // (updateTaskStatus etc.) could not catch.
+      console.error('[downloadStore] Failed to persist:', err);
+      const reason = err instanceof Error ? err.message : String(err);
+      set({ error: `Failed to save downloads to device storage (${reason})` });
+    }
   },
 
   refreshStorageStats: async () => {
