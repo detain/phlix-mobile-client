@@ -33,6 +33,22 @@ import { notificationService } from '../services/NotificationService';
 import { adminManager } from '../api/AdminManager';
 import { serverCardLabel, DEFAULT_SERVER_HOST, isLiveTvEnabled } from '../utils/serverLabel';
 
+/**
+ * S-mobile-once-57 (review phlix-mobile-once-058): options for the Playback
+ * "Default video quality" row. The 'auto' value is the store default and the
+ * same sentinel seedQualitySelection falls back to (src/components/player/
+ * quality.ts); the rung ids are the transcode-ladder ids PlayerScreen matches
+ * exactly at play time. A stored value outside this set displays — and plays —
+ * as Auto, so the picker and the seeding never disagree.
+ */
+const QUALITY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'auto', label: 'Auto' },
+  { value: '2160p', label: '2160p (4K)' },
+  { value: '1080p', label: '1080p (Full HD)' },
+  { value: '720p', label: '720p (HD)' },
+  { value: '480p', label: '480p (SD)' },
+];
+
 const SettingsScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<any>>();
   const user = useAuthStore((state) => state.user);
@@ -53,6 +69,8 @@ const SettingsScreen: React.FC = () => {
     setEnableBiometricAuth,
     serverUrl,
     serverName,
+    defaultQuality,
+    setDefaultQuality,
   } = useSettingsStore(
     useShallow((state) => ({
       autoplay: state.autoplay,
@@ -67,6 +85,8 @@ const SettingsScreen: React.FC = () => {
       setEnableBiometricAuth: state.setEnableBiometricAuth,
       serverUrl: state.serverUrl,
       serverName: state.serverName,
+      defaultQuality: state.defaultQuality,
+      setDefaultQuality: state.setDefaultQuality,
     }))
   );
 
@@ -122,6 +142,8 @@ const SettingsScreen: React.FC = () => {
     };
   }, [user?.is_admin]);
   const [showServerSwitcher, setShowServerSwitcher] = useState(false);
+  // S-mobile-once-57: the 'Default video quality' picker sheet (Playback card).
+  const [showQualityPicker, setShowQualityPicker] = useState(false);
 
   // Load persisted hub state on mount
   useEffect(() => {
@@ -288,6 +310,12 @@ const SettingsScreen: React.FC = () => {
       {value}
     </TouchableOpacity>
   );
+
+  // S-mobile-once-57: the row displays the persisted rung id verbatim when the
+  // ladder offers it, and 'Auto' for the sentinel or any value the seed would
+  // drop — mirroring what the player will actually do with the stored value.
+  const qualityRowValue =
+    QUALITY_OPTIONS.find((o) => o.value === defaultQuality)?.label ?? 'Auto';
 
   return (
     <SafeContainer>
@@ -612,6 +640,14 @@ const SettingsScreen: React.FC = () => {
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
               />
             )}
+            {renderSettingRow(
+              'Default video quality',
+              <View style={styles.activeServerInfo}>
+                <Text style={styles.activeServerName}>{qualityRowValue}</Text>
+                <Text style={styles.chevron}>›</Text>
+              </View>,
+              () => setShowQualityPicker(true)
+            )}
           </View>
         </View>
 
@@ -797,6 +833,69 @@ const SettingsScreen: React.FC = () => {
         </TouchableOpacity>
       </Modal>
 
+      {/* Default video quality picker — S-mobile-once-57 (review
+          phlix-mobile-once-058): the persisted defaultQuality field used to be
+          reachable only from inside a playback session; this row lets the
+          preference be set before the first play, and the player's
+          seedQualitySelection honors it on the transcode ladder. */}
+      <Modal
+        visible={showQualityPicker}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowQualityPicker(false)}
+      >
+        {/* Guarded children: the hook-host element-tree tests (and any tree
+            inspector) must see the options ONLY while the sheet is open — a
+            Modal's children are eager props otherwise. */}
+        {showQualityPicker && (
+        <TouchableOpacity
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={() => setShowQualityPicker(false)}
+        >
+          <ModalSheet>
+            <View
+              style={styles.hubSignInModal}
+              onStartShouldSetResponder={() => true}
+            >
+              <Text style={styles.hubSignInTitle}>Default video quality</Text>
+              {QUALITY_OPTIONS.map((option) => (
+                <TouchableOpacity
+                  key={option.value}
+                  style={styles.qualityOptionRow}
+                  accessibilityLabel={`quality-option-${option.value}`}
+                  onPress={() => {
+                    setDefaultQuality(option.value);
+                    setShowQualityPicker(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.qualityOptionText,
+                      option.value === defaultQuality &&
+                        styles.qualityOptionActive,
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                  {option.value === defaultQuality && (
+                    <Text style={styles.qualityOptionActive}>✓</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity
+                style={styles.hubCancelButton}
+                accessibilityLabel="quality-cancel"
+                onPress={() => setShowQualityPicker(false)}
+              >
+                <Text style={styles.hubCancelButtonText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </ModalSheet>
+        </TouchableOpacity>
+        )}
+      </Modal>
+
       {/* Server Switcher Modal */}
       <ServerSwitcher
         visible={showServerSwitcher}
@@ -978,6 +1077,23 @@ const styles = StyleSheet.create({
     color: '#888',
     fontSize: 20,
     marginLeft: 4,
+  },
+  // S-mobile-once-57: quality picker rows (sheet card reuses the hub modal
+  // surface styles — same centered dialog vocabulary).
+  qualityOptionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+  },
+  qualityOptionText: {
+    color: '#fff',
+    fontSize: 16,
+  },
+  qualityOptionActive: {
+    color: '#0066cc',
+    fontWeight: '600',
   },
   connectionModeToggle: {
     flexDirection: 'row',
