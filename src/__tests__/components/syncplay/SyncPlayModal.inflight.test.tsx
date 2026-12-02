@@ -584,6 +584,13 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
     expect(sweep()).toContain("we couldn't open that room");
     expect(sweep()).not.toContain('malformed');
     expect(sweep()).not.toContain('room id');
+    // ui-033 'details to logs' law binds BOTH MW-026 refusals: the join-arm
+    // diagnosis must ride its own console.warn, not just the on-screen
+    // sentence. 'join refused' / 'malformed server response' are markers
+    // unique to the join-arm log (the create-arm above already emits 'empty
+    // group id'), so these pins convict exactly a stripped join-arm warn.
+    expect(warnSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('join refused');
+    expect(warnSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('malformed server response');
 
     // in-group panel: the share row is a "room code", never a "room ID"
     mockStoreState = {
