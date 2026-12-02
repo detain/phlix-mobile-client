@@ -10,6 +10,10 @@ import { authManager } from '../AuthManager';
 import apiClient, { getApiBaseUrl, absolutizeApiPath } from '../client';
 import { secureStorage } from '../../services/SecureStorage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  setCleartextConfirmer,
+  __resetCleartextConfirmForTests,
+} from '../../hub/HubAuthService';
 
 jest.mock('../client');
 jest.mock('../deviceIdentity', () => ({
@@ -230,6 +234,75 @@ describe('AuthManager', () => {
         id: 'u1',
         username: 'bob',
       });
+    });
+  });
+
+  describe('cleartext credential gate (S-data-25 / MOB-31 parity)', () => {
+    afterEach(() => {
+      __resetCleartextConfirmForTests();
+    });
+
+    it('declining the prompt throws and NOTHING is POSTed; the prompt names the server root', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => false);
+      setCleartextConfirmer(confirm);
+
+      await expect(authManager.login('http://lan.example', 'bob', 'pw')).rejects.toThrow(
+        /not encrypted/
+      );
+
+      // Root, not the /api/v1 base — and shared by every credential leg to it.
+      expect(confirm).toHaveBeenCalledWith('http://lan.example');
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('an accepted http:// root is remembered: the next credential leg is not re-prompted', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => true);
+      setCleartextConfirmer(confirm);
+      mockedClient.post.mockResolvedValue(tokenEnvelope);
+
+      await authManager.login('http://lan.example', 'bob', 'pw');
+      await authManager.register('http://lan.example', 'bob', 'b@x.com', 'pw');
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(mockedClient.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('FAILS CLOSED when no confirmer is installed — no prompt, no cleartext send', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      setCleartextConfirmer(null);
+
+      await expect(
+        authManager.register('http://lan.example', 'bob', 'b@x.com', 'pw')
+      ).rejects.toThrow(/no cleartext confirmation prompt is installed/);
+
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('token refresh runs the same gate — a cleartext refresh_token is a credential too', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => false);
+      setCleartextConfirmer(confirm);
+
+      await expect(authManager.refresh('ref-old')).rejects.toThrow(/Token refresh cancelled/);
+
+      expect(confirm).toHaveBeenCalledWith('http://lan.example');
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('https bases never touch the confirmer (login/register/refresh all pass through)', async () => {
+      // beforeEach base is already https://login.example/api/v1.
+      const confirm = jest.fn(async (_url: string) => false);
+      setCleartextConfirmer(confirm);
+      mockedClient.post.mockResolvedValue(tokenEnvelope);
+
+      await authManager.login('https://login.example', 'bob', 'pw');
+      await authManager.register('https://login.example', 'bob', 'b@x.com', 'pw');
+      await authManager.refresh('ref-old');
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(mockedClient.post).toHaveBeenCalledTimes(3);
     });
   });
 });

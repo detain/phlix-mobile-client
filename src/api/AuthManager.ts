@@ -10,6 +10,7 @@ import apiClient, { getApiBaseUrl, absolutizeApiPath } from './client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { secureStorage } from '../services/SecureStorage';
 import { getDeviceId } from './deviceIdentity';
+import { confirmCleartextCredentialTarget } from '../hub/HubAuthService';
 
 export interface User {
   id: string;
@@ -81,9 +82,28 @@ class AuthManager {
     return [];
   }
 
+  /**
+   * S-data-25 (finding phlix-mobile-data-019, MOB-31 parity): every credential
+   * POST here rides the base the apiClient re-resolves at dispatch — exactly
+   * what {@link getApiBaseUrl} reports (saveCredentials pins the minting
+   * origin from the same source). When that base is http://, the shared
+   * MOB-31 gate runs BEFORE the leg: the user's acceptance is remembered per
+   * server root for the process, declining throws with nothing sent, and with
+   * no confirmer installed the lane FAILS CLOSED instead of shipping the
+   * secret in cleartext. https:// bases pass through untouched. The `/api/v1`
+   * prefix is stripped so the prompt names the server root and login,
+   * register and refresh over the same server share ONE acceptance.
+   */
+  private async gateCleartextCredentials(subject: string): Promise<void> {
+    const base = getApiBaseUrl();
+    const root = typeof base === 'string' ? base.replace(/\/api\/v1\/?$/, '') : '';
+    await confirmCleartextCredentialTarget(root, subject, 'server');
+  }
+
   // Login with username/password → POST /api/v1/auth/login
   // serverUrl is the connection target; the caller persists it in settings.
   async login(_serverUrl: string, username: string, password: string): Promise<LoginResponse> {
+    await this.gateCleartextCredentials('Sign-in');
     const deviceId = await getDeviceId();
     const response = await apiClient.post<LoginResponse>(
       '/auth/login',
@@ -102,6 +122,7 @@ class AuthManager {
     email: string,
     password: string
   ): Promise<RegisterResponse> {
+    await this.gateCleartextCredentials('Registration');
     const deviceId = await getDeviceId();
     const response = await apiClient.post<RegisterResponse>(
       '/auth/register',
@@ -132,6 +153,7 @@ class AuthManager {
 
   // Refresh access token → POST /api/v1/auth/refresh
   async refresh(refreshToken: string): Promise<LoginResponse> {
+    await this.gateCleartextCredentials('Token refresh');
     const response = await apiClient.post<LoginResponse>('/auth/refresh', {
       refresh_token: refreshToken,
     });

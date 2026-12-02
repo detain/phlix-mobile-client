@@ -150,19 +150,25 @@ function parseHubServer(row: unknown): HubServer {
 }
 
 /**
- * MOB-31: the first credential POST to an http:// hub puts the password on
+ * MOB-31: the first credential POST to an http:// target puts the password on
  * the wire in cleartext — the banner alone only INFORMS after the fact. This
  * confirm gate runs BEFORE that POST; declining throws, nothing is sent. A
- * host the user accepted stays accepted for the process. Injectable so tests
+ * target the user accepted stays accepted for the process. Injectable so tests
  * and the UI can supply their own modal.
+ *
+ * S-data-25 (finding phlix-mobile-data-019) extracted the gate body from the
+ * hub lane's `signIn` into {@link confirmCleartextCredentialTarget} so the
+ * DIRECT lane (src/api/AuthManager.ts) runs the same law: the repo must not
+ * refuse hub credentials over cleartext while silently shipping direct-server
+ * credentials to the same class of http:// target.
  */
-export type CleartextConfirmer = (hubUrl: string) => Promise<boolean>;
+export type CleartextConfirmer = (url: string) => Promise<boolean>;
 
-const defaultCleartextConfirmer: CleartextConfirmer = (hubUrl) =>
+const defaultCleartextConfirmer: CleartextConfirmer = (url) =>
   new Promise<boolean>((resolve) => {
     Alert.alert(
       'Unencrypted connection',
-      `${hubUrl} does not use HTTPS. Your hub password will be sent unencrypted and can be read by anyone on the network. Continue?`,
+      `${url} does not use HTTPS. Your password will be sent unencrypted and can be read by anyone on the network. Continue?`,
       [
         { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
         { text: 'Send anyway', style: 'destructive', onPress: () => resolve(true) },
@@ -171,16 +177,52 @@ const defaultCleartextConfirmer: CleartextConfirmer = (hubUrl) =>
     );
   });
 
-let cleartextConfirmer: CleartextConfirmer = defaultCleartextConfirmer;
-const confirmedCleartextHubs = new Set<string>();
+/**
+ * `null` means NO prompt is installed — the gate then FAILS CLOSED (S-data-25):
+ * a missing confirmation UI must never degrade into a silent cleartext send.
+ */
+let cleartextConfirmer: CleartextConfirmer | null = defaultCleartextConfirmer;
+const confirmedCleartextTargets = new Set<string>();
 
 export function setCleartextConfirmer(confirmer: CleartextConfirmer | null): void {
-  cleartextConfirmer = confirmer ?? defaultCleartextConfirmer;
+  cleartextConfirmer = confirmer;
 }
 
 export function __resetCleartextConfirmForTests(): void {
   cleartextConfirmer = defaultCleartextConfirmer;
-  confirmedCleartextHubs.clear();
+  confirmedCleartextTargets.clear();
+}
+
+/**
+ * The shared MOB-31 gate body, one law for both lanes (S-data-25).
+ * `target` is the normalized URL the credential leg is about to dial;
+ * `subject` names the operation in the error ('Sign-in', 'Token refresh', …)
+ * and `lane` names the surface ('hub', 'server'). https:// returns without
+ * touching the confirmer; an already-accepted target returns once per process;
+ * a declined prompt throws, and with no confirmer installed the call FAILS
+ * CLOSED by throwing before anything is put on the wire.
+ */
+export async function confirmCleartextCredentialTarget(
+  target: string,
+  subject: string,
+  lane: string
+): Promise<void> {
+  if (!target.startsWith('http://')) {
+    return;
+  }
+  if (confirmedCleartextTargets.has(target)) {
+    return;
+  }
+  const confirmer = cleartextConfirmer;
+  if (confirmer === null) {
+    throw new Error(
+      `${subject} refused: the ${lane} connection is not encrypted and no cleartext confirmation prompt is installed.`
+    );
+  }
+  if (!(await confirmer(target))) {
+    throw new Error(`${subject} cancelled: the ${lane} connection is not encrypted.`);
+  }
+  confirmedCleartextTargets.add(target);
 }
 
 export class HubAuthService {
@@ -263,12 +305,9 @@ export class HubAuthService {
   ): Promise<HubSession> {
     const normalizedUrl = this.normalizeHubUrl(hubUrl);
 
-    if (normalizedUrl.startsWith('http://') && !confirmedCleartextHubs.has(normalizedUrl)) {
-      if (!(await cleartextConfirmer(normalizedUrl))) {
-        throw new Error('Sign-in cancelled: the hub connection is not encrypted.');
-      }
-      confirmedCleartextHubs.add(normalizedUrl);
-    }
+    // MOB-31 gate body extracted to confirmCleartextCredentialTarget (shared
+    // with the direct lane per S-data-25); behavior and error text unchanged.
+    await confirmCleartextCredentialTarget(normalizedUrl, 'Sign-in', 'hub');
 
     const response = await this.client.post<SignInResponse>(
       `${normalizedUrl}/api/v1/auth/login`,
