@@ -23,6 +23,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeContainer } from '../components/layout';
+import ModalSheet from '../components/ui/ModalSheet'; // M-MOBILE-47
 import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useAdminStore } from '../stores/useAdminStore';
@@ -481,6 +482,9 @@ const AdminLibrariesScreen: React.FC = () => {
           activeOpacity={1}
           onPress={() => setEditorVisible(false)}
         >
+          {/* M-MOBILE-47 (S-ui-05): the name + multiline paths fields must
+              ride ABOVE the keyboard — single-source sheet padding. */}
+          <ModalSheet>
           <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
             <Text style={styles.modalTitle}>
               {editingLibrary ? 'Edit Library' : 'New Library'}
@@ -561,6 +565,7 @@ const AdminLibrariesScreen: React.FC = () => {
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>
           </View>
+          </ModalSheet>
         </TouchableOpacity>
       </Modal>
 

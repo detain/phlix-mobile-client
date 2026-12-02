@@ -119,6 +119,12 @@ describe('MW-116 — modal sheets avoid the keyboard (single source)', () => {
     'src/screens/ProfileSelectScreen.tsx',
     'src/screens/PasskeysScreen.tsx',
     'src/screens/AdminUsersScreen.tsx',
+    // S-ui-05 (M-MOBILE-47 extension): the four hand-rolled input modals
+    // ported onto the single-source sheet.
+    'src/screens/ParentalControlsScreen.tsx',
+    'src/screens/AdminLibrariesScreen.tsx',
+    'src/screens/admin/AdminBackupScreen.tsx',
+    'src/screens/admin/AdminPluginsScreen.tsx',
   ];
 
   test('ModalSheet is the one KeyboardAvoidingView source, behavior="padding"', () => {
@@ -144,5 +150,24 @@ describe('MW-116 — modal sheets avoid the keyboard (single source)', () => {
 
   test.each(sheetFiles)('%s does not hand-roll a second KeyboardAvoidingView', (rel) => {
     expect(read(rel)).not.toMatch(/<KeyboardAvoidingView/);
+  });
+});
+
+// S-ui-05 (M-MOBILE-47 extension, review phlix-mobile-ui-005 High +
+// phlix-mobile-ui-021 Medium): the four screens above were the remaining
+// hand-rolled input modals — their TextInputs sat behind the keyboard on both
+// platforms. The port gives them the single-source sheet; the companion law
+// (SearchScreen modalBody precedent) keeps taps on input-carrying scrolls.
+// Premise adjudication: the plan named PhotoAlbumScreen + CollectionDetailScreen
+// for the persist-taps leg, but both are FlatList browse screens with ZERO
+// TextInput and ZERO ScrollView on disk — adding the prop there would be inert
+// decoration (MW-008 doctrine). The honest new sites are the plugin editor's
+// field scroll below plus the four sheet ports themselves. The device feel is
+// the visual leg (device-only per the plan).
+describe('S-ui-05 — ported sheets keep taps on their input scrolls', () => {
+  test('AdminPlugins editor scroll keeps taps (first tap hits the next field)', () => {
+    expect(read('src/screens/admin/AdminPluginsScreen.tsx')).toMatch(
+      /<ScrollView\s+style=\{styles\.fieldScroll\}\s+keyboardShouldPersistTaps="handled"/
+    );
   });
 });

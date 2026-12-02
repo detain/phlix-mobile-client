@@ -21,6 +21,7 @@ import {
   RefreshControl,
 } from 'react-native';
 import { SafeContainer } from '../../components/layout';
+import ModalSheet from '../../components/ui/ModalSheet'; // M-MOBILE-47
 import { LoadingSpinner, ErrorView, EmptyState } from '../../components/ui';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
@@ -546,6 +547,10 @@ const AdminPluginsScreen: React.FC = () => {
           activeOpacity={1}
           onPress={() => setEditorVisible(false)}
         >
+          {/* M-MOBILE-47 (S-ui-05): the per-field inputs must ride ABOVE the
+              keyboard — single-source sheet padding; the field scroll keeps
+              taps on the next field instead of dismissing the keyboard. */}
+          <ModalSheet>
           <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
             <Text style={styles.modalTitle}>
               {detail?.name ?? 'Plugin'} settings
@@ -561,7 +566,10 @@ const AdminPluginsScreen: React.FC = () => {
                 This plugin has no configurable settings.
               </Text>
             ) : (
-              <ScrollView style={styles.fieldScroll}>
+              <ScrollView
+                style={styles.fieldScroll}
+                keyboardShouldPersistTaps="handled"
+              >
                 {fields.map((field) => (
                   <View key={field.key} style={styles.field}>
                     <Text style={styles.fieldLabel}>
@@ -625,6 +633,7 @@ const AdminPluginsScreen: React.FC = () => {
               <Text style={styles.closeButtonText}>Close</Text>
             </TouchableOpacity>
           </View>
+          </ModalSheet>
         </TouchableOpacity>
       </Modal>
     </SafeContainer>

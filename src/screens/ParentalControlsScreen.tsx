@@ -23,6 +23,7 @@ import { useProfileStore } from '../stores/useProfileStore';
 import { parentalControlsManager } from '../api';
 import { apiErrorMessage } from '../api/client';
 import { SafeContainer } from '../components/layout';
+import ModalSheet from '../components/ui/ModalSheet'; // M-MOBILE-47
 // S-contracts-23: wire types come from @phlix/contracts (the former
 // src/types/parental.ts hand-copies are retired). ProfileStreamLimit is the
 // server's snake_case shape; the limit form below stays camelCase UI state,
@@ -440,6 +441,9 @@ const ParentalControlsScreen: React.FC = () => {
             activeOpacity={1}
             onPress={closeScheduleForm}
           >
+            {/* M-MOBILE-47 (S-ui-05): the name/start/end fields must ride
+                ABOVE the keyboard — single-source sheet padding. */}
+            <ModalSheet>
             <View
               style={styles.modalContent}
               onStartShouldSetResponder={() => true}
@@ -542,6 +546,7 @@ const ParentalControlsScreen: React.FC = () => {
                 </TouchableOpacity>
               </View>
             </View>
+            </ModalSheet>
           </TouchableOpacity>
         </Modal>
       </View>

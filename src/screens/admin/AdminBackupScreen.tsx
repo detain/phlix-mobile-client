@@ -19,6 +19,7 @@ import {
   RefreshControl,
 } from 'react-native';
 import { SafeContainer } from '../../components/layout';
+import ModalSheet from '../../components/ui/ModalSheet'; // M-MOBILE-47
 import { LoadingSpinner, ErrorView, EmptyState } from '../../components/ui';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
@@ -335,6 +336,9 @@ const AdminBackupScreen: React.FC = () => {
           activeOpacity={1}
           onPress={() => setCreateVisible(false)}
         >
+          {/* M-MOBILE-47 (S-ui-05): the label field must ride ABOVE the
+              keyboard — single-source sheet padding. */}
+          <ModalSheet>
           <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
             <Text style={styles.modalTitle}>Create backup</Text>
             <Text style={styles.fieldLabel}>Label (optional)</Text>
@@ -363,6 +367,7 @@ const AdminBackupScreen: React.FC = () => {
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>
           </View>
+          </ModalSheet>
         </TouchableOpacity>
       </Modal>
     </SafeContainer>
