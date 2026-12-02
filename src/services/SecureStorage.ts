@@ -103,47 +103,86 @@ async function writeSlot(service: string, secret: string): Promise<void> {
  * plaintext. Order matters (never orphan): the secure write is awaited before
  * the removal, and a throwing secure write propagates WITHOUT touching the
  * legacy copy so a later read retries the migration.
+ *
+ * The reads may happen off the write lane — a migration reading values a wipe
+ * is about to sweep has no durable effect by itself — but the WRITE LEG runs
+ * on the server lane under the epoch guard (review phlix-mobile-native-023):
+ * an in-flight migration whose captured legacy value predates a completed
+ * `storeTokens`/`clearTokens` aborts its write rather than landing after it.
  */
 async function migrateSlot(service: string, legacyKey: string): Promise<void> {
+  const epochAtRead = serverVaultEpoch;
   const legacy = await AsyncStorage.getItem(legacyKey);
   if (legacy === null) {
     return; // nothing (left) to migrate
   }
   const current = await readSlot(service);
-  if (current === null) {
-    await writeSlot(service, legacy);
-  }
-  // The secure side is settled (pre-existing vault value or fresh write) —
-  // the plaintext copy is redundant either way.
-  await AsyncStorage.removeItem(legacyKey);
+  await afterVaultWrite(async () => {
+    if (epochAtRead !== serverVaultEpoch) {
+      // Stale snapshot: a chained vault mutation landed between the read and
+      // this leg's turn. It swept the legacy key and owns the vault truth —
+      // writing (or even removing) here would only stomp it.
+      return;
+    }
+    if (current === null) {
+      await writeSlot(service, legacy);
+    }
+    // The secure side is settled (pre-existing vault value or fresh write) —
+    // the plaintext copy is redundant either way.
+    await AsyncStorage.removeItem(legacyKey);
+  });
 }
 
 /** One-shot per process; reset on failure so the next read retries. */
 let migrationPromise: Promise<void> | null = null;
 
 /**
- * Vault WRITE-ORDERING law: `storeTokens` and `clearTokens` serialize on one
- * internal chain, so a wipe issued at time T can never land AFTER a store
- * issued at T+ε and orphan a freshly-issued session. This is not
- * hypothetical: the target-change teardown (useAuthStore's settings
- * subscription, review mobile__exploiter M1) fires `clearTokens()` and the
- * very same user gesture then dials a login whose success leg calls
- * `storeTokens` — unchained, the wipe's trailing `multiRemove` can delete the
- * new pair. Rejections still propagate to the awaiting caller; the chain
- * never wedges on a failed op. Reads are deliberately NOT chained (a read
- * racing a wipe has no durable effect, and chaining reads behind a hung
- * keycall would stall every request).
+ * Vault WRITE-ORDERING law: every vault MUTATION serializes on a lane, so a
+ * wipe issued at time T can never land AFTER a store issued at T+ε and orphan
+ * a freshly-issued session. This is not hypothetical: the target-change
+ * teardown (useAuthStore's settings subscription, review mobile__exploiter
+ * M1) fires `clearTokens()` and the very same user gesture then dials a login
+ * whose success leg calls `storeTokens` — unchained, the wipe's trailing
+ * `multiRemove` can delete the new pair. The hub pair was the hole that
+ * stayed open (review phlix-mobile-native-022): a hub sign-out's resets could
+ * bury a concurrent `storeHubTokens` the same way — silent hub sign-out — so
+ * both hub mutators serialize too, on a lane of their own. Dedicated lanes
+ * (server + hub) rather than one shared chain: the lanes guard disjoint
+ * slots, and a hub keycall must never stall a server login (or vice versa).
+ * Rejections still propagate to the awaiting caller; a lane never wedges on a
+ * failed op. Reads are deliberately NOT chained (a read racing a wipe has no
+ * durable effect, and chaining reads behind a hung keycall would stall every
+ * request). The one read-side exception is a migration's WRITE leg — see
+ * `migrateSlot` and the epoch below.
  */
-let vaultWriteChain: Promise<void> = Promise.resolve();
-
-function afterVaultWrite(op: () => Promise<void>): Promise<void> {
-  const result = vaultWriteChain.then(op, op);
-  vaultWriteChain = result.then(
-    () => undefined,
-    () => undefined
-  );
-  return result;
+function createVaultWriteLane(): (op: () => Promise<void>) => Promise<void> {
+  let tail: Promise<void> = Promise.resolve();
+  return function afterWrite(op: () => Promise<void>): Promise<void> {
+    const result = tail.then(op, op);
+    tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  };
 }
+
+/** The server pair's lane; also carries the legacy migration's write leg. */
+const afterVaultWrite = createVaultWriteLane();
+/** The hub pair's lane — disjoint slots, disjoint queue (phlix-mobile-native-022). */
+const afterHubVaultWrite = createVaultWriteLane();
+
+/**
+ * Server-vault epoch (review phlix-mobile-native-023): bumped by
+ * `storeTokens`/`clearTokens` as their ops DEQUEUE onto the server lane. A
+ * legacy migration captures the epoch at its read; if it has moved by the
+ * time the migration's write leg runs, the captured value was already swept
+ * or outranked by the bumping op — and writing it would resurrect revoked
+ * tokens over a wipe (or bury a fresh pair under a stale plaintext copy). The
+ * stale snapshot aborts its write instead; nothing is orphaned, because the
+ * bumping op's own sweep covers the legacy keys it raced.
+ */
+let serverVaultEpoch = 0;
 
 function migratedOnce(): Promise<void> {
   if (!migrationPromise) {
@@ -209,6 +248,7 @@ class SecureStorage {
     }
     invalidateServerMemos(); // MW-106
     await afterVaultWrite(async () => {
+      serverVaultEpoch++; // this op owns the vault truth from here (phlix-mobile-native-023)
       await AsyncStorage.setItem(ISSUED_HOST_KEY, pinnedHost);
       // MW-108: keep the RAW minting base URL when the caller had one, so a
       // later logout can revoke at the issuing origin across a server change.
@@ -311,6 +351,7 @@ class SecureStorage {
   async clearTokens(): Promise<void> {
     invalidateServerMemos(); // MW-106: no in-flight read may cache across a wipe
     await afterVaultWrite(async () => {
+      serverVaultEpoch++; // revoke owns the vault truth; in-flight migrations self-abort
       await Keychain.resetGenericPassword({ service: ACCESS_SERVICE });
       await Keychain.resetGenericPassword({ service: REFRESH_SERVICE });
       await AsyncStorage.multiRemove([
@@ -320,7 +361,9 @@ class SecureStorage {
         ISSUED_ORIGIN_KEY,
       ]);
       // A pending (or failed-and-cached) migration must not move values the
-      // user just revoked; arm a fresh pass over the now-empty legacy keys.
+      // user just revoked: the epoch bump above makes any in-flight pass
+      // abort its write leg once it dequeues, and nulling the latch arms a
+      // fresh pass over the now-empty legacy keys (phlix-mobile-native-023).
       migrationPromise = null;
       invalidateServerMemos(); // MW-106
     });
@@ -335,6 +378,12 @@ class SecureStorage {
   // the `phlix_hub_session` AsyncStorage blob, so the legacy sweep for this
   // lane is blob-level and lives in `store/hubStore.ts` (loadPersistedState),
   // not behind the bare-key `migratedOnce` latch above.
+  //
+  // Both hub MUTATORS serialize on the dedicated hub write lane
+  // (review phlix-mobile-native-022) — same wipe-buries-store hazard as the
+  // server lane, disjoint slots so a dedicated queue: hub sign-out's resets
+  // must never erase a hub pair stored behind them, and hub keycalls must
+  // never stall the server vault's lane.
 
   /** Persist a fresh hub JWT pair into the hub vault slots. */
   async storeHubTokens(
@@ -348,9 +397,11 @@ class SecureStorage {
     if (pinnedHost === '') {
       throw new Error('SecureStorage: storeHubTokens requires the minting hub of the token pair');
     }
-    await writeSlot(HUB_ACCESS_SERVICE, accessToken);
-    await writeSlot(HUB_REFRESH_SERVICE, refreshToken);
-    await AsyncStorage.setItem(HUB_ISSUED_HOST_KEY, pinnedHost);
+    await afterHubVaultWrite(async () => {
+      await writeSlot(HUB_ACCESS_SERVICE, accessToken);
+      await writeSlot(HUB_REFRESH_SERVICE, refreshToken);
+      await AsyncStorage.setItem(HUB_ISSUED_HOST_KEY, pinnedHost);
+    });
   }
 
   /**
@@ -386,9 +437,11 @@ class SecureStorage {
 
   /** Wipe the hub slots only — the server vault and blob keys stay untouched. */
   async clearHubTokens(): Promise<void> {
-    await Keychain.resetGenericPassword({ service: HUB_ACCESS_SERVICE });
-    await Keychain.resetGenericPassword({ service: HUB_REFRESH_SERVICE });
-    await AsyncStorage.removeItem(HUB_ISSUED_HOST_KEY);
+    await afterHubVaultWrite(async () => {
+      await Keychain.resetGenericPassword({ service: HUB_ACCESS_SERVICE });
+      await Keychain.resetGenericPassword({ service: HUB_REFRESH_SERVICE });
+      await AsyncStorage.removeItem(HUB_ISSUED_HOST_KEY);
+    });
   }
 
   // ── Biometric gate (M-MOBILE-33: the switch now GATES, not decorates) ────
@@ -472,7 +525,10 @@ class SecureStorage {
   /**
    * Test seam: clear the once-per-process migration latch between cases —
    * and, with it, the MW-106 read-through memos, so a test that re-arms the
-   * migration always re-arms fresh physical reads too.
+   * migration always re-arms fresh physical reads too. The server-vault
+   * epoch deliberately keeps counting: it is only ever compared
+   * read-capture vs write-leg-dequeue inside one flow, and every such flow
+   * starts after this seam, so monotonicity is exactly what the guard needs.
    */
   __resetMigrationLatchForTests(): void {
     migrationPromise = null;

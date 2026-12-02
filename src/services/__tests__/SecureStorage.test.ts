@@ -28,6 +28,18 @@ const keychainMock = jest.requireMock('react-native-keychain') as {
   setGenericPassword: jest.Mock;
 };
 
+/**
+ * Advance microtasks until `condition` holds — bounded, so a law-breaking
+ * implementation fails the assertion instead of hanging the suite (the plain
+ * `await Promise.resolve()` x2 of the original chain test assumes one exact
+ * tick layout; the interleavings below need one that keeps draining).
+ */
+async function pumpUntil(condition: () => boolean, maxTicks = 200): Promise<void> {
+  for (let tick = 0; tick < maxTicks && !condition(); tick++) {
+    await Promise.resolve();
+  }
+}
+
 describe('SecureStorage (token vault)', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -354,6 +366,150 @@ describe('SecureStorage (token vault)', () => {
 
       expect(await secureStorage.getAccessToken()).toBeNull();
       expect(await secureStorage.getIssuedHost()).toBeNull();
+    });
+  });
+
+  // The chain law's two holes closed by review phlix-mobile-native-022/023:
+  // (a) the hub mutators serialized on NEITHER lane — a hub sign-out's resets
+  // landing after a concurrent hub login silently signed the user out of the
+  // hub — so they now serialize on a lane DEDICATED to the hub slots (a hung
+  // hub keycall must never stall the server vault, and vice versa); and
+  // (b) a first-read migration's write leg ran OFF-chain — its captured
+  // legacy value could land after a clearTokens had revoked those very
+  // tokens — so it now queues on the server lane under the epoch guard.
+  describe('hub write ordering (dedicated hub lane, phlix-mobile-native-022)', () => {
+    it('a pending hub wipe cannot erase a hub pair stored behind it', async () => {
+      const keychain = jest.requireMock('react-native-keychain') as {
+        resetGenericPassword: jest.Mock;
+      };
+      const original = keychain.resetGenericPassword;
+      let releaseFirst!: () => void;
+      const held = new Promise<false>((resolve) => {
+        releaseFirst = () => resolve(false);
+      });
+      let gateUsed = false;
+      keychain.resetGenericPassword = jest.fn((options?: { service?: string }) => {
+        // Gate only the HUB lane's first reset — the server vault has its own
+        // chain (covered above) and must stay out of this law's way.
+        if (!gateUsed && (options?.service ?? '').includes('.hub.')) {
+          gateUsed = true;
+          return held.then(() => original(options));
+        }
+        return original(options);
+      }) as jest.Mock;
+
+      try {
+        // Hub sign-out FIRST (parked inside its gated reset), hub login BEHIND.
+        const wiping = secureStorage.clearHubTokens();
+        const issued = secureStorage.storeHubTokens(
+          'hub-fresh',
+          'hub-fresh-ref',
+          'https://hub-b.example'
+        );
+        await pumpUntil(() => gateUsed);
+        expect(gateUsed).toBe(true); // the sign-out is parked mid-wipe
+        releaseFirst();
+        await issued;
+        await wiping;
+
+        // Chained FIFO: the wipe lands first, the fresh pair survives behind it.
+        expect(await secureStorage.getHubAccessToken()).toBe('hub-fresh');
+        expect(await secureStorage.getHubRefreshToken()).toBe('hub-fresh-ref');
+        expect(await secureStorage.getHubIssuedHost()).toBe('hub-b.example');
+      } finally {
+        keychain.resetGenericPassword = original;
+      }
+    });
+
+    it('a parked hub wipe never stalls server vault mutators (lanes are disjoint)', async () => {
+      await secureStorage.storeHubTokens('hub-a', 'hub-r', 'https://hub.example.com');
+
+      const keychain = jest.requireMock('react-native-keychain') as {
+        resetGenericPassword: jest.Mock;
+      };
+      const original = keychain.resetGenericPassword;
+      let releaseFirst!: () => void;
+      const held = new Promise<false>((resolve) => {
+        releaseFirst = () => resolve(false);
+      });
+      let gateUsed = false;
+      keychain.resetGenericPassword = jest.fn((options?: { service?: string }) => {
+        if (!gateUsed && (options?.service ?? '').includes('.hub.')) {
+          gateUsed = true;
+          return held.then(() => original(options));
+        }
+        return original(options);
+      }) as jest.Mock;
+
+      try {
+        const wiping = secureStorage.clearHubTokens();
+        await pumpUntil(() => gateUsed);
+        expect(gateUsed).toBe(true); // hub lane is parked on the gated reset
+
+        // The server lane is a DIFFERENT queue: a server login must complete
+        // with the hub gate still held (one shared chain would hang the
+        // whole vault behind one stuck hub keycall).
+        await secureStorage.storeTokens('srv', 'srv-ref', 'https://srv-a.example');
+        expect(await secureStorage.getAccessToken()).toBe('srv');
+        expect(await secureStorage.getRefreshToken()).toBe('srv-ref');
+
+        releaseFirst();
+        await wiping; // the hub sign-out then finishes — it wiped hub slots only
+        expect(await secureStorage.getHubAccessToken()).toBeNull();
+        expect(await secureStorage.getAccessToken()).toBe('srv');
+      } finally {
+        keychain.resetGenericPassword = original;
+      }
+    });
+  });
+
+  describe('migration write leg under the epoch guard (phlix-mobile-native-023)', () => {
+    it('an in-flight migration aborts its write once clearTokens revokes what it read', async () => {
+      await AsyncStorage.setItem('access_token', 'revoked-legacy');
+      await AsyncStorage.setItem('refresh_token', 'revoked-legacy-r');
+
+      const keychain = jest.requireMock('react-native-keychain') as {
+        getGenericPassword: jest.Mock;
+        setGenericPassword: jest.Mock;
+      };
+      const original = keychain.getGenericPassword;
+      let releaseRead!: () => void;
+      const held = new Promise<false>((resolve) => {
+        releaseRead = () => resolve(false);
+      });
+      let gateUsed = false;
+      keychain.getGenericPassword = jest.fn((options?: { service?: string }) => {
+        // Park ONLY the migration's check of the access slot, so the wipe
+        // completes while the migration still holds its captured snapshot.
+        if (!gateUsed && options?.service === 'com.phlix.mobile.access') {
+          gateUsed = true;
+          return held.then(() => original(options));
+        }
+        return original(options);
+      }) as jest.Mock;
+
+      try {
+        const reading = secureStorage.getAccessToken();
+        await pumpUntil(() => gateUsed);
+        expect(gateUsed).toBe(true); // migration parked mid-read
+
+        await secureStorage.clearTokens(); // bumps the epoch, sweeps the keys
+
+        releaseRead();
+        // The stale snapshot self-aborted: the revoked value never landed.
+        expect(await reading).toBeNull();
+        expect(await AsyncStorage.getItem('access_token')).toBeNull();
+
+        // Resurrection teeth: the migration must NOT have written the access
+        // slot at all after the wipe (pre-guard, this write brought the
+        // revoked token back from the dead).
+        const wroteAccessSlot = keychain.setGenericPassword.mock.calls.some(
+          (call) => (call[2] as { service?: string }).service === 'com.phlix.mobile.access'
+        );
+        expect(wroteAccessSlot).toBe(false);
+      } finally {
+        keychain.getGenericPassword = original;
+      }
     });
   });
 });
