@@ -37,6 +37,7 @@ import { SubtitleTrackList } from '../../components/player/SubtitleTrackList';
 import { AudioTrackList } from '../../components/player/AudioTrackList';
 import { SleepTimerMenu, SleepTimerDisplay } from '../../components/player/SleepTimer';
 import { SyncPlayOverlay } from '../../components/syncplay';
+import { ErrorView } from '../../components/ui/ErrorView';
 
 // ── controlled hook host ──────────────────────────────────────────────────
 // A minimal, single-component hooks runtime. Slots are keyed by call order,
@@ -2493,5 +2494,78 @@ describe('PlayerScreen — MOB-10 buffering feedback', () => {
     mockPlayerStore.isBuffering = true;
     h.rerender();
     expect(findEl(h.host.tree, (el) => el.props.testID === 'bufferingIndicator')).not.toBeNull();
+  });
+});
+
+// S-ui-18 (phlix-mobile-ui-022): offline semantics — the local-download
+// synthesis in loadPlaybackInfo carries the dedicated isLocal marker (its
+// protocol MUST stay 'http': the StreamInfo union has no disk value, and that
+// very value is what used to satisfy the transcode-fallback gate). A local
+// file that fails to play surfaces the error; it never round-trips to the
+// server's transcode lifecycle behind the Offline badge.
+describe('PlayerScreen — local download never satisfies the transcode-fallback gate (S-ui-18)', () => {
+  const OFFLINE_PATH =
+    '/var/mobile/Containers/Data/downloads/11111111-2222-3333-4444-555555555555.mp4';
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  async function bootLocalDownload() {
+    mockDownloadService.getItemLocalPath.mockReturnValue(OFFLINE_PATH);
+    const h = mount();
+    h.render();
+    await flush();
+    h.rerender();
+    return h;
+  }
+
+  const firePlayerError = (
+    h: { host: HookHost; rerender: () => unknown },
+    message: string,
+  ) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onError as (e: unknown) => void)({
+      nativeEvent: { error: message },
+    });
+    h.rerender();
+  };
+
+  it('plays the local path and badges Offline without touching the online resolution', async () => {
+    const h = await bootLocalDownload();
+    const player = findPlayer(h.host.tree);
+    expect(player).not.toBeNull();
+    // Offline-first short-circuits before the online direct-play URL fetch.
+    expect(player!.props.src).toBe(OFFLINE_PATH);
+    expect(mockPlaybackManager.getStreamUrl).not.toHaveBeenCalled();
+    expect(
+      findEl(h.host.tree, (el) => el.props.accessibilityLabel === 'Playing offline'),
+    ).not.toBeNull();
+  });
+
+  it('PIN: onError on a local StreamInfo does NOT start the server transcode', async () => {
+    const h = await bootLocalDownload();
+    firePlayerError(h, 'local file unreadable');
+    await flush();
+    // The pre-cure gate matched the local synthesis' protocol 'http' and fired
+    // prepare() here; the isLocal marker keeps this call count at zero.
+    expect(mockTranscodeManager.prepare).not.toHaveBeenCalled();
+  });
+
+  it('the local failure surfaces through the error UI instead', async () => {
+    const h = await bootLocalDownload();
+    firePlayerError(h, 'local file unreadable');
+    await flush();
+    const error = findEl(h.host.tree, (el) => el.type === ErrorView);
+    expect(error).not.toBeNull();
+    expect(error!.props.message).toBe('local file unreadable');
+  });
+
+  it('online direct-play failure STILL falls back to the transcode (gate not over-closed)', async () => {
+    const h = await bootDirectPlay();
+    firePlayerError(h, 'network died');
+    await flush();
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
   });
 });

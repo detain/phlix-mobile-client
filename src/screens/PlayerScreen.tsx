@@ -190,6 +190,26 @@ function detectAccessStreamError(error: unknown): { isAccessError: boolean; mess
   return null;
 }
 
+/**
+ * S-ui-18 (phlix-mobile-ui-022): dedicated marker for locally-played media.
+ * A downloaded file plays from disk — it is NOT an HTTP direct-play source,
+ * but `StreamInfo.protocol` (src/types/playback.ts) only admits the network
+ * values 'hls' | 'http', so the local synthesis in loadPlaybackInfo carries
+ * this PlayerScreen-owned `isLocal` flag instead of mislabelling the disk
+ * path as network transport. The flag rides the StreamInfo object itself (no
+ * parallel state to desync): every source replacement — transcode fallback,
+ * quality swap, fresh load — retires it automatically. The transcode-fallback
+ * gate in handlePlayerError refuses to fire for a local StreamInfo: a broken
+ * download must surface its error, never round-trip to the server's
+ * transcode lifecycle behind an "Offline" badge.
+ */
+interface LocalMarkedStream extends StreamInfo {
+  readonly isLocal: true;
+}
+
+const isLocalStreamInfo = (info: StreamInfo | null): boolean =>
+  (info as LocalMarkedStream | null)?.isLocal === true;
+
 const PlayerScreen: React.FC = () => {
   // MW-014 (review mobile__crossfe): typed by the GLOBAL RootStackParamList
   // — 'Player' is registered on the root stack (RootNavigator.tsx:530). The
@@ -788,8 +808,14 @@ const PlayerScreen: React.FC = () => {
       // ── Offline-first: check if item has a local download ──────────────────
       const localPath = downloadService.getItemLocalPath(itemId);
       if (localPath) {
-        const offlineStreamInfo: StreamInfo = {
+        // S-ui-18 (phlix-mobile-ui-022): honest local marker — this StreamInfo
+        // describes a disk file, not an http direct-play source, so the
+        // transcode-fallback gate must not fire for it (see LocalMarkedStream;
+        // protocol 'http' here is the union's only non-hls value and is read
+        // solely by that gate).
+        const offlineStreamInfo: LocalMarkedStream = {
           url: localPath,
+          isLocal: true,
           protocol: 'http',
           container: 'mp4',
           size: 0,
@@ -930,6 +956,12 @@ const PlayerScreen: React.FC = () => {
       setPlayerStartPosition(resumeAt);
       setStreamInfo(hlsStreamInfo);
       setPlayerStreamInfo(hlsStreamInfo);
+      // S-ui-18 (phlix-mobile-ui-022): belt-and-braces reset — the source is
+      // now a SERVER ladder, so no offline claim may survive this swap (the
+      // Offline badge and the suppressed cellular notice must never describe
+      // a streaming source). Post-gate-cure a local file cannot reach here;
+      // this pins the invariant for any future route into the fallback.
+      setIsOfflineMode(false);
 
       // Expose the signed VTT tracks from the transcode response as a picker.
       // S404: rows carry the honest wire `SubtitleTrack` shape (the
@@ -1219,13 +1251,22 @@ const PlayerScreen: React.FC = () => {
     // than surfacing the error. Subsequent failures (or transcode failures)
     // bubble up via startTranscodeFallback's own error handling. Live streams
     // (E8) have no itemId transcode path, so errors surface directly.
-    if (!isLiveStream && !transcodeAttempted.current && streamInfo?.protocol === 'http') {
+    // S-ui-18 (phlix-mobile-ui-022): local downloads are excluded as well —
+    // the local synthesis carries protocol 'http' (the union has no local
+    // value), so before the isLocal marker a failing disk file satisfied this
+    // gate and silently started a server transcode behind the Offline badge.
+    if (
+      !isLiveStream &&
+      !transcodeAttempted.current &&
+      !isLocalStreamInfo(streamInfo) &&
+      streamInfo?.protocol === 'http'
+    ) {
       // eslint-disable-next-line no-void -- intentional fire-and-forget; the fn owns its errors
       void startTranscodeFallback();
       return;
     }
     setError(errorMessage || 'Playback error');
-  }, [isLiveStream, startTranscodeFallback, streamInfo?.protocol]);
+  }, [isLiveStream, startTranscodeFallback, streamInfo]);
 
   // MOB-15: a grouped member's pause/play is LOCAL only; say so at the
   // button (mirrors the seek bar's member hint) for a few seconds.
