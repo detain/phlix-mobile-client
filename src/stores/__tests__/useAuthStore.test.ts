@@ -11,6 +11,7 @@ import { authManager } from '../../api/AuthManager';
 import { syncPlayService } from '../../syncplay/SyncPlayService';
 import { notificationService } from '../../services/NotificationService';
 import { useSettingsStore } from '../useSettingsStore';
+import { secureStorage } from '../../services/SecureStorage';
 
 jest.mock('../../api/AuthManager', () => ({
   authManager: {
@@ -357,6 +358,73 @@ describe('useAuthStore', () => {
       expect(mockedAuthManager.isAuthenticated).not.toHaveBeenCalled();
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
       expect(useAuthStore.getState().isLoading).toBe(false);
+    });
+
+    // S-data-26 (finding phlix-mobile-data-032): the outer catch used to set
+    // `isAuthenticated: false` while leaving the vault's live credentials and
+    // the rendered user in place — a silent signed-out that the NEXT launch
+    // silently flipped back to "authenticated". Reaching this arm means the
+    // vault view cannot be trusted, so it must mirror the host-change
+    // subscription's teardown: drop the profile/session slots, sweep the
+    // server-scoped caches, wipe the vault, and fill the error slot.
+    it('outer catch wipes the vault and surfaces an error instead of a silent signed-out (S-data-26)', async () => {
+      const clearTokens = jest
+        .spyOn(secureStorage, 'clearTokens')
+        .mockResolvedValue(undefined);
+      useAuthStore.setState({ user: mockUser, isAuthenticated: true });
+      mockedAuthManager.isAuthenticated.mockRejectedValue(new Error('vault unreadable'));
+
+      await useAuthStore.getState().checkAuth();
+
+      expect(useAuthStore.getState().user).toBeNull();
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().isLoading).toBe(false);
+      expect(useAuthStore.getState().error).toBe(
+        'Authentication check failed. Please sign in again.'
+      );
+      expect(mockedResetScoped).toHaveBeenCalledTimes(1);
+      expect(clearTokens).toHaveBeenCalledTimes(1);
+      clearTokens.mockRestore();
+    });
+
+    // The M-MOBILE-33 boundary the catch teardown must NOT swallow: a biometric
+    // DENIAL is the early-return arm (authenticateWithBiometric answers false,
+    // never throws) — a failure to authenticate now is not a broken vault, so
+    // no wipe fires and the session stays restorable for the next prompt.
+    it('biometric denial does NOT trip the S-data-26 catch teardown (no wipe, no sweep, no error)', async () => {
+      const clearTokens = jest
+        .spyOn(secureStorage, 'clearTokens')
+        .mockResolvedValue(undefined);
+      const keychain = jest.requireMock('react-native-keychain') as {
+        getGenericPassword: jest.Mock;
+      };
+      keychain.getGenericPassword.mockRejectedValueOnce(new Error('biometry denied'));
+
+      await useAuthStore.getState().checkAuth();
+
+      expect(clearTokens).not.toHaveBeenCalled();
+      expect(mockedResetScoped).not.toHaveBeenCalled();
+      expect(useAuthStore.getState().error).toBeNull();
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(mockedAuthManager.isAuthenticated).not.toHaveBeenCalled();
+      clearTokens.mockRestore();
+    });
+
+    // Companion honesty at the store seam: a snapshot the AuthManager gate
+    // reads as null (absent/corrupt — finding phlix-mobile-data-031's caller)
+    // with LIVE credentials must keep the session authenticated, not degrade
+    // to signed-out — the profile just arrives late via refreshMe.
+    it('null cached snapshot keeps the live session authenticated (S-data-26)', async () => {
+      mockedAuthManager.isAuthenticated.mockResolvedValue(true);
+      mockedAuthManager.getCurrentUser.mockResolvedValue(null);
+      mockedAuthManager.getMe.mockRejectedValue(new Error('offline'));
+
+      await useAuthStore.getState().checkAuth();
+
+      expect(useAuthStore.getState().user).toBeNull();
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+      expect(useAuthStore.getState().isLoading).toBe(false);
+      expect(useAuthStore.getState().error).toBeNull();
     });
   });
 

@@ -222,7 +222,31 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({ isAuthenticated: false, isLoading: false });
       }
     } catch {
-      set({ isAuthenticated: false, isLoading: false });
+      // S-data-26 (finding phlix-mobile-data-032): reaching this arm means the
+      // vault view could not be trusted at all — the old body set
+      // `isAuthenticated: false` while leaving `user` rendered and the live
+      // credentials in the vault. That silent signed-out was the dishonest
+      // half-state: the next launch read the same tokens straight back into
+      // "authenticated" and the UI never said anything went wrong. Mirror the
+      // host-change subscription's teardown instead (review mobile__exploiter
+      // M1, plus its S-data-07 sweep): drop the profile and session slots,
+      // sweep the server-scoped caches, wipe the vault, and fill the error
+      // slot the sign-in screen renders (same shape as the M3
+      // onAuthInvalidated handler). A biometric DENIAL never lands here —
+      // authenticateWithBiometric answers false and the early-return arm
+      // above leaves the session intact (M-MOBILE-33).
+      set({
+        user: null,
+        isAuthenticated: false,
+        isLoading: false,
+        error: 'Authentication check failed. Please sign in again.',
+      });
+      resetServerScopedState();
+      // Fire-and-forget by law: the keychain leg must not gate the boot path
+      // it is tearing down, and the vault write-chain already orders this
+      // wipe against any later issuance (same posture as the subscription).
+      // eslint-disable-next-line no-void -- intentional fire-and-forget (vault chain serializes it)
+      void secureStorage.clearTokens();
     }
   },
 

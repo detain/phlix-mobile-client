@@ -166,4 +166,70 @@ describe('AuthManager', () => {
     await authManager.logout();
     expect(await authManager.isAuthenticated()).toBe(false);
   });
+
+  // S-data-26 (finding phlix-mobile-data-031): the AsyncStorage 'user' value is
+  // untrusted bytes. getCurrentUser must answer null — never throw, never hand
+  // back an arbitrary parsed object — for anything that is not the declared
+  // User shape. checkAuth's snapshot arm was the live victim of the old bare
+  // JSON.parse: a corrupt blob threw there and read as an auth failure.
+  describe('getCurrentUser snapshot gate', () => {
+    it('reads a well-formed snapshot back as the user', async () => {
+      await AsyncStorage.setItem(
+        'user',
+        JSON.stringify({ id: 'u1', username: 'bob', email: 'b@x.test', is_admin: true })
+      );
+
+      await expect(authManager.getCurrentUser()).resolves.toEqual({
+        id: 'u1',
+        username: 'bob',
+        email: 'b@x.test',
+        is_admin: true,
+      });
+    });
+
+    it('reads the login-persisted snapshot back through the gate', async () => {
+      mockedClient.post.mockResolvedValue(tokenEnvelope);
+
+      await authManager.login('https://srv', 'bob', 'pw');
+
+      await expect(authManager.getCurrentUser()).resolves.toEqual(tokenEnvelope.user);
+    });
+
+    it('reads a corrupted JSON blob as null instead of throwing', async () => {
+      await AsyncStorage.setItem('user', '{"id": "u1", "usr');
+
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+    });
+
+    it('reads an absent key as null', async () => {
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+    });
+
+    it.each([
+      '42',
+      '"bob"',
+      'null',
+      '[1,2,3]',
+      '{"foo":"bar"}',
+      '{"id":42,"username":"bob"}',
+      '{"id":"u1"}',
+      '{"id":"u1","username":null}',
+    ])('reads non-User JSON %s as null', async (blob) => {
+      await AsyncStorage.setItem('user', blob);
+
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+    });
+
+    it('drops off-contract keys and wrong-typed optionals', async () => {
+      await AsyncStorage.setItem(
+        'user',
+        '{"id":"u1","username":"bob","created_at":"2026-01-01","is_admin":"yes","email":null}'
+      );
+
+      await expect(authManager.getCurrentUser()).resolves.toEqual({
+        id: 'u1',
+        username: 'bob',
+      });
+    });
+  });
 });

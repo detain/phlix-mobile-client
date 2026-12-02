@@ -41,6 +41,40 @@ export interface RegisterPending {
 
 export type RegisterResponse = LoginResponse | RegisterPending;
 
+/**
+ * Storage-boundary gate for the cached profile blob (S-data-26, finding
+ * phlix-mobile-data-031). The AsyncStorage 'user' value is UNTRUSTED bytes:
+ * hand-edited on a rooted device, half-written when the process died inside
+ * setItem, or written by an older build with a different shape. Whatever
+ * parses must narrow to the declared `User` — or become null. Off-contract
+ * keys are dropped (the interface is the contract; checkAuth forces
+ * is_admin false on top of this), and anything whose required fields are not
+ * strings yields null, so no reader downstream ever re-judges the blob.
+ */
+function userSnapshot(value: unknown): User | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== 'string' || typeof raw.username !== 'string') {
+    return null;
+  }
+  const user: User = { id: raw.id, username: raw.username };
+  if (typeof raw.email === 'string') {
+    user.email = raw.email;
+  }
+  if (typeof raw.display_name === 'string') {
+    user.display_name = raw.display_name;
+  }
+  if (typeof raw.avatar_url === 'string') {
+    user.avatar_url = raw.avatar_url;
+  }
+  if (typeof raw.is_admin === 'boolean') {
+    user.is_admin = raw.is_admin;
+  }
+  return user;
+}
+
 class AuthManager {
   // Server discovery is not yet implemented (would need a native UDP module).
   async discoverServers(): Promise<never[]> {
@@ -182,9 +216,22 @@ class AuthManager {
 
   // Get current user from local cache. UNVERIFIED snapshot (MOB-26): never
   // gate admin UI on it — use getMe() (GET /auth/me) via useAuthStore.refreshMe.
+  // S-data-26 (finding phlix-mobile-data-031): the old body was a bare
+  // `JSON.parse(userData) as User` — a corrupt blob THREW out of this call
+  // (its live production victim: checkAuth's snapshot arm caught it as an
+  // auth failure), and any well-formed JSON shape masqueraded as a User.
+  // Both now read as null: absent, corrupt, or non-User are the same honest
+  // answer to a cold-start reader.
   async getCurrentUser(): Promise<User | null> {
     const userData = await AsyncStorage.getItem('user');
-    return userData ? JSON.parse(userData) : null;
+    if (userData === null) {
+      return null;
+    }
+    try {
+      return userSnapshot(JSON.parse(userData) as unknown);
+    } catch {
+      return null; // corrupt snapshot — indistinguishable from absent here
+    }
   }
 }
 
