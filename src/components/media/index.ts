@@ -11,3 +11,18 @@ export { MediaCard } from './MediaCard';
 export { MediaList } from './MediaList';
 export { ContinueWatching } from './ContinueWatching';
 export { default as RecommendationCard } from './RecommendationCard';
+// S-mobile-once-17 (phlix-mobile-once-030): the download creation sheet and
+// its pure option builders — exported so callers (and the route-manifest of
+// future detail-screen wiring) import from one door.
+export {
+  default as DownloadOptionsSheet,
+  buildQualityChoices,
+  buildSubtitleChoices,
+  defaultDownloadOptions,
+  ORIGINAL_QUALITY,
+  NO_SUBTITLE,
+} from './DownloadOptionsSheet';
+export type {
+  DownloadOptionsSheetProps,
+  DownloadChoice,
+} from './DownloadOptionsSheet';

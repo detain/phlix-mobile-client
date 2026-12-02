@@ -97,10 +97,32 @@ export interface DownloadTask {
   totalBytes: number;
   localPath: string;
   quality: string;
+  /**
+   * phlix-mobile-once-030 (finding phlix-mobile-once-030): the subtitle
+   * selection collected at creation time (a playback-info `SubtitleTrack.id`,
+   * or null for "None"). Like `quality` it RIDES the task — through queue,
+   * retry (`requeuedFrom` spreads it) and the persisted blob — so the
+   * sidecar/quality file lanes consume the user's choice instead of the
+   * task silently falling back to the original-only path. Absent on tasks
+   * persisted before this step; readers treat undefined as null.
+   */
+  subtitleTrackId?: string | null;
   createdAt: number;
   completedAt?: number;
   error?: string;
   resumeOffset?: number;
+}
+
+/**
+ * phlix-mobile-once-030 — download-time options the creation sheet collects.
+ *
+ * `quality` holds a ladder rung id (`'original'` = the direct-play source
+ * passthrough rung, which is what the single-file bridge fetches today);
+ * `subtitleTrackId` holds the chosen subtitle row id, null for "None".
+ */
+export interface DownloadOptions {
+  quality?: string;
+  subtitleTrackId?: string | null;
 }
 
 /**
@@ -120,7 +142,7 @@ interface DownloadState {
   totalStorageUsed: number;
   availableStorage: number;
 
-  addDownload: (item: MediaItem, quality?: string) => Promise<string>;
+  addDownload: (item: MediaItem, options?: DownloadOptions | string) => Promise<string>;
   removeDownload: (taskId: string) => Promise<void>;
   pauseDownload: (taskId: string) => void;
   resumeDownload: (taskId: string) => void;
@@ -174,7 +196,11 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   totalStorageUsed: 0,
   availableStorage: 0,
 
-  addDownload: async (item: MediaItem, quality = 'original') => {
+  addDownload: async (item: MediaItem, options: DownloadOptions | string = {}) => {
+    // phlix-mobile-once-030 — the second parameter was historically a bare
+    // quality string (call sites and the legacy persisted-era tests pass one);
+    // the union absorbs both shapes, the string is shorthand for { quality }.
+    const opts: DownloadOptions = typeof options === 'string' ? { quality: options } : options;
     const { tasks } = get();
     // phlix-mobile-data-036 — the pass-through guard predicate now equals
     // DownloadService.startDownload's exactly: a row is 'existing' while it is
@@ -209,7 +235,8 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       downloadedBytes: 0,
       totalBytes: 0,
       localPath: '',
-      quality,
+      quality: opts.quality ?? 'original',
+      subtitleTrackId: opts.subtitleTrackId ?? null,
       createdAt: Date.now(),
     };
 

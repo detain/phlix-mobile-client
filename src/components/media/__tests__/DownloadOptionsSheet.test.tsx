@@ -1,0 +1,386 @@
+/**
+ * Phlix Mobile client.
+ *
+ * @copyright 2026 Joe Huss <detain@interserver.net>
+ * @license   MIT
+ */
+
+// src/components/media/__tests__/DownloadOptionsSheet.test.tsx
+//
+// S-mobile-once-17 (finding phlix-mobile-once-030, medium): downloads had no
+// creation-time say — this suite pins the sheet that provides it:
+//   * the quality builders lead with 'Original' and dedupe a ladder's own
+//     original rung; missing ladders yield Original alone (never invented);
+//   * the subtitle builders lead with 'None'; rows label by `label`,
+//     falling back to `language` then id;
+//   * confirming carries BOTH selections in one DownloadOptions payload
+//     (the acceptance wording: "create-sheet carries quality/subtitle
+//     selections");
+//   * a re-open resets to Original + None — a cancelled pick can never leak.
+//
+// Venue: no React renderer exists in this repo (see
+// AddToCollectionSheet.test.tsx's rationale) — the component is driven
+// through the controlled hook host and assertions walk the returned element
+// tree.
+
+// ── controlled hook host (ported from AddToCollectionSheet.test.tsx) ──────
+interface EffectSlot {
+  deps?: unknown[];
+  cleanup?: void | (() => void);
+}
+
+class HookHost {
+  private slots: unknown[] = [];
+  private cursor = 0;
+  private pending: Array<() => void> = [];
+  private renderFn: (() => unknown) | null = null;
+  tree: unknown = null;
+
+  useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
+    const i = this.cursor++;
+    if (this.slots[i] === undefined) {
+      const value = typeof init === 'function' ? (init as () => T)() : init;
+      this.slots[i] = { value };
+    }
+    const slot = this.slots[i] as { value: T };
+    const setter = (v: T | ((p: T) => T)) => {
+      slot.value = typeof v === 'function' ? (v as (p: T) => T)(slot.value) : v;
+    };
+    return [slot.value, setter];
+  }
+
+  useCallback<F>(fn: F, deps?: unknown[]): F {
+    const i = this.cursor++;
+    const prev = this.slots[i] as { fn: F; deps?: unknown[] } | undefined;
+    const same =
+      !!prev &&
+      !!deps &&
+      !!prev.deps &&
+      deps.length === prev.deps.length &&
+      deps.every((d, j) => Object.is(d, (prev.deps as unknown[])[j]));
+    if (same) return prev!.fn;
+    this.slots[i] = { fn, deps };
+    return fn;
+  }
+
+  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
+    const i = this.cursor++;
+    const prev = this.slots[i] as EffectSlot | undefined;
+    const changed =
+      !prev ||
+      !deps ||
+      !prev.deps ||
+      deps.length !== prev.deps.length ||
+      deps.some((d, j) => !Object.is(d, (prev.deps as unknown[])[j]));
+    if (!prev) this.slots[i] = { deps, cleanup: undefined };
+    else prev.deps = deps;
+    if (changed) {
+      const slot = this.slots[i] as EffectSlot;
+      this.pending.push(() => {
+        if (typeof slot.cleanup === 'function') slot.cleanup();
+        const c = fn();
+        slot.cleanup = typeof c === 'function' ? c : undefined;
+      });
+    }
+  }
+
+  render(fn: () => unknown): unknown {
+    this.renderFn = fn;
+    return this.commit();
+  }
+
+  rerender(): unknown {
+    return this.commit();
+  }
+
+  private commit(): unknown {
+    this.cursor = 0;
+    this.pending = [];
+    mockHost.current = this;
+    try {
+      this.tree = this.renderFn!();
+    } finally {
+      mockHost.current = null;
+    }
+    const effects = this.pending;
+    this.pending = [];
+    for (const run of effects) run();
+    return this.tree;
+  }
+}
+
+// `mock`-prefixed so the jest.mock factory below may reference it (jest rule).
+const mockHost: { current: HookHost | null } = { current: null };
+
+jest.mock('react', () => {
+  const actual = jest.requireActual('react');
+  return {
+    ...actual,
+    useState: (init: unknown) => mockHost.current!.useState(init as never),
+    useCallback: (fn: unknown, deps?: unknown[]) =>
+      mockHost.current!.useCallback(fn, deps),
+    useEffect: (fn: () => void | (() => void), deps?: unknown[]) =>
+      mockHost.current!.useEffect(fn, deps),
+  };
+});
+
+// ── wire fixtures (contracts playback.d.ts shapes, all required fields) ───
+import type { Rendition, SubtitleTrack } from '../../../types/playback';
+
+const baseRendition = (over: Partial<Rendition>): Rendition => ({
+  id: '1080p',
+  label: '1080p HD',
+  width: 1920,
+  height: 1080,
+  bitrate: 8_000_000,
+  codecs: 'avc1.640028,mp4a.40.2',
+  url: null,
+  is_original: false,
+  is_copy: false,
+  video_bitrate: 7_600_000,
+  ...over,
+});
+
+const baseSubtitleTrack = (over: Partial<SubtitleTrack>): SubtitleTrack => ({
+  id: 's-1',
+  index: 0,
+  stream_index: 3,
+  language: 'eng',
+  label: 'English (CC)',
+  codec: 'webvtt',
+  source: 'embedded',
+  delivery: 'external',
+  hearing_impaired: true,
+  url: null,
+  ...over,
+});
+
+import DownloadOptionsSheet, {
+  buildQualityChoices,
+  buildSubtitleChoices,
+  defaultDownloadOptions,
+  ORIGINAL_QUALITY,
+  NO_SUBTITLE,
+} from '../DownloadOptionsSheet';
+
+// ── tree walkers (AddToCollectionSheet.test.tsx vocabulary) ───────────────
+type El = { type: unknown; props: Record<string, unknown> };
+
+const isEl = (n: unknown): n is El =>
+  !!n && typeof n === 'object' && 'props' in (n as object);
+
+function findAll(node: unknown, pred: (el: El) => boolean): El[] {
+  const out: El[] = [];
+  const walk = (n: unknown): void => {
+    if (Array.isArray(n)) {
+      n.forEach(walk);
+      return;
+    }
+    if (isEl(n)) {
+      if (pred(n)) out.push(n);
+      walk(n.props.children);
+    }
+  };
+  walk(node);
+  return out;
+}
+
+const findOne = (node: unknown, pred: (el: El) => boolean): El | undefined =>
+  findAll(node, pred)[0];
+
+const rowFor = (tree: unknown, section: 'quality' | 'subtitle', id: string | null): El | undefined =>
+  findOne(tree, (el) => el.props.testID === `download-option-${section}-${id ?? 'none'}`);
+
+const confirmButton = (tree: unknown): El | undefined =>
+  findOne(tree, (el) => el.props.testID === 'download-options-confirm');
+
+const cancelButton = (tree: unknown): El | undefined =>
+  findOne(tree, (el) => el.props.testID === 'download-options-cancel');
+
+const isRowSelected = (el: El | undefined): boolean =>
+  !!el &&
+  Array.isArray(el.props.style) &&
+  (el.props.style as unknown[]).some(
+    (s) => !!s && typeof s === 'object' && (s as Record<string, unknown>).backgroundColor === 'rgba(255, 255, 255, 0.08)'
+  );
+
+const press = (el: El | undefined) => {
+  const handler = el?.props.onPress as ((...a: unknown[]) => unknown) | undefined;
+  return handler ? handler() : Promise.resolve();
+};
+
+const renderSheet = (
+  host: HookHost,
+  props: {
+    itemName: string;
+    ladder?: readonly Rendition[] | null;
+    subtitleTracks?: readonly SubtitleTrack[] | null;
+    onCancel: jest.Mock;
+    onConfirm: jest.Mock;
+  },
+  visible = true
+) =>
+  host.render(() =>
+    (DownloadOptionsSheet as unknown as (p: unknown) => unknown)({
+      visible,
+      itemName: props.itemName,
+      ladder: props.ladder,
+      subtitleTracks: props.subtitleTracks,
+      onCancel: props.onCancel,
+      onConfirm: props.onConfirm,
+    })
+  );
+
+describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  describe('buildQualityChoices', () => {
+    it('leads with Original and never invents rungs without a ladder', () => {
+      expect(buildQualityChoices(null)).toEqual([{ id: 'original', label: 'Original' }]);
+      expect(buildQualityChoices(undefined)).toEqual([{ id: ORIGINAL_QUALITY, label: 'Original' }]);
+    });
+
+    it('appends ladder rungs in order, dedupes the ladder original rung by id, honors label → height → id fallbacks', () => {
+      const ladder = [
+        baseRendition({ id: '1080p', label: '1080p HD' }),
+        baseRendition({ id: 'original', label: 'Original quality', height: 0, width: 0 }),
+        baseRendition({ id: '720p', label: '', height: 720, width: 1280 }),
+        baseRendition({ id: '480p', label: '', height: 0, width: 0 }),
+      ];
+      expect(buildQualityChoices(ladder)).toEqual([
+        { id: 'original', label: 'Original' },
+        { id: '1080p', label: '1080p HD' },
+        { id: '720p', label: '720p' },
+        { id: '480p', label: '480p' },
+      ]);
+    });
+  });
+
+  describe('buildSubtitleChoices', () => {
+    it('leads with None and never invents tracks', () => {
+      expect(buildSubtitleChoices(null)).toEqual([{ id: null, label: 'None' }]);
+    });
+
+    it('labels by `label`, falling back to `language` then id', () => {
+      const tracks = [
+        baseSubtitleTrack({ id: 's-1', label: 'English (CC)', language: 'eng' }),
+        baseSubtitleTrack({ id: 's-2', label: '', language: 'spa' }),
+        baseSubtitleTrack({ id: 's-3', label: '', language: '' }),
+      ];
+      expect(buildSubtitleChoices(tracks)).toEqual([
+        { id: NO_SUBTITLE, label: 'None' },
+        { id: 's-1', label: 'English (CC)' },
+        { id: 's-2', label: 'spa' },
+        { id: 's-3', label: 's-3' },
+      ]);
+    });
+  });
+
+  it('defaultDownloadOptions is Original + None', () => {
+    expect(defaultDownloadOptions()).toEqual({ quality: 'original', subtitleTrackId: null });
+  });
+
+  describe('sheet flow (hook host)', () => {
+    const ladder = [
+      baseRendition({ id: '1080p', label: '1080p HD' }),
+      baseRendition({ id: '720p', label: '720p', height: 720, width: 1280 }),
+    ];
+    const tracks = [
+      baseSubtitleTrack({ id: 's-1', label: 'English (CC)' }),
+      baseSubtitleTrack({ id: 's-2', label: 'Español', language: 'spa' }),
+    ];
+
+    it('opens on Original + None with ladder and subtitle rows present', () => {
+      const host = new HookHost();
+      const tree = renderSheet(host, {
+        itemName: 'Hellsing OVA',
+        ladder,
+        subtitleTracks: tracks,
+        onCancel: jest.fn(),
+        onConfirm: jest.fn(),
+      });
+      expect(isRowSelected(rowFor(tree, 'quality', 'original'))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(true);
+      expect(rowFor(tree, 'quality', '1080p')).toBeDefined();
+      expect(rowFor(tree, 'subtitle', 's-1')).toBeDefined();
+    });
+
+    it('confirm carries BOTH selections in one DownloadOptions payload', () => {
+      const host = new HookHost();
+      const onConfirm = jest.fn();
+      let tree = renderSheet(host, {
+        itemName: 'Hellsing OVA',
+        ladder,
+        subtitleTracks: tracks,
+        onCancel: jest.fn(),
+        onConfirm,
+      });
+      press(rowFor(tree, 'quality', '1080p'));
+      press(rowFor(tree, 'subtitle', 's-2'));
+      tree = host.rerender();
+      // Exactly one selection per section after the picks.
+      expect(isRowSelected(rowFor(tree, 'quality', '1080p'))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'quality', 'original'))).toBe(false);
+      expect(isRowSelected(rowFor(tree, 'subtitle', 's-2'))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(false);
+      press(confirmButton(tree));
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(onConfirm).toHaveBeenCalledWith({ quality: '1080p', subtitleTrackId: 's-2' });
+    });
+
+    it('confirming without a touch sends Original + None', () => {
+      const host = new HookHost();
+      const onConfirm = jest.fn();
+      const tree = renderSheet(host, {
+        itemName: 'Item',
+        ladder,
+        subtitleTracks: tracks,
+        onCancel: jest.fn(),
+        onConfirm,
+      });
+      press(confirmButton(tree));
+      expect(onConfirm).toHaveBeenCalledWith({ quality: 'original', subtitleTrackId: null });
+    });
+
+    it('a re-open resets the selection — cancelled picks never leak', () => {
+      const host = new HookHost();
+      const onConfirm = jest.fn();
+      const props = {
+        itemName: 'Item',
+        ladder,
+        subtitleTracks: tracks,
+        onCancel: jest.fn(),
+        onConfirm,
+      };
+      let tree = renderSheet(host, props, true);
+      press(rowFor(tree, 'quality', '720p'));
+      press(rowFor(tree, 'subtitle', 's-1'));
+      tree = host.rerender();
+      // Dismiss, then open again for the next item. The reset lives in the
+      // open effect, so re-render once after the effect commits (React would
+      // re-render on the state write it performs).
+      tree = renderSheet(host, props, false);
+      tree = renderSheet(host, props, true);
+      tree = host.rerender();
+      expect(isRowSelected(rowFor(tree, 'quality', 'original'))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(true);
+      press(confirmButton(tree));
+      expect(onConfirm).toHaveBeenCalledWith({ quality: 'original', subtitleTrackId: null });
+    });
+
+    it('cancel fires onCancel from both the button and the Modal back path', () => {
+      const host = new HookHost();
+      const onCancel = jest.fn();
+      const tree = renderSheet(host, { itemName: 'Item', onCancel, onConfirm: jest.fn() });
+      press(cancelButton(tree));
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      // The Modal's onRequestClose is the hardware-back dismissal path.
+      const modal = findOne(tree, (el) => typeof el.props.onRequestClose === 'function');
+      expect(modal).toBeDefined();
+      (modal!.props.onRequestClose as () => void)();
+      expect(onCancel).toHaveBeenCalledTimes(2);
+    });
+  });
+});

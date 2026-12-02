@@ -9,7 +9,7 @@
 import { NativeModules, NativeEventEmitter } from 'react-native';
 import type { EmitterSubscription } from 'react-native';
 import { MediaItem } from '../types/media';
-import { useDownloadStore, DownloadTask } from '../store/downloadStore';
+import { useDownloadStore, DownloadTask, type DownloadOptions } from '../store/downloadStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { playbackManager } from '../api/PlaybackManager';
 import { notificationService } from './NotificationService';
@@ -274,7 +274,14 @@ class DownloadService {
     this.settingsUnsubscribe?.();
   }
 
-  async startDownload(item: MediaItem, quality = 'original'): Promise<string> {
+  /**
+   * phlix-mobile-once-030 — the second parameter collects the creation-sheet
+   * selections (quality rung + subtitle track). It also still accepts a bare
+   * quality string, the historical shape every existing call site uses
+   * (`startDownload(item)` / `startDownload(item, '1080p')` are unchanged in
+   * behavior); the string is shorthand for `{ quality }`.
+   */
+  async startDownload(item: MediaItem, options: DownloadOptions | string = {}): Promise<string> {
     const store = useDownloadStore.getState();
     const existingTask = Object.values(store.tasks).find(
       (t) => t.itemId === item.id && t.status !== 'completed' && t.status !== 'cancelled' && t.status !== 'failed'
@@ -283,7 +290,7 @@ class DownloadService {
       return existingTask.id;
     }
 
-    const taskId = await store.addDownload(item, quality);
+    const taskId = await store.addDownload(item, options);
     this.processQueue();
     return taskId;
   }
@@ -468,6 +475,14 @@ class DownloadService {
       }
 
       // E2: getStreamUrl resolves the signed direct-play URL from media detail.
+      // phlix-mobile-once-030 honesty note: the creation-sheet selections
+      // (task.quality / task.subtitleTrackId) RIDE the task through queue,
+      // retry and persistence, but are not consumed on this lane yet — the
+      // server offers no quality-parameterized single-file route (direct play
+      // forwards the original container; ladder rungs are HLS media-playlists,
+      // not files), and the 5-arg native bridge takes a single URL. Until the
+      // rung-file / subtitle-sidecar lanes land, this fetches original bytes,
+      // exactly as before this step.
       // The total size is not known up front (no transcode probe here) — pass 0
       // and let the native downloader report the real size as it streams.
       // TODO(E3): use the transcode probe / Content-Length for an accurate total.
