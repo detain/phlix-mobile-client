@@ -182,7 +182,7 @@ const CollectionsScreen: React.FC = () => {
       {/* M-MOBILE-41: the delete gesture is long-press-only; without a
           stated hint it is undiscoverable. Gesture stays, discovery ships. */}
       {collections.length > 0 && (
-        <Text style={styles.deleteHint}>Press and hold a collection to delete it</Text>
+        <Text style={styles.deleteHint}>Hold a collection to delete it</Text>
       )}
 
       <FlatList

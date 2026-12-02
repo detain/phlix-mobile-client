@@ -600,7 +600,7 @@ const MediaDetailScreen: React.FC = () => {
               // over — and says so in the caption below.
               onLongPress={hasResumePosition ? handlePlay : undefined}
               accessibilityLabel={hasResumePosition ? 'Resume playback' : 'Play'}
-              accessibilityHint={hasResumePosition ? 'Press and hold to start from the beginning' : undefined}
+              accessibilityHint={hasResumePosition ? 'Hold to start from the beginning' : undefined}
             >
               <Text style={styles.playButtonIcon}>▶</Text>
               <Text style={styles.playButtonText}>
@@ -609,7 +609,7 @@ const MediaDetailScreen: React.FC = () => {
             </TouchableOpacity>
             {hasResumePosition && (
               <Text style={styles.startOverHint}>
-                Press and hold to start from the beginning
+                Hold to start from the beginning
               </Text>
             )}
 

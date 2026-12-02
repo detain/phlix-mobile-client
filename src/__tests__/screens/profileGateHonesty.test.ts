@@ -42,7 +42,9 @@ describe('ProfileSelectScreen PIN gate honesty (MOB-2/MOB-3)', () => {
     expect(rendered('is PIN-gated')).toBe(false);
     expect(literals).not.toContain('Enter PIN');
   });
-  test('active badge is scoped to this phone', () => {
-    expect(rendered('Active (this phone)')).toBe(true);
+  test('active badge is scoped to this device', () => {
+    // S-ui-40 (phlix-mobile-ui-063): re-blessed from the measured red —
+    // 'this phone' became platform-neutral 'this device'.
+    expect(rendered('Active (this device)')).toBe(true);
   });
 });

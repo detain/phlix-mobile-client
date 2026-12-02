@@ -199,6 +199,10 @@ const LiveTvScreen: React.FC = () => {
           style={styles.channelHeader}
           onPress={() => handlePlay(item)}
           disabled={isResolving}
+          // S-ui-40 (phlix-mobile-ui-065): the ▶/… glyph used to carry the
+          // action's meaning alone. Spoken label follows the CastScreen
+          // precedent; visible strings stay byte-identical.
+          accessibilityLabel={isResolving ? `Tuning ${item.name}` : `Play ${item.name}`}
         >
           <View style={styles.channelNumberBox}>
             <Text style={styles.channelNumber}>{String(item.number)}</Text>

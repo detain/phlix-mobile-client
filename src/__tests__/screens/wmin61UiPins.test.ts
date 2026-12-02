@@ -28,7 +28,9 @@ describe('M-MOBILE-41 — destructive long-press is discoverable', () => {
 
   it('Collections states the hold-to-delete gesture under its header', () => {
     const source = read('src/screens/CollectionsScreen.tsx');
-    expect(source).toMatch(/Press and hold a collection to delete/);
+    // S-ui-40 (phlix-mobile-ui-063): re-blessed from the measured red —
+    // the hint dropped its iOS-voiced "Press and" prefix.
+    expect(source).toMatch(/Hold a collection to delete/);
     expect(source).toMatch(/onLongPress/);
   });
 });
@@ -46,7 +48,10 @@ describe('M-MOBILE-48 — detail-page IA untangles', () => {
 
   it('Resume keeps a start-over path that says so', () => {
     expect(source).toMatch(/onLongPress=\{hasResumePosition \? handlePlay : undefined\}/);
-    expect(source).toMatch(/Press and hold to start from the beginning/);
+    // S-ui-40 (phlix-mobile-ui-063): re-blessed from the measured red —
+    // hint and visible overlay both dropped the iOS-voiced "Press and"
+    // prefix (case-sensitive match also convicts a revert).
+    expect(source).toMatch(/Hold to start from the beginning/);
   });
 
   it('exactly one rating UI renders on the detail page', () => {
