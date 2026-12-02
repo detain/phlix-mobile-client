@@ -45,7 +45,6 @@ describe('downloadStore', () => {
   beforeEach(() => {
     useDownloadStore.setState({
       tasks: {},
-      queue: { id: 'main', maxConcurrent: 2, currentDownloadIds: [] },
       isLoading: false,
       error: null,
       totalStorageUsed: 0,

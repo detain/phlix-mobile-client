@@ -125,7 +125,6 @@ function loadService(opts: { withNative: boolean }): {
 function resetStore(): void {
   useDownloadStore.setState({
     tasks: {},
-    queue: { id: 'main', maxConcurrent: 2, currentDownloadIds: [] },
     isLoading: false,
     error: null,
     totalStorageUsed: 0,

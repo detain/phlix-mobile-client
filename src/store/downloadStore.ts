@@ -115,7 +115,6 @@ function requeuedFrom(task: DownloadTask): DownloadTask {
 
 interface DownloadState {
   tasks: Record<string, DownloadTask>;
-  queue: { id: string; maxConcurrent: number; currentDownloadIds: string[] };
   isLoading: boolean;
   error: string | null;
   totalStorageUsed: number;
@@ -166,7 +165,10 @@ const STORAGE_KEY = 'phlix_download_storage';
 
 export const useDownloadStore = create<DownloadState>((set, get) => ({
   tasks: {},
-  queue: { id: 'main', maxConcurrent: 2, currentDownloadIds: [] },
+  // S-data-05 (phlix-mobile-data-018): the former `queue` mirror was dead
+  // state — currentDownloadIds was never written, maxConcurrent never read.
+  // Download concurrency has ONE source of truth: DownloadService's
+  // documented MAX_CONCURRENT_DOWNLOADS constant.
   isLoading: false,
   error: null,
   totalStorageUsed: 0,

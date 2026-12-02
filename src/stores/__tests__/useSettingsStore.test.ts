@@ -27,7 +27,6 @@ describe('useSettingsStore', () => {
       defaultAudioLanguage: 'en',
       downloadQuality: 'high',
       downloadOverWifiOnly: true,
-      maxConcurrentDownloads: 2,
       downloadPath: '',
       theme: 'dark',
       enableNotifications: true,
@@ -47,7 +46,6 @@ describe('useSettingsStore', () => {
       expect(state.defaultAudioLanguage).toBe('en');
       expect(state.downloadQuality).toBe('high');
       expect(state.downloadOverWifiOnly).toBe(true);
-      expect(state.maxConcurrentDownloads).toBe(2);
       expect(state.downloadPath).toBe('');
       expect(state.theme).toBe('dark');
       expect(state.enableNotifications).toBe(true);
@@ -103,10 +101,13 @@ describe('useSettingsStore', () => {
       expect(typeof useSettingsStore.getState().setDownloadOverWifiOnly).toBe('function');
     });
 
-    it('setMaxConcurrentDownloads triggers saveSettings', async () => {
-      const saveSpy = jest.spyOn(useSettingsStore.getState(), 'saveSettings');
-      useSettingsStore.getState().setMaxConcurrentDownloads(5);
-      expect(saveSpy).toHaveBeenCalled();
+    it('the retired maxConcurrentDownloads knob stays OUT (S-data-05)', () => {
+      // phlix-mobile-data-018: the setting + setter were dead state (no UI,
+      // no production reader; DownloadService's constant is the cap). A write
+      // path for an unreachable knob is the theater M-MOBILE-33 bans.
+      const state = useSettingsStore.getState() as unknown as Record<string, unknown>;
+      expect('maxConcurrentDownloads' in state).toBe(false);
+      expect(state.setMaxConcurrentDownloads).toBeUndefined();
     });
 
     it('setDownloadPath triggers saveSettings', async () => {
@@ -212,7 +213,7 @@ describe('useSettingsStore', () => {
         JSON.stringify({
           serverUrl: { evil: true },
           autoplay: 'yes-please',
-          maxConcurrentDownloads: 'many',
+          defaultSubtitleLanguage: 42,
           theme: 'hot-pink',
           inventedKey: 'whatever',
           defaultQuality: '1080p',
@@ -224,10 +225,31 @@ describe('useSettingsStore', () => {
       const state = useSettingsStore.getState();
       expect(state.serverUrl).toBe('');
       expect(state.autoplay).toBe(true);
-      expect(state.maxConcurrentDownloads).toBe(2);
+      expect(state.defaultSubtitleLanguage).toBe('en');
       expect(state.theme).toBe('dark');
       expect((state as unknown as Record<string, unknown>).inventedKey).toBeUndefined();
       expect(state.defaultQuality).toBe('1080p'); // the one valid field survives
+    });
+
+    // S-data-05 (phlix-mobile-data-018) — storage-schema discipline: the key
+    // left defaultSettings, so sanitizeSettings' unknown-key drop must purge
+    // it from pre-retirement persisted blobs, and saveSettings must never
+    // resurrect it. No migration code; the blob self-cleans.
+    it('drops the retired maxConcurrentDownloads key from legacy blobs and never re-saves it', async () => {
+      await AsyncStorage.setItem(
+        'phlix_settings',
+        JSON.stringify({ maxConcurrentDownloads: 7, theme: 'dark' as const }),
+      );
+
+      await useSettingsStore.getState().loadSettings();
+
+      const state = useSettingsStore.getState() as unknown as Record<string, unknown>;
+      expect(state.maxConcurrentDownloads).toBeUndefined();
+      expect(state.theme).toBe('dark');
+
+      await useSettingsStore.getState().saveSettings();
+      const stored = JSON.parse((await AsyncStorage.getItem('phlix_settings'))!);
+      expect(stored).not.toHaveProperty('maxConcurrentDownloads');
     });
 
     it('tolerates a non-object top-level blob (M-MOBILE-31)', async () => {

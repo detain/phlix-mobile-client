@@ -24,6 +24,11 @@ import {
 } from '../native/types';
 import { apiErrorMessage } from '../api/client';
 
+// The ONE source of truth for download concurrency (S-data-05 /
+// phlix-mobile-data-018): the former useSettingsStore.maxConcurrentDownloads
+// key and the downloadStore.queue mirror were dead counterparts to this cap
+// — no UI ever set the key and no reader consumed either mirror — so both
+// are retired and pumpQueue honours only this constant.
 const MAX_CONCURRENT_DOWNLOADS = 2;
 
 // Re-export the native event-name constants so callers/tests share one source.

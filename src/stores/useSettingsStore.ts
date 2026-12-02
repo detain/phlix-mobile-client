@@ -19,7 +19,13 @@ interface SettingsState {
 
   // Download settings
   downloadQuality: string;
-  maxConcurrentDownloads: number;
+  // S-data-05 (finding phlix-mobile-data-018): the former
+  // `maxConcurrentDownloads` key + setter are RETIRED. Zero production
+  // readers, zero UI callers — download concurrency has ONE source of truth,
+  // the documented MAX_CONCURRENT_DOWNLOADS constant in DownloadService.
+  // Same doctrine as showAdultContent above (M-MOBILE-33 "make it real or
+  // remove it"): a knob no surface can reach is theater either way. Legacy
+  // persisted blobs self-clean via sanitizeSettings' unknown-key drop.
   downloadPath: string;
   // M3 (deferred lane): the gate the removed theater key promised, now REAL —
   // netinfo is in the lock and DownloadService.processQueue() refuses to
@@ -49,7 +55,6 @@ interface SettingsState {
   setDefaultSubtitleLanguage: (language: string) => void;
   setDefaultAudioLanguage: (language: string) => void;
   setDownloadQuality: (quality: string) => void;
-  setMaxConcurrentDownloads: (max: number) => void;
   setDownloadPath: (path: string) => void;
   setDownloadOverWifiOnly: (enabled: boolean) => void;
   setTheme: (theme: 'dark' | 'light' | 'system') => void;
@@ -109,7 +114,6 @@ const defaultSettings = {
   // .processQueue() consults utils/networkState before every start; queued
   // tasks wait and auto-start when the connection leaves cellular.
   downloadOverWifiOnly: true,
-  maxConcurrentDownloads: 2,
   downloadPath: '',
   theme: 'dark' as const,
   enableNotifications: true,
@@ -143,10 +147,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
   setDownloadQuality: (quality) => {
     set({ downloadQuality: quality });
-    get().saveSettings();
-  },
-  setMaxConcurrentDownloads: (max) => {
-    set({ maxConcurrentDownloads: max });
     get().saveSettings();
   },
   setDownloadPath: (path) => {
@@ -210,7 +210,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         defaultAudioLanguage: state.defaultAudioLanguage,
         downloadQuality: state.downloadQuality,
         downloadOverWifiOnly: state.downloadOverWifiOnly,
-        maxConcurrentDownloads: state.maxConcurrentDownloads,
         downloadPath: state.downloadPath,
         theme: state.theme,
         enableNotifications: state.enableNotifications,
