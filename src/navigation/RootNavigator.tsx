@@ -143,10 +143,12 @@ const LibraryStackNavigator = () => (
       headerTintColor: '#fff',
     }}
   >
+    {/* S-ui-40 (phlix-mobile-ui-064): header now matches the tab label
+        'Library' — one concept, one name across the chrome. */}
     <LibraryStack.Screen
       name="LibraryMain"
       getComponent={() => require('../screens/LibraryScreen').default}
-      options={{ title: 'My Library' }}
+      options={{ title: 'Library' }}
     />
     <LibraryStack.Screen
       name="MediaDetail"

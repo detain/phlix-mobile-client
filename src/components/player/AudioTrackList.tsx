@@ -105,8 +105,11 @@ export const AudioTrackList: React.FC<AudioTrackListProps> = ({
                   // M-MOBILE-70 (review mobile__casualgamer Major 2): the row
                   // really does record a preference; what it cannot do is
                   // touch the live stream. Say which, where screen readers
-                  // announce it.
-                  accessibilityHint="Remembers this track as your preference; switching the audio you hear now is not supported by the player yet."
+                  // announce it. S-ui-40 (phlix-mobile-ui-065): the wording
+                  // now echoes the visible note above the list ("the audio
+                  // you are hearing"), so the announced and rendered copy
+                  // never describe the limitation differently.
+                  accessibilityHint="Remembers this track as your preference; the audio you are hearing does not change."
                   accessibilityLabel={`${track.title || track.language} ${formatChannels(track.channels)} ${bitrateStr}`}
                 >
                   <View style={styles.rowContent}>

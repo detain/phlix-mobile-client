@@ -92,3 +92,19 @@ export const truncateText = (text: string, maxLength: number): string => {
   }
   return text.substring(0, maxLength - 1) + '…';
 };
+
+/**
+ * Shared short-label table for the cast transport controls (S-ui-40, review
+ * phlix-mobile-ui-065). `visible` is the on-screen label and stays
+ * byte-identical to what the chrome has always rendered (tests query these
+ * buttons by their text); `spoken` gives screen readers a glyph-free
+ * description so the ⏪/⏸/⏹ symbols never carry meaning alone. One table
+ * for the whole family keeps the visible/spoken pairings from drifting.
+ */
+export const transportLabels = {
+  rewind: { visible: '⏪ 15s', spoken: 'Rewind 15 seconds' },
+  forward: { visible: '15s ⏩', spoken: 'Forward 15 seconds' },
+  pause: { visible: '⏸ Pause', spoken: 'Pause' },
+  resume: { visible: '▶ Resume', spoken: 'Resume playback' },
+  stop: { visible: '⏹ Stop', spoken: 'Stop casting' },
+} as const;

@@ -155,8 +155,10 @@ const WatchHistoryScreen: React.FC = () => {
         <View style={styles.headerActions}>
           {/* M-MOBILE-41: long-press-delete was undiscoverable — the ONLY
               affordance was a 500ms hold nobody would find by accident.
-              The gesture stays, the discovery ships. */}
-          <Text style={styles.deleteHint}>Press and hold an item to remove it</Text>
+              The gesture stays, the discovery ships.
+              S-ui-40 (phlix-mobile-ui-063): dropped the iOS-voiced "Press
+              and" prefix — the hint now reads the same on both platforms. */}
+          <Text style={styles.deleteHint}>Hold an item to remove it</Text>
           <TouchableOpacity
             style={styles.clearButton}
             onPress={handleClearAll}

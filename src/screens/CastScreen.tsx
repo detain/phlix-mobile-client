@@ -32,7 +32,7 @@ import {
 } from '../types/cast';
 import { apiErrorMessage } from '../api/client';
 import type { RootStackParamList } from '../types/navigation';
-import { formatTime } from '../utils/formatters';
+import { formatTime, transportLabels } from '../utils/formatters';
 
 const POLL_INTERVAL_MS = 2500;
 const SEEK_STEP_MS = 15000;
@@ -284,8 +284,9 @@ const CastScreen: React.FC = () => {
               <TouchableOpacity
                 style={styles.seekButton}
                 onPress={() => handleSeek(-SEEK_STEP_MS)}
+                accessibilityLabel={transportLabels.rewind.spoken}
               >
-                <Text style={styles.seekText}>⏪ 15s</Text>
+                <Text style={styles.seekText}>{transportLabels.rewind.visible}</Text>
               </TouchableOpacity>
               <Text style={styles.seekPosition}>
                 {/* M-MOBILE-78 (review mobile__gameux Minor 28): "7245s" was a
@@ -296,8 +297,9 @@ const CastScreen: React.FC = () => {
               <TouchableOpacity
                 style={styles.seekButton}
                 onPress={() => handleSeek(SEEK_STEP_MS)}
+                accessibilityLabel={transportLabels.forward.spoken}
               >
-                <Text style={styles.seekText}>15s ⏩</Text>
+                <Text style={styles.seekText}>{transportLabels.forward.visible}</Text>
               </TouchableOpacity>
             </View>
           ) : null}
@@ -308,9 +310,16 @@ const CastScreen: React.FC = () => {
               style={[styles.controlButton, styles.controlPrimary]}
               onPress={handlePauseResume}
               disabled={!playing && !canResume(backend)}
+              accessibilityLabel={
+                playing
+                  ? transportLabels.pause.spoken
+                  : transportLabels.resume.spoken
+              }
             >
               <Text style={styles.controlText}>
-                {playing ? '⏸ Pause' : '▶ Resume'}
+                {playing
+                  ? transportLabels.pause.visible
+                  : transportLabels.resume.visible}
               </Text>
             </TouchableOpacity>
 
@@ -318,8 +327,11 @@ const CastScreen: React.FC = () => {
               <TouchableOpacity
                 style={[styles.controlButton, styles.controlDanger]}
                 onPress={handleStop}
+                accessibilityLabel={transportLabels.stop.spoken}
               >
-                <Text style={styles.controlText}>⏹ Stop</Text>
+                <Text style={styles.controlText}>
+                  {transportLabels.stop.visible}
+                </Text>
               </TouchableOpacity>
             ) : null}
           </View>

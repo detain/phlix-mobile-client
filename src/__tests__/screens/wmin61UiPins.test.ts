@@ -20,7 +20,9 @@ const read = (rel: string): string =>
 describe('M-MOBILE-41 — destructive long-press is discoverable', () => {
   it('WatchHistory states the hold-to-remove gesture where items render', () => {
     const source = read('src/screens/WatchHistoryScreen.tsx');
-    expect(source).toMatch(/Press and hold an item to remove it/);
+    // S-ui-40 (phlix-mobile-ui-063): re-blessed from the measured red —
+    // the hint dropped its iOS-voiced "Press and" prefix.
+    expect(source).toMatch(/Hold an item to remove it/);
     expect(source).toMatch(/onLongPress/);
   });
 
