@@ -10,7 +10,7 @@
 // Watch history screen (P4-S6). A 2-col MediaCard grid of the user's recently
 // watched items with pull-to-refresh and swipe-to-delete. Tap → MediaDetail.
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   FlatList,
@@ -33,6 +33,10 @@ import { MediaCard } from '../components/media/MediaCard';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { ErrorView } from '../components/ui/ErrorView';
 import { EmptyState } from '../components/ui/EmptyState';
+
+// S-ui-33: module scope — a stable keyExtractor keeps FlatList's per-cell
+// prop bookkeeping free of fresh closures on every parent render.
+const keyExtractor = (item: MediaItem) => item.id;
 
 const WatchHistoryScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<any>>();
@@ -61,38 +65,48 @@ const WatchHistoryScreen: React.FC = () => {
   // existing rows, so re-focus refreshes the list without a spinner flash.
   useFocusRefetch(() => loadHistory());
 
-  const handleItemPress = (item: MediaItem) => {
-    navigation.navigate('MediaDetail', { itemId: item.id });
-  };
+  // S-ui-33: the Library/Search exemplar seam — stable handlers + stable
+  // renderItem so MediaCard's React.memo can bail out on a parent re-render
+  // (per-cell arrow onPress used to defeat the memo on every commit). The
+  // hold-to-remove Pressable law (M-MOBILE-40/S-ui-47) is unchanged.
+  const handleItemPress = useCallback(
+    (item: MediaItem) => {
+      navigation.navigate('MediaDetail', { itemId: item.id });
+    },
+    [navigation]
+  );
 
-  const handleDeleteItem = (item: MediaItem) => {
-    Alert.alert(
-      'Remove from History',
-      `Remove "${item.name}" from your watch history?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteItem(item.id);
-            } catch (err) {
-              // phlix-mobile-ui-030: the store records the failure in `error`,
-              // but the ErrorView gate below only renders it when the list is
-              // EMPTY — a rejected delete over an intact list was silently
-              // swallowed here. Surface it as an Alert; the rows stay, the
-              // user learns the remove failed.
-              Alert.alert(
-                'Remove Failed',
-                apiErrorMessage(err, 'Could not remove that item from your watch history.'),
-              );
-            }
+  const handleDeleteItem = useCallback(
+    (item: MediaItem) => {
+      Alert.alert(
+        'Remove from History',
+        `Remove "${item.name}" from your watch history?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await deleteItem(item.id);
+              } catch (err) {
+                // phlix-mobile-ui-030: the store records the failure in `error`,
+                // but the ErrorView gate below only renders it when the list is
+                // EMPTY — a rejected delete over an intact list was silently
+                // swallowed here. Surface it as an Alert; the rows stay, the
+                // user learns the remove failed.
+                Alert.alert(
+                  'Remove Failed',
+                  apiErrorMessage(err, 'Could not remove that item from your watch history.'),
+                );
+              }
+            },
           },
-        },
-      ],
-    );
-  };
+        ],
+      );
+    },
+    [deleteItem]
+  );
 
   const handleClearAll = () => {
     if (items.length === 0) {
@@ -124,21 +138,24 @@ const WatchHistoryScreen: React.FC = () => {
     );
   };
 
-  const renderItem = ({ item }: { item: MediaItem }) => (
-    <Pressable
-      onLongPress={() => {
-        // M-MOBILE-40 (review mobile__gameux m6): the long-press that STARTS
-        // a destructive action now lands with a destructive impact (Android).
-        fireHaptic('destructive');
-        handleDeleteItem(item);
-      }}
-      delayLongPress={500}
-    >
-      <MediaCard
-        item={item}
-        onPress={() => handleItemPress(item)}
-      />
-    </Pressable>
+  const renderItem = useCallback(
+    ({ item }: { item: MediaItem }) => (
+      <Pressable
+        onLongPress={() => {
+          // M-MOBILE-40 (review mobile__gameux m6): the long-press that STARTS
+          // a destructive action now lands with a destructive impact (Android).
+          fireHaptic('destructive');
+          handleDeleteItem(item);
+        }}
+        delayLongPress={500}
+      >
+        <MediaCard
+          item={item}
+          onPressItem={handleItemPress}
+        />
+      </Pressable>
+    ),
+    [handleItemPress, handleDeleteItem]
   );
 
   if (loading && items.length === 0 && !isRefreshing) {
@@ -170,7 +187,7 @@ const WatchHistoryScreen: React.FC = () => {
       <FlatList
         data={items}
         renderItem={renderItem}
-        keyExtractor={(item) => item.id}
+        keyExtractor={keyExtractor}
         numColumns={2}
         contentContainerStyle={styles.listContent}
         columnWrapperStyle={styles.columnWrapper}

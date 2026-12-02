@@ -6,7 +6,7 @@
  */
 
 // src/screens/CollectionDetailScreen.tsx
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import {
   View,
   FlatList,
@@ -37,6 +37,10 @@ import {
   collectionSubtitle,
 } from './collections/collectionScreenHelpers';
 
+// S-ui-33: module scope — a stable keyExtractor keeps FlatList's per-cell
+// prop bookkeeping free of fresh closures on every parent render.
+const keyExtractor = (item: MediaItem) => item.id;
+
 const CollectionDetailScreen: React.FC = () => {
   const route = useRoute<RouteProp<RootStackParamList, 'CollectionDetail'>>();
   const navigation = useNavigation<NativeStackNavigationProp<any>>();
@@ -54,33 +58,42 @@ const CollectionDetailScreen: React.FC = () => {
     loadCollection(collectionId);
   }, [collectionId, loadCollection]);
 
-  const handleItemPress = (item: MediaItem) => {
-    navigation.navigate('MediaDetail', { itemId: item.id });
-  };
+  // S-ui-33: the Library/Search exemplar seam — stable handlers + stable
+  // renderItem so MediaCard's React.memo can bail out on a parent re-render
+  // (per-cell arrow onPress used to defeat the memo on every commit).
+  const handleItemPress = useCallback(
+    (item: MediaItem) => {
+      navigation.navigate('MediaDetail', { itemId: item.id });
+    },
+    [navigation]
+  );
 
-  const handleRemove = (item: MediaItem) => {
-    Alert.alert(
-      'Remove Item',
-      `Remove "${item.name}" from this collection?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await removeItem(collectionId, item.id);
-            } catch (err) {
-              Alert.alert(
-                'Remove Failed',
-                err instanceof Error ? err.message : 'Failed to remove'
-              );
-            }
+  const handleRemove = useCallback(
+    (item: MediaItem) => {
+      Alert.alert(
+        'Remove Item',
+        `Remove "${item.name}" from this collection?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await removeItem(collectionId, item.id);
+              } catch (err) {
+                Alert.alert(
+                  'Remove Failed',
+                  err instanceof Error ? err.message : 'Failed to remove'
+                );
+              }
+            },
           },
-        },
-      ]
-    );
-  };
+        ]
+      );
+    },
+    [collectionId, removeItem]
+  );
 
   const handleRefresh = async () => {
     if (!collection) {
@@ -103,24 +116,27 @@ const CollectionDetailScreen: React.FC = () => {
 
   const editable = collection ? canEditItems(collection) : false;
 
-  const renderItem = ({ item }: { item: MediaItem }) => (
-    <View style={styles.cardWrap}>
-      <MediaCard item={item} onPress={() => handleItemPress(item)} />
-      {editable ? (
-        <TouchableOpacity
-          style={styles.removeButton}
-          onPress={() => handleRemove(item)}
-          // MW-102 (review mobile__gameux): a DESTRUCTIVE control measured
-          // 28pt — below the 44pt platform floor — with no accessible name
-          // at all ("✕" announces nothing). hitSlop widens the touch region
-          // 8pt per side (28 + 16 = 44) without moving an ink pixel.
-          accessibilityLabel="Remove from collection"
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Text style={styles.removeButtonText}>✕</Text>
-        </TouchableOpacity>
-      ) : null}
-    </View>
+  const renderItem = useCallback(
+    ({ item }: { item: MediaItem }) => (
+      <View style={styles.cardWrap}>
+        <MediaCard item={item} onPressItem={handleItemPress} />
+        {editable ? (
+          <TouchableOpacity
+            style={styles.removeButton}
+            onPress={() => handleRemove(item)}
+            // MW-102 (review mobile__gameux): a DESTRUCTIVE control measured
+            // 28pt — below the 44pt platform floor — with no accessible name
+            // at all ("✕" announces nothing). hitSlop widens the touch region
+            // 8pt per side (28 + 16 = 44) without moving an ink pixel.
+            accessibilityLabel="Remove from collection"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Text style={styles.removeButtonText}>✕</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    ),
+    [editable, handleItemPress, handleRemove]
   );
 
   if (loading && !collection) {
@@ -163,7 +179,7 @@ const CollectionDetailScreen: React.FC = () => {
       <FlatList
         data={items}
         renderItem={renderItem}
-        keyExtractor={(item) => item.id}
+        keyExtractor={keyExtractor}
         numColumns={2}
         contentContainerStyle={styles.listContent}
         columnWrapperStyle={styles.columnWrapper}

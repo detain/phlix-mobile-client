@@ -398,7 +398,9 @@ describe('WatchHistoryScreen — the hold-to-remove law, as behavior (phlix-mobi
 
     // Two-sided: the quick tap navigates — it alerts nothing and destroys
     // nothing. (Tap = view, hold = remove: the split the law lives on.)
-    (card.props.onPress as () => void)();
+    // S-ui-33 rotation: the card seam is now the item-taking onPressItem
+    // (useCallback-stable) instead of a per-cell arrow — same behavior law.
+    (card.props.onPressItem as (item: MediaItem) => void)(MOVIE);
     expect(mockNavigation.navigate).toHaveBeenCalledWith('MediaDetail', { itemId: 'M1' });
     expect(alertSpy).not.toHaveBeenCalled();
     expect(mockHistoryStore.current.deleteItem).not.toHaveBeenCalled();

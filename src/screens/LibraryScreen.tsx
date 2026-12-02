@@ -29,6 +29,12 @@ import { EmptyState } from '../components/ui/EmptyState';
 
 type LibraryNavigationProp = NativeStackNavigationProp<any>;
 
+// S-ui-33: module scope — stable keyExtractors keep FlatList's per-cell prop
+// bookkeeping free of fresh closures on every parent render (both the tabs
+// rail and the 2-up grid; the M-MOBILE-69 memoized seam already covers cells).
+const libraryKeyExtractor = (item: Library) => item.id;
+const mediaKeyExtractor = (item: MediaItem) => item.id;
+
 const LibraryScreen: React.FC = () => {
   const navigation = useNavigation<LibraryNavigationProp>();
 
@@ -315,7 +321,7 @@ const LibraryScreen: React.FC = () => {
           horizontal
           data={libraries}
           renderItem={renderLibraryTab}
-          keyExtractor={(item) => item.id}
+          keyExtractor={libraryKeyExtractor}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tabsContent}
         />
@@ -334,7 +340,7 @@ const LibraryScreen: React.FC = () => {
       <FlatList
         data={items}
         renderItem={renderItem}
-        keyExtractor={(item) => item.id}
+        keyExtractor={mediaKeyExtractor}
         numColumns={2}
         // M-MOBILE-69 note: the review also asked for getItemType on this
         // 2-up grid; RN 0.85's Lists layer (FlatList.d.ts/VirtualizedList)

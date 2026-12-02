@@ -12,7 +12,7 @@
 // load-more + an EmptyState. Tap → MediaDetail. Reached via Settings → Library
 // → Favorites.
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { View, FlatList, StyleSheet, RefreshControl } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -24,6 +24,10 @@ import { MediaCard } from '../components/media/MediaCard';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { ErrorView } from '../components/ui/ErrorView';
 import { EmptyState } from '../components/ui/EmptyState';
+
+// S-ui-33: module scope — a stable keyExtractor keeps FlatList's per-cell
+// prop bookkeeping free of fresh closures on every parent render.
+const keyExtractor = (item: MediaItem) => item.id;
 
 const FavoritesScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<any>>();
@@ -56,12 +60,21 @@ const FavoritesScreen: React.FC = () => {
     }
   };
 
-  const handleItemPress = (item: MediaItem) => {
-    navigation.navigate('MediaDetail', { itemId: item.id });
-  };
+  // S-ui-33: the Library/Search exemplar seam — stable handler + stable
+  // renderItem so MediaCard's React.memo can bail out on a parent re-render
+  // (per-cell arrow onPress used to defeat the memo on every commit).
+  const handleItemPress = useCallback(
+    (item: MediaItem) => {
+      navigation.navigate('MediaDetail', { itemId: item.id });
+    },
+    [navigation]
+  );
 
-  const renderItem = ({ item }: { item: MediaItem }) => (
-    <MediaCard item={item} onPress={() => handleItemPress(item)} />
+  const renderItem = useCallback(
+    ({ item }: { item: MediaItem }) => (
+      <MediaCard item={item} onPressItem={handleItemPress} />
+    ),
+    [handleItemPress]
   );
 
   if (loading && items.length === 0 && !isRefreshing) {
@@ -77,7 +90,7 @@ const FavoritesScreen: React.FC = () => {
       <FlatList
         data={items}
         renderItem={renderItem}
-        keyExtractor={(item) => item.id}
+        keyExtractor={keyExtractor}
         numColumns={2}
         contentContainerStyle={styles.listContent}
         columnWrapperStyle={styles.columnWrapper}
