@@ -19,6 +19,7 @@ import {
   buildPhlixHeaders,
   type DeviceType,
 } from '../types/contracts';
+import { confirmCleartextCredentialTarget } from '../hub/HubAuthService';
 import { getCachedDeviceId, getDeviceName } from './deviceIdentity';
 
 // Build-time default from react-native-config env var
@@ -407,6 +408,22 @@ class ApiClient {
       ) {
         throw new Error('Refresh target host does not match the vault');
       }
+
+      // S-data-25 (finding phlix-mobile-data-019) r1: THIS is the LIVE direct-
+      // lane refresh dial — the 401 response interceptor calls refreshToken()
+      // (src/api/client.ts:363) and it POSTs the refresh_token at `${getBaseUrl()}/auth/refresh`
+      // below. Gating only AuthManager.refresh (a method production never
+      // reaches) left this leg shipping the cleartext refresh_token silently
+      // after a cold boot against an http:// server. Run the SAME shared MOB-31
+      // gate here, keyed by server root, before the dial: a declined prompt (or
+      // no confirmer installed) throws with ZERO POSTs and routes to the honest
+      // clearTokens + signed-out failure leg below, exactly like login/register
+      // fail closed. It runs AFTER the per-origin vault refusal above (a
+      // mismatched host is a hard security reject — it must never reach a
+      // prompt) and BEFORE the `const dialedBase = getBaseUrl()` snapshot
+      // (the S280 same-tick pin: the gate adds no await between the snapshot
+      // and the axios call). https:// roots return from the gate untouched.
+      await confirmCleartextCredentialTarget(getServerRoot(), 'Token refresh', 'server');
 
       // Hit the real `/api/v1/auth/refresh` route (getBaseUrl includes /api/v1).
       // The S280 gate pins the axios call to keep its literal

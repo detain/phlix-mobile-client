@@ -12,6 +12,10 @@ import { Platform } from 'react-native';
 import { setActiveSessionId, absolutizeApiPath, apiErrorMessage } from '../client';
 import { secureStorage } from '../../services/SecureStorage';
 import { useSettingsStore } from '../../stores/useSettingsStore';
+import {
+  setCleartextConfirmer,
+  __resetCleartextConfirmForTests,
+} from '../../hub/HubAuthService';
 
 // Importing ../client constructs the ApiClient, which registers a request
 // interceptor on the mocked axios instance. We pull that interceptor back out
@@ -423,5 +427,138 @@ describe('401 refresh-failure flow', () => {
         response: { status: 500 },
       })
     ).rejects.toMatchObject({ response: { status: 500 } });
+  });
+});
+
+// S-data-25 r1 (finding phlix-mobile-data-019): the MOB-31 cleartext gate on the
+// LIVE refresh leg — the 401 interceptor → refreshToken() → the refresh_token
+// POST. The r0 cure sat on AuthManager.refresh, a method production never
+// reaches, so after a cold boot against an http:// server the interceptor leg
+// shipped the cleartext refresh_token silently. These pins hold the fix on the
+// live wire: declined prompt or no confirmer installed → ZERO refresh POSTs
+// and the honest signed-out route; an https:// base never touches the
+// confirmer; and the per-origin vault refusal still fires BEFORE any prompt
+// (ordering constraint — a host mismatch is a hard security reject).
+describe('401 refresh cleartext gate (S-data-25)', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    __resetCleartextConfirmForTests();
+    await AsyncStorage.clear();
+  });
+
+  afterEach(() => {
+    __resetCleartextConfirmForTests();
+  });
+
+  it('http base + declined confirmation: refresh POST never fires, vault wiped, signed out', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    const seen: string[] = [];
+    setCleartextConfirmer(async (url: string) => {
+      seen.push(url);
+      return false;
+    });
+    await useSettingsStore.getState().setServerUrl('http://lan.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+    await secureStorage.storeTokens('acc', 'ref-expired', 'http://lan.example');
+
+    await expect(
+      responseErrorInterceptor({
+        config: { headers: {} },
+        response: { status: 401 },
+      })
+    ).rejects.toThrow(/Token refresh cancelled: the server connection is not encrypted\./);
+
+    // The prompt named the SERVER ROOT (same key AuthManager's login gate
+    // accepts — one acceptance per root covers both lanes).
+    expect(seen).toEqual(['http://lan.example']);
+    // The defining assertion: the cleartext refresh_token POST NEVER fired.
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+    // And the failure routed to the honest signed-out leg, not a silent no-op.
+    expect(await secureStorage.getAccessToken()).toBeNull();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it('http base + no confirmer installed: fails closed with ZERO refresh POSTs', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    setCleartextConfirmer(null);
+    await useSettingsStore.getState().setServerUrl('http://lan.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+    await secureStorage.storeTokens('acc', 'ref-expired', 'http://lan.example');
+
+    await expect(
+      responseErrorInterceptor({
+        config: { headers: {} },
+        response: { status: 401 },
+      })
+    ).rejects.toThrow(/no cleartext confirmation prompt is installed/);
+
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+    expect(await secureStorage.getAccessToken()).toBeNull();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it('https base: the confirmer is never invoked and the refresh dial proceeds as before', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    const confirmer = jest.fn(async () => true);
+    setCleartextConfirmer(confirmer);
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+    await secureStorage.storeTokens('acc', 'ref-expired', 'https://login.example');
+    mockedAxios.post.mockRejectedValueOnce(new Error('refresh offline'));
+
+    await expect(
+      responseErrorInterceptor({
+        config: { headers: {} },
+        response: { status: 401 },
+      })
+    ).rejects.toThrow('refresh offline');
+
+    expect(confirmer).not.toHaveBeenCalled();
+    // The encrypted leg is untouched by the gate: the POST really fired.
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('vault host mismatch is a hard refuse — no prompt, no POST (ordering pin)', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    const confirmer = jest.fn(async () => true);
+    setCleartextConfirmer(confirmer);
+    // Same-scheme pair (both http) so ONLY the host check can refuse — a gate
+    // that ran before the vault check would prompt here instead.
+    await useSettingsStore.getState().setServerUrl('http://attacker.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+    await secureStorage.storeTokens('acc-A', 'ref-A', 'http://victim-owned.example');
+
+    await expect(
+      responseErrorInterceptor({
+        config: { headers: {} },
+        response: { status: 401 },
+      })
+    ).rejects.toThrow(/host/i);
+
+    expect(confirmer).not.toHaveBeenCalled();
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+    expect(await secureStorage.getAccessToken()).toBeNull();
   });
 });
