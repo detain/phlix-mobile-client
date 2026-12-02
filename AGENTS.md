@@ -6,7 +6,8 @@ Cross-platform React Native 0.88 app (`phlix-mobile`) connecting to a Phlix medi
 
 ```bash
 npm ci --allow-git=all                   # CI install form (lock verbatim)
-cd ios && pod install && cd ..
+bundle install                           # iOS pods (macOS only)
+bundle exec pod install --project-directory=ios
 npm start                                # Metro
 npm run ios                              # react-native run-ios
 npm run android                          # react-native run-android
