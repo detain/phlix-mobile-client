@@ -51,7 +51,7 @@ interface HubState {
     username: string,
     password: string
   ) => Promise<void>;
-  signOutOfHub: () => void;
+  signOutOfHub: () => Promise<void>;
   refreshHubSession: () => Promise<void>;
   fetchServers: () => Promise<void>;
   setActiveServer: (serverId: string) => void;
@@ -202,13 +202,12 @@ export const useHubStore = create<HubState>((set, get) => {
     // S-data-12: evict the relay-token provider cache in the FIRST frame —
     // no token minted under this hub identity outlives the sign-out.
     setHubRelayIdentity(null);
-    // Cut the hub-side lineage BEFORE wiping local state (M-MOBILE-53d): the
-    // revoke call is best-effort inside HubAuthService.signOut, so a dead hub
-    // cannot block the teardown below.
+    // S-data-09 (review mobile__data-010): LOCAL-FIRST teardown. The old
+    // order awaited the hub revoke BEFORE the wipe, so a slow-but-alive
+    // hub (30s axios timeout) froze the app signed-in — M-MOBILE-53d only
+    // swallowed outright failures, not latency. The leaving lineage is
+    // captured synchronously (cheap) and revoked AFTER the teardown below.
     const { hubUrl: leavingHubUrl, session: leavingSession } = get();
-    if (leavingHubUrl !== null && leavingSession !== null) {
-      await hubAuthService.signOut(leavingHubUrl, leavingSession);
-    }
     // "No active server" is itself a server-identity move: every cached row
     // was addressed by the server we just left.
     const nextGeneration = switchServerIdentity(null);
@@ -228,6 +227,12 @@ export const useHubStore = create<HubState>((set, get) => {
     // The JWT half of the session lives in the vault — sign-out must
     // wipe it too, not just the metadata blob (M-MOBILE-05).
     await secureStorage.clearHubTokens();
+    // Best-effort hub-side lineage cut (M-MOBILE-53d): HubAuthService.signOut
+    // swallows every failure by design, so this last await can neither strand
+    // the already-committed teardown nor reject sign-out.
+    if (leavingHubUrl !== null && leavingSession !== null) {
+      await hubAuthService.signOut(leavingHubUrl, leavingSession);
+    }
   },
 
   refreshHubSession: async () => {
@@ -252,8 +257,11 @@ export const useHubStore = create<HubState>((set, get) => {
       setHubRelayIdentity(merged.userId);
       await persistSession(hubUrl, merged, get().activeServerId);
     } catch (err) {
-      // Refresh token expired - sign out
-      get().signOutOfHub();
+      // Refresh token expired — sign out. S-data-09: the old arm flung
+      // sign-out's promise (the interface lied about `void`, so floating was
+      // invisible). It is awaited now, with the teardown failure swallowed —
+      // the original refresh error must stay the reason the caller sees.
+      await get().signOutOfHub().catch(() => undefined);
       throw err;
     }
   },

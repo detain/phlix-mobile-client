@@ -288,8 +288,10 @@ const SettingsScreen: React.FC = () => {
         {
           text: 'Sign out',
           style: 'destructive',
-          onPress: () => {
-            signOutOfHub();
+          // S-data-09: sign-out is honestly Promise-typed now — await it
+          // instead of flinging the teardown (and its failures) into the void.
+          onPress: async () => {
+            await signOutOfHub();
           },
         },
       ]

@@ -174,6 +174,78 @@ describe('hubStore', () => {
       expect(state.effectiveServerUrl).toBe('');
       expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
     });
+
+    // S-data-09 (review mobile__data-010): sign-out is Promise-typed and
+    // tears down LOCALLY FIRST. These pins freeze the order law: with the
+    // hub revoke parked mid-flight, the local world is already signed out —
+    // blob removed, vault wiped, state cleared. The old await-first order
+    // left every one of these assertions still waiting on the network.
+    it('local teardown precedes the best-effort hub revoke', async () => {
+      mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(mockSession);
+      mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mockServers);
+      await useHubStore.getState().signInToHub(
+        'https://hub.example.com',
+        'testuser',
+        'testpass'
+      );
+
+      let revokeResolve: () => void = () => undefined;
+      let revokeStarted = false;
+      mockedHubAuthService.hubAuthService.signOut.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            revokeStarted = true;
+            revokeResolve = resolve;
+          })
+      );
+
+      const tracked = useHubStore.getState().signOutOfHub().then(() => true);
+
+      // Drain the local teardown: the mocked storage/vault legs resolve in
+      // microtasks, a setImmediate boundary flushes all of them.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(revokeStarted).toBe(true); // the hub leg was reached…
+      const settled = await Promise.race([
+        tracked,
+        new Promise((resolve) => setTimeout(() => resolve(false), 0)),
+      ]);
+      expect(settled).toBe(false); // …and sign-out still waits on it
+
+      // …while the local teardown already completed — the exact assertions
+      // the old order gated behind the network.
+      const state = useHubStore.getState();
+      expect(state.hubUrl).toBeNull();
+      expect(state.session).toBeNull();
+      expect(state.servers).toEqual([]);
+      expect(state.activeServerId).toBeNull();
+      expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+      expect(await secureStorage.getHubAccessToken()).toBeNull();
+      expect(await secureStorage.getHubRefreshToken()).toBeNull();
+
+      revokeResolve();
+      await tracked;
+      expect(mockedHubAuthService.hubAuthService.signOut).toHaveBeenCalledWith(
+        'https://hub.example.com',
+        mockSession
+      );
+
+      // Leave the revoke seam as the auto-mock would hand it to later cases:
+      // jest.clearAllMocks does NOT drop a mockImplementation, and the parked
+      // promise above would freeze every subsequent sign-out.
+      mockedHubAuthService.hubAuthService.signOut.mockResolvedValue(undefined);
+    });
+
+    // S-data-09 caller law (fs source-read pin, precedent: MW-099 order pin
+    // below): the Settings screen must await the honest promise, never fling.
+    it('the Settings caller awaits the sign-out promise (source pin)', () => {
+      const screen = fs.readFileSync(
+        path.resolve(__dirname, '../../screens/SettingsScreen.tsx'),
+        'utf8'
+      );
+      expect(screen).toMatch(/await\s+signOutOfHub\(\)/);
+      expect(screen).not.toMatch(/^\s+signOutOfHub\(\);$/m);
+    });
   });
 
   describe('setActiveServer', () => {
@@ -412,6 +484,40 @@ describe('hubStore', () => {
 
       // Should have signed out
       expect(useHubStore.getState().session).toBeNull();
+    });
+
+    // S-data-09: the failure arm used to fling get().signOutOfHub() (the
+    // interface lied about `void`). Awaited now: by the time the caller
+    // observes THIS rejection the full teardown has drained, and the
+    // original refresh error survives it.
+    it('refresh failure drains the teardown before rejecting (no flung promise)', async () => {
+      mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(mockSession);
+      mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mockServers);
+      await useHubStore.getState().signInToHub(
+        'https://hub.example.com',
+        'testuser',
+        'testpass'
+      );
+      mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(
+        new Error('Token expired')
+      );
+
+      await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow(
+        'Token expired'
+      );
+
+      expect(useHubStore.getState().session).toBeNull();
+      expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+      expect(await secureStorage.getHubAccessToken()).toBeNull();
+    });
+
+    it('refresh-failure arm awaits sign-out — no floating call site (source pin)', () => {
+      const store = fs.readFileSync(
+        path.resolve(__dirname, '../../store/hubStore.ts'),
+        'utf8'
+      );
+      expect(store).toMatch(/await\s+get\(\)\.signOutOfHub\(\)/);
+      expect(store).not.toMatch(/get\(\)\.signOutOfHub\(\);/);
     });
   });
 
