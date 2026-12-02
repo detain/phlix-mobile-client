@@ -123,8 +123,10 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   range, the days ("Every day" when all seven are set, "No days set" when none),
   and an Inactive badge when paused. **Blocked Tags**: type a tag to block it —
   tagged content stops appearing in search and recommendations for that
-  profile. **Stream Limits**: cap the profile's Max Concurrent Streams and Max
-  Total Bandwidth (0 or unset = Unlimited).<!-- S-mobile-once-32 -->
+  profile. **Stream Limits**: cap the profile's Max Concurrent Streams (at
+  least 1 — the form coerces 0 to 1 and a profile with no saved limit defaults
+  to 1 stream) and Max Total Bandwidth (kbps; 0 or blank on this screen reads
+  as Unlimited).<!-- S-mobile-once-32 -->
 - **Cast**: A Cast button on the media detail screen opens a discovery picker that finds **Chromecast, Roku, AirPlay, and DLNA** devices on your network, sends the item to the chosen device, and shows a live transport view (status badge polled every 2.5s, Play/Pause, Stop, and a seek bar). Capability-gated controls reflect what each backend supports (DLNA has no resume; Roku has no stop/seek; AirPlay has no seek). Leaving the screen keeps the device playing — only **Stop** halts it.
 - **Music**: Tapping a music library opens a dedicated Music screen with a segmented **Artists | Albums | Tracks** view. Artists list their albums in-screen; albums open an ordered track list (sorted by disc then track number); the Tracks tab pages through every track. Tapping any track plays it through the standard player (a track id is a media-item id — there is no separate audio player). Music aggregates across all music libraries server-side, so the per-library entry is informational.
 - **Photos**: Tapping a photo library opens a dedicated Photos screen that groups your pictures into **date-based albums** (a 2-column grid with cover thumbnails and per-album counts; a library picker appears when you have more than one photo library). Opening an album shows a 3-column thumbnail grid, and tapping a photo launches a full-screen, swipeable viewer. In the viewer, a tap toggles an **EXIF info overlay** (camera, lens, dimensions, date, GPS) and a **Slideshow** button auto-advances the album at the server's configured interval. All images load over signed URLs, so no extra authentication is needed.
