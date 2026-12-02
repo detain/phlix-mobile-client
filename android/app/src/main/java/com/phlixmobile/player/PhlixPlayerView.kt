@@ -50,7 +50,13 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, or "" for off.
     private var currentSubtitleUrl: String = ""
 
-    // Event callbacks
+    // Event callbacks — declared here and WIRED IN init{} BELOW to the RN
+    // bridge (S-native-05 r1 CRITICAL: they were invoked by emitProgress and
+    // the player listener but never assigned, so the dispatch leg never
+    // existed — r1 verdict reviews/exec/issues/S-native-05-r1.md). The map
+    // payload keys
+    // currentTime/duration/event/error are the JS contract
+    // (src/native/types.ts onProgress/onPlaybackEvent/onError) — no renames.
     var onPlaybackEvent: ((WritableMap) -> Unit)? = null
     var onProgress: ((WritableMap) -> Unit)? = null
     var onError: ((WritableMap) -> Unit)? = null
@@ -84,6 +90,33 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     }
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
+     * S-native-05 r1 CRITICAL cure: deliver a direct event to the RN JS
+     * layer through the legacy RCTEventEmitter module. The event names are
+     * the 'topX' keys exported by PhlixPlayerViewManager
+     * .getExportedCustomDirectEventTypeConstants(); the installed
+     * react-native 0.88.1 resolves each key's registrationName to the onX
+     * React prop (interop receiveEvent -> InteropEvent(name, params,
+     * surfaceId, viewTag); JS dispatch resolves direct events ONLY via
+     * {topX -> {registrationName: 'onX'}} — the same canonical shape as
+     * SwipeRefreshLayoutManager's "topRefresh"/"onRefresh"). reactTag is
+     * this View's id, what RN's own shipped components pass as the tag for
+     * bridgeless interop events (ReactImageView passes `id`,
+     * SwipeRefreshLayoutManager passes `view.id`). Main-thread dispatch is
+     * kept: ExoPlayer's listener runs on the app looper, and anything
+     * arriving off-main is re-posted to the main handler first.
+     */
+    private fun dispatchDirectEvent(eventName: String, params: WritableMap) {
+        val reactContext = context as? ReactContext ?: return
+        val emitter = reactContext.getJSModule(RCTEventEmitter::class.java) ?: return
+        val reactTag = id
+        if (android.os.Looper.myLooper() === android.os.Looper.getMainLooper()) {
+            emitter.receiveEvent(reactTag, eventName, params)
+        } else {
+            handler.post { emitter.receiveEvent(reactTag, eventName, params) }
+        }
+    }
 
     // M14: declared BEFORE init{} — Kotlin member initializers run in source
     // order, and the init block registers this listener.
@@ -163,6 +196,14 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
 
     init {
         setupPlayerView()
+        // S-native-05 r1 CRITICAL: wire the three callback fields to the
+        // bridge. Every invocation site (emitProgress, playerListener) runs
+        // on the main looper; dispatchDirectEvent keeps it that way and
+        // resolves each 'topX' name against the manager's registered
+        // direct-event constants.
+        onPlaybackEvent = { map -> dispatchDirectEvent("topPlaybackEvent", map) }
+        onProgress = { map -> dispatchDirectEvent("topProgress", map) }
+        onError = { map -> dispatchDirectEvent("topError", map) }
         // M14 (deferred lane): backgrounding the app used to leave ExoPlayer
         // playing blind (no audio focus, no lifecycle awareness — a video
         // audio bed running behind a closed app, or silently dropped when the

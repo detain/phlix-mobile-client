@@ -46,10 +46,26 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
     }
 
     override fun getExportedCustomDirectEventTypeConstants(): Map<String, Any>? {
+        // S-native-05 r1 CRITICAL (PATH-A lock widening): the previous
+        // entries keyed 'onPlaybackEvent'/'onProgress'/'onError' each to
+        // {phasedRegistrationNames: {bubbled: <same name>}} — the BUBBLING
+        // value shape inside the DIRECT map, with NO registrationName.
+        // Verified against the installed react-native 0.88.1: the bridgeless
+        // dispatch paths (src/private/renderer/events/dispatchNativeEvent.js
+        // and the legacy ReactFabric extractEvents fallback) resolve a
+        // direct event's React prop ONLY through config.registrationName, so
+        // no dispatched name could ever reach the JS onX handlers — the
+        // shape was inert, and UIManagerModuleConstantsHelper
+        // .validateDirectEventNames logs it as a contract violation. The
+        // canonical form below is what RN's own shipped managers use
+        // (SwipeRefreshLayoutManager: "topRefresh" -> "onRefresh") and is
+        // what PhlixPlayerView.dispatchDirectEvent emits against. JS prop
+        // names are unchanged; only the (never-live) dispatch plumbing moves
+        // from broken keys to the resolved 'topX' names.
         return MapBuilder.builder<String, Any>()
-            .put("onPlaybackEvent", MapBuilder.of("phasedRegistrationNames", MapBuilder.of("bubbled", "onPlaybackEvent")))
-            .put("onProgress", MapBuilder.of("phasedRegistrationNames", MapBuilder.of("bubbled", "onProgress")))
-            .put("onError", MapBuilder.of("phasedRegistrationNames", MapBuilder.of("bubbled", "onError")))
+            .put("topPlaybackEvent", MapBuilder.of("registrationName", "onPlaybackEvent"))
+            .put("topProgress", MapBuilder.of("registrationName", "onProgress"))
+            .put("topError", MapBuilder.of("registrationName", "onError"))
             .build()
     }
 
