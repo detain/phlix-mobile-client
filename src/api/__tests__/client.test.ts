@@ -313,8 +313,25 @@ describe('apiErrorMessage transport lane (M-MOBILE-02)', () => {
   });
 });
 
-// M3 — refresh failure must take the STORE down with the tokens: the vault
-// wipe alone left `isAuthenticated` true and the UI phantom-logged-in.
+// M3 — a refresh failure that PROVES the session dead must take the STORE
+// down with the tokens: the vault wipe alone left `isAuthenticated` true and
+// the UI phantom-logged-in.
+//
+// S-data-20 (finding phlix-mobile-data-005) ROTATED the law this block
+// pinned. The old rule treated EVERY refresh rejection as proof of death —
+// an airplane-mode walk through a token-expiry window wiped the vault and
+// handed the caller the refresh leg's transport error instead of the 401 its
+// request actually got. The law is now an explicit classification:
+//   - revocation-proving (the refresh leg ANSWERED with a 4xx, or threw a
+//     LOCAL refusal — vault-host mismatch, cleartext-gate, MW-022 garbage
+//     envelope): vault wiped, auth store signed out, refresh error
+//     re-presented (the fail-closed leg the MW-022/cross-host/S-data-25
+//     pins below keep enforcing);
+//   - offline-class (a transport code with NO response — ERR_NETWORK /
+//     ETIMEDOUT / ECONNABORTED, the same app-owned class M-MOBILE-02
+//     recognizes — or a 5xx answer, a server fault silent about the pair):
+//     tokens KEPT, store stays signed in, and the caller receives the
+//     ORIGINAL 401 response error.
 describe('401 refresh-failure flow', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -323,15 +340,109 @@ describe('401 refresh-failure flow', () => {
     await AsyncStorage.clear();
   });
 
-  it('clears the vault and notifies listeners (auth store drops to signed-out)', async () => {
-    // Import the store for its side-effect subscription on client.ts.
+  // The request's own 401, with a distinguishable body — the keep-class pins
+  // assert the caller gets THIS object back (identity), not the refresh
+  // leg's failure.
+  const originalFourOhOne = () => ({
+    config: { headers: {} },
+    response: {
+      status: 401,
+      data: { error: 'Sign in to continue.', code: 'auth.required' },
+    },
+    message: 'Request failed with status code 401',
+  });
+
+  // ROTATED LAW PIN (S-data-20): the old single test declared teardown on
+  // ANY refresh rejection with the ambiguous shape Error('refresh offline').
+  // Under the classification that shape only clears when it carries a
+  // revoking HTTP answer — a 4xx on the refresh leg means the server
+  // explicitly refuses the refresh token: proof of death, so the M3 rail
+  // (store drops with the vault) fires and the refresh error is what the
+  // caller sees.
+  it.each([400, 401, 403])(
+    'clears the vault and signs the store out on a revocation-proving %s from the refresh leg',
+    async (status) => {
+      // Import the store for its side-effect subscription on client.ts.
+      const { useAuthStore } = require('../../stores/useAuthStore');
+      // Law added with review mobile__exploiter M1: the refresh leg is
+      // refused unless the vault's minted-host pin matches the dialled host,
+      // so these tests (refresh POST actually fires and fails) must pin the
+      // pair to the host getBaseUrl() resolves to. Order: target first (any
+      // teardown the auth-store subscription fires lands BEFORE the write
+      // below — vault writes are chained by issuance order), then
+      // authenticate the store.
+      await useSettingsStore.getState().setServerUrl('https://login.example');
+      useAuthStore.setState({
+        user: { id: 'u1', username: 'bob' },
+        isAuthenticated: true,
+        isLoading: false,
+        error: null,
+      });
+
+      await secureStorage.storeTokens('acc', 'ref-revoked', 'https://login.example');
+      // The refresh leg ANSWERS with a revoking 4xx — the ONLY remote status
+      // that proves the session dead.
+      mockedAxios.post.mockRejectedValueOnce(
+        Object.assign(new Error(`Request failed with status code ${status}`), {
+          response: { status },
+        })
+      );
+
+      await expect(
+        responseErrorInterceptor({
+          config: { headers: {} },
+          response: { status: 401 },
+        })
+      ).rejects.toThrow(`Request failed with status code ${status}`);
+
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().user).toBeNull();
+      expect(useAuthStore.getState().error).toMatch(/session expired/i);
+      expect(await secureStorage.getAccessToken()).toBeNull();
+      expect(await secureStorage.getRefreshToken()).toBeNull();
+    }
+  );
+
+  // KEEP CLASS (S-data-20): a transport-class rejection carries NO HTTP
+  // answer — the leg never reached a server, which says NOTHING about the
+  // rotated pair. The vault and the signed-in store survive, and the caller
+  // gets its original 401 back by object identity.
+  it.each(['ERR_NETWORK', 'ETIMEDOUT', 'ECONNABORTED'])(
+    'keeps tokens and re-presents the ORIGINAL 401 when refresh rejects with %s',
+    async (code) => {
+      const { useAuthStore } = require('../../stores/useAuthStore');
+      await useSettingsStore.getState().setServerUrl('https://login.example');
+      useAuthStore.setState({
+        user: { id: 'u1', username: 'bob' },
+        isAuthenticated: true,
+        isLoading: false,
+        error: null,
+      });
+
+      await secureStorage.storeTokens('acc', 'ref-live', 'https://login.example');
+      // A genuine axios transport failure: no response object at all.
+      mockedAxios.post.mockRejectedValueOnce(
+        Object.assign(new Error('Network Error'), { code })
+      );
+
+      const original = originalFourOhOne();
+      await expect(responseErrorInterceptor(original)).rejects.toBe(original);
+
+      // Offline ≠ proof of death: the pair and its host pin survive…
+      expect(await secureStorage.getAccessToken()).toBe('acc');
+      expect(await secureStorage.getRefreshToken()).toBe('ref-live');
+      expect(await AsyncStorage.getItem('phlix.access_issued_host')).not.toBeNull();
+      // …the store is untouched (no phantom sign-out, no error banner)…
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+      expect(useAuthStore.getState().user).toEqual({ id: 'u1', username: 'bob' });
+      expect(useAuthStore.getState().error).toBeNull();
+    }
+  );
+
+  // KEEP CLASS (S-data-20): a 5xx on the refresh leg is the SERVER failing,
+  // silent about the token's validity — the same not-proof-of-death verdict.
+  it('keeps tokens and re-presents the ORIGINAL 401 when the refresh leg answers 5xx', async () => {
     const { useAuthStore } = require('../../stores/useAuthStore');
-    // Law added with review mobile__exploiter M1: the refresh leg is refused
-    // unless the vault's minted-host pin matches the dialled host, so this
-    // test (refresh POST actually fires and fails) must pin the pair to the
-    // host getBaseUrl() resolves to. Order: target first (any teardown the
-    // auth-store subscription fires lands BEFORE the write below — vault
-    // writes are chained by issuance order), then authenticate the store.
     await useSettingsStore.getState().setServerUrl('https://login.example');
     useAuthStore.setState({
       user: { id: 'u1', username: 'bob' },
@@ -340,21 +451,20 @@ describe('401 refresh-failure flow', () => {
       error: null,
     });
 
-    await secureStorage.storeTokens('acc', 'ref-expired', 'https://login.example');
-    // The refresh POST itself fails (offline / dead refresh token).
-    mockedAxios.post.mockRejectedValueOnce(new Error('refresh offline'));
-
-    await expect(
-      responseErrorInterceptor({
-        config: { headers: {} },
-        response: { status: 401 },
+    await secureStorage.storeTokens('acc', 'ref-live', 'https://login.example');
+    mockedAxios.post.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 503'), {
+        response: { status: 503 },
       })
-    ).rejects.toThrow('refresh offline');
+    );
 
-    expect(useAuthStore.getState().isAuthenticated).toBe(false);
-    expect(useAuthStore.getState().user).toBeNull();
-    expect(useAuthStore.getState().error).toMatch(/session expired/i);
-    expect(await secureStorage.getAccessToken()).toBeNull();
+    const original = originalFourOhOne();
+    await expect(responseErrorInterceptor(original)).rejects.toBe(original);
+
+    expect(await secureStorage.getAccessToken()).toBe('acc');
+    expect(await secureStorage.getRefreshToken()).toBe('ref-live');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().error).toBeNull();
   });
 
   // MW-022 (review mobile__exploiter #6 names this path explicitly): a 200

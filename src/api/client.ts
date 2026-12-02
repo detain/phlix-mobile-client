@@ -281,6 +281,38 @@ const notifyAuthInvalidated = (): void => {
   }
 };
 
+/**
+ * S-data-20 (finding phlix-mobile-data-005): classify a refresh-leg failure
+ * for the 401 interceptor — offline is NOT proof of death.
+ *
+ * The old rule wiped the vault on EVERY refresh rejection, so an airplane-
+ * mode walk through a token-expiry window logged the user out and replaced
+ * the request's own 401 with the refresh leg's transport error. The
+ * classification the law pins in client.test.ts enforce:
+ *   - a 4xx ANSWER on the refresh leg proves the server refuses the refresh
+ *     token → death;
+ *   - a 5xx answer is a server fault, silent about the pair's validity →
+ *     keep;
+ *   - a transport-class rejection with no response (ERR_NETWORK / ETIMEDOUT /
+ *     ECONNABORTED — the same app-owned class `apiErrorMessage` recognizes
+ *     per M-MOBILE-02) never reached a server → keep;
+ *   - a LOCAL throw with no HTTP answer at all (the vault-host refusal of
+ *     review mobile__exploiter M1, the S-data-25 cleartext-gate refusal, the
+ *     MW-022 garbage envelope) stays on the audit-M3 fail-closed leg → death,
+ *     with the refresh error re-presented to the caller exactly as before.
+ */
+const refreshProvesDeath = (refreshError: unknown): boolean => {
+  const response = (refreshError as AxiosError | undefined)?.response;
+  if (response) {
+    return response.status >= 400 && response.status < 500;
+  }
+  const code = (refreshError as AxiosError | undefined)?.code;
+  if (typeof code === 'string' && TRANSPORT_ERROR_CODES.has(code)) {
+    return false;
+  }
+  return true;
+};
+
 class ApiClient {
   private client: AxiosInstance;
   private refreshPromise: Promise<string> | null = null;
@@ -365,13 +397,25 @@ class ApiClient {
             originalRequest.headers.Authorization = `Bearer ${newToken}`;
             return this.client(originalRequest);
           } catch (refreshError) {
-            // Refresh proved the session dead: wipe the vault and tell the
-            // auth store so `isAuthenticated` drops with the credentials
-            // (audit M3 — clearing tokens while the store stayed logged-in
-            // left the UI in a phantom-authenticated state).
-            await secureStorage.clearTokens();
-            notifyAuthInvalidated();
-            return Promise.reject(refreshError);
+            if (refreshProvesDeath(refreshError)) {
+              // Proof of death — a revoking 4xx from the refresh leg, or a
+              // local security/envelope refusal (fail-closed): wipe the vault
+              // and tell the auth store so `isAuthenticated` drops with the
+              // credentials (audit M3 — clearing tokens while the store
+              // stayed logged-in left the UI in a phantom-authenticated
+              // state).
+              await secureStorage.clearTokens();
+              notifyAuthInvalidated();
+              return Promise.reject(refreshError);
+            }
+            // S-data-20: offline ≠ proof of death. The refresh never reached
+            // a server (transport class, no response) or the server itself
+            // faulted (5xx) — neither verdict touches the rotated pair. The
+            // vault stays intact, the store stays signed in, and the caller
+            // re-presents the ORIGINAL 401 so its code-first error copy acts
+            // on the request it actually made; the next dial retries the
+            // refresh naturally.
+            return Promise.reject(error);
           }
         }
 
