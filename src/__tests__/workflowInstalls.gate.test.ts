@@ -16,15 +16,56 @@
  * `npm ci --allow-git=all` on every leg. npm ci fails loud on lock drift —
  * it IS the drift gate; a separate `git diff --exit-code package-lock.json`
  * assertion would be redundant belt-on-brakes.
+ *
+ * S-mobile-once-40 (review phlix-mobile-once-040): the files this gate
+ * certifies (workflow slices, package.json, package-lock.json) are now read
+ * from COMMITTED BYTES at HEAD, not the working tree — an uncommitted plant
+ * cannot poison a pin, and a committed plant cannot escape one. The same
+ * lens adds the placement pins for the two @react-native-community/cli
+ * build-time packages this step moved out of runtime dependencies.
  */
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 
+const ROOT = path.resolve(__dirname, '../..');
+
+/** The committed bytes of one repo-relative path at HEAD (not the working tree). */
+const committed = (rel: string): string =>
+  execFileSync('git', ['show', `HEAD:${rel}`], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+
+interface PkgJson {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  scripts?: Record<string, string>;
+}
+
+interface LockJson {
+  lockfileVersion?: number;
+  packages?: Record<
+    string,
+    {
+      dev?: boolean;
+      devOptional?: boolean;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    }
+  >;
+}
+
+/** The packages this step moved dependencies -> devDependencies. */
+const MOVED = [
+  '@react-native-community/cli-platform-android',
+  '@react-native-community/cli-server-api',
+] as const;
+
 const WORKFLOWS = ['test.yml', 'build-android.yml', 'build-ios.yml'] as const;
 
-const read = (file: string): string =>
-  fs.readFileSync(path.resolve(__dirname, '../../.github/workflows', file), 'utf8');
+const read = (file: string): string => committed(`.github/workflows/${file}`);
 
 describe('CI installs honor the tracked lockfile (review mobile__devops MAJ-2)', () => {
   it('no leg runs the lock-mutating `npm install`', () => {
@@ -45,9 +86,7 @@ describe('CI installs honor the tracked lockfile (review mobile__devops MAJ-2)',
   });
 
   it('the lock the legs honor is real and present', () => {
-    const lock = JSON.parse(
-      fs.readFileSync(path.resolve(__dirname, '../../package-lock.json'), 'utf8')
-    ) as { lockfileVersion?: number };
+    const lock = JSON.parse(committed('package-lock.json')) as LockJson;
     expect(lock.lockfileVersion).toBe(3);
   });
 });
@@ -111,9 +150,7 @@ describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
   });
 
   it('package.json wires audit:gate to the committed gate script', () => {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')
-    ) as { scripts?: Record<string, string> };
+    const pkg = JSON.parse(committed('package.json')) as PkgJson;
     expect(pkg.scripts?.['audit:gate']).toBe('node scripts/audit-gate.mjs');
     expect(fs.existsSync(GATE)).toBe(true);
   });
@@ -170,5 +207,100 @@ describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
 
   it('missing fixture -> 2 (a seam that cannot read is a broken audit, not a clean one)', () => {
     expect(gateExit('does-not-exist.json')).toBe(2);
+  });
+});
+
+/**
+ * S-mobile-once-40 (review phlix-mobile-once-040): @react-native-community/
+ * cli-platform-android and cli-server-api are BUILD-TIME tooling (the
+ * `npx @react-native-community/cli config` pass the android gradle / ios
+ * xcode scripts shell out to, and their dev-server). Nothing under src/
+ * imports either, so Metro never bundles them — yet they sat in runtime
+ * `dependencies`, which drags the whole cli-server-api tree (body-parser,
+ * ws, execa, launch-editor, open, ...) into a production
+ * `npm ci --omit=dev` install a device would never use. This step moves
+ * them to devDependencies; the pins below lock the placement, the
+ * package.json/lock mirror, and the move's premise. The lockfile grew the
+ * surgically minimal way (npm 11 --package-lock-only): the two root-section
+ * lines plus the moved subtrees' entries gaining devOptional — zero other
+ * churn. CI's `npm ci` leg is the installability oracle.
+ */
+describe('S-mobile-once-40: RN CLI build-time packages are dev-only (review phlix-mobile-once-040)', () => {
+  it('the moved packages sit in devDependencies, not dependencies (committed)', () => {
+    const pkg = JSON.parse(committed('package.json')) as PkgJson;
+    for (const name of MOVED) {
+      expect(pkg.dependencies ?? {}).not.toHaveProperty(name);
+      expect(pkg.devDependencies ?? {}).toHaveProperty(name);
+    }
+  });
+
+  it('the lock root entry mirrors package.json dependency sections exactly', () => {
+    // Generic placement-consistency law for the v3 lock: packages[""] carries
+    // the same dependency/devDependencies maps as package.json. A placement
+    // move must rotate BOTH files together or this pin reddens — which is
+    // what keeps `npm ci --omit=dev` from ever installing an undeclared tree.
+    const pkg = JSON.parse(committed('package.json')) as PkgJson;
+    const root = (JSON.parse(committed('package-lock.json')) as LockJson).packages?.[''];
+    expect(root).toBeDefined();
+    const mirror = (declared?: Record<string, string>) =>
+      Object.fromEntries(
+        Object.keys(declared ?? {})
+          .sort()
+          .map((k) => [k, (declared as Record<string, string>)[k]])
+      );
+    expect(mirror(root?.dependencies)).toEqual(mirror(pkg.dependencies));
+    expect(mirror(root?.devDependencies)).toEqual(mirror(pkg.devDependencies));
+  });
+
+  it('both moved packages are dev-flagged in their lock node trees', () => {
+    const lock = JSON.parse(committed('package-lock.json')) as LockJson;
+    for (const name of MOVED) {
+      const node = lock.packages?.[`node_modules/${name}`];
+      expect(node).toBeDefined();
+      // npm 11 marks the moved subtrees devOptional; a later regeneration
+      // may write dev instead — either truthy flag satisfies the law.
+      expect(Boolean(node?.dev || node?.devOptional)).toBe(true);
+    }
+  });
+
+  it('nothing under src/ imports either moved package (the premise, pinned)', () => {
+    // Regression guard for the very reason the move is safe: no import-shaped
+    // reference (static `from` / dynamic `require`, either quote style) of the
+    // moved names may exist anywhere under src/ in the committed tree. The
+    // bare-name grep would convict this gate file itself — it names the
+    // packages to pin them — so the patterns target import syntax, which is
+    // exactly what would drag the packages into the Metro bundle.
+    // git grep exit status 1 = zero matches (the law); anything else
+    // rethrows; any match names the importer file in the failure.
+    for (const name of MOVED) {
+      let out: string;
+      try {
+        out = execFileSync(
+          'git',
+          [
+            'grep',
+            '-I',
+            '-l',
+            '-e',
+            `from '${name}'`,
+            '-e',
+            `from "${name}"`,
+            '-e',
+            `require('${name}'`,
+            '-e',
+            `require("${name}"`,
+            'HEAD',
+            '--',
+            'src',
+          ],
+          { cwd: ROOT, encoding: 'utf8' }
+        );
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        if (status === 1) continue;
+        throw e;
+      }
+      expect(out.trim()).toBe('');
+    }
   });
 });
