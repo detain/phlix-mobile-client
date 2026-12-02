@@ -55,19 +55,32 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     var onProgress: ((WritableMap) -> Unit)? = null
     var onError: ((WritableMap) -> Unit)? = null
 
+    // S-native-05 (finding mobile-native-018): the tick used to re-post
+    // unconditionally once setSrc started it — waking the main looper every
+    // second for the life of the view while paused, buffering or ended. The
+    // re-post now sits inside the isPlaying gate; onIsPlayingChanged is the
+    // sole arm/disarm point for the loop.
     private val progressRunnable = object : Runnable {
         override fun run() {
             player?.let { p ->
                 if (p.isPlaying) {
-                    val map = Arguments.createMap().apply {
-                        putDouble("currentTime", p.currentPosition / 1000.0)
-                        putDouble("duration", p.duration.coerceAtLeast(0) / 1000.0)
-                    }
-                    onProgress?.invoke(map)
+                    emitProgress(p)
+                    handler.postDelayed(this, 1000)
                 }
             }
-            handler.postDelayed(this, 1000)
         }
+    }
+
+    /**
+     * S-native-05: single source for the progress payload — the 1 Hz tick and
+     * the per-seek emission in seekTo() both use it.
+     */
+    private fun emitProgress(p: ExoPlayer) {
+        val map = Arguments.createMap().apply {
+            putDouble("currentTime", p.currentPosition / 1000.0)
+            putDouble("duration", p.duration.coerceAtLeast(0) / 1000.0)
+        }
+        onProgress?.invoke(map)
     }
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -116,7 +129,14 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // S-native-05 (finding mobile-native-018): the progress tick lives
+            // and dies with the playing state — armed here on every transition
+            // to playing, disarmed on every pause/buffer/end so an idle view
+            // costs zero looper wakeups. removeCallbacks first guarantees
+            // exactly one pending tick even if a stale post raced in.
+            handler.removeCallbacks(progressRunnable)
             if (isPlaying) {
+                handler.post(progressRunnable)
                 val map = Arguments.createMap().apply {
                     putString("event", "play")
                 }
@@ -218,8 +238,9 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
             player?.seekTo((currentStartPosition * 1000).toLong())
         }
 
-        // Start progress updates
-        handler.post(progressRunnable)
+        // S-native-05 (finding mobile-native-018): the progress tick is no
+        // longer kicked off here — onIsPlayingChanged arms it when playback
+        // actually starts, so a non-autoplay source costs no looper wakeups.
     }
 
     /**
@@ -295,7 +316,14 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     }
 
     fun seekTo(position: Double) {
-        player?.seekTo((position * 1000).toLong())
+        player?.let { p ->
+            p.seekTo((position * 1000).toLong())
+            // S-native-05 (finding mobile-native-018, PLAY R-014): emit one
+            // progress event per seek so a scrub while paused — when the 1 Hz
+            // tick is intentionally disarmed — still surfaces the new position
+            // to the JS UI instead of leaving it stale.
+            emitProgress(p)
+        }
     }
 
     fun setPlayerVolume(volume: Float) {
@@ -311,6 +339,12 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         player?.removeListener(playerListener)
         player?.release()
         player = null
+        // S-native-05 (finding mobile-native-041): the PlayerView binding
+        // clear used to live only in onDropViewInstance — the detach path
+        // left the view holding a released ExoPlayer until drop/re-attach.
+        // Factored in here so every release path (detach, drop, re-src,
+        // host destroy) leaves no released instance bound to the view.
+        playerView?.player = null
     }
 
     fun onDropViewInstance() {
@@ -322,8 +356,10 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         // RN removes by reference, so calling it after detach already ran is
         // a safe no-op on the normal detach-then-drop order.
         (context as? ReactContext)?.removeLifecycleEventListener(lifecycleListener)
+        // S-native-05: the playerView?.player = null leg moved into
+        // releasePlayer — the drop path already ran it after releasePlayer();
+        // the detach path now runs it too.
         releasePlayer()
-        playerView?.player = null
     }
 
     override fun onDetachedFromWindow() {
