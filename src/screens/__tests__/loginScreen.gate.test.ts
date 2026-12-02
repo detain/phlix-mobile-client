@@ -63,3 +63,42 @@ describe('LoginScreen server field is optional with honest guidance (MW-024)', (
     expect(loginScreen).toMatch(/Leave the\s+field blank/);
   });
 });
+
+// ui-027 (review mobile__ui Medi): the keyboard 'Go' on the password field
+// fired signup/login while a request was in flight — bypassing the button's
+// disabled={isLoading} (double-tap Enter posted two POST /auth/register
+// round-trips; login survived only on the store's MW-009/S-data-28 latches).
+// The cure: an in-flight gate opens BOTH submit handlers, reading the LIVE
+// store value (getState(), never the render-closure isLoading, which can read
+// a stale false inside the tick before React commits the spinner). The
+// mode-aware wiring itself is pinned by keyboardAndSkeleton.test.ts; this
+// pins the gate behind that wiring. The behavioral teeth (Enter-mash fires
+// exactly one request) live in loginScreen.submit.test.tsx.
+describe('LoginScreen submit gating (phlix-mobile-ui-027)', () => {
+  // The handler body must open with the gate: only blank lines and comments
+  // may sit between the arrow-function brace and the if.
+  const gateOpensBody = (handler: 'handleLogin' | 'handleSignup') =>
+    new RegExp(
+      `const ${handler} = async \\(\\) => \\{(?:\\s|//[^\\n]*\\n)*if \\(useAuthStore\\.getState\\(\\)\\.isLoading\\)`
+    );
+
+  it('both submit handlers open with the in-flight gate', () => {
+    expect(loginScreen).toMatch(gateOpensBody('handleLogin'));
+    expect(loginScreen).toMatch(gateOpensBody('handleSignup'));
+  });
+
+  it('the gate is a live store read, and appears exactly twice', () => {
+    const gates =
+      loginScreen.match(/if \(useAuthStore\.getState\(\)\.isLoading\)/g) ?? [];
+    expect(gates.length).toBe(2);
+  });
+
+  it('both submit surfaces still route through the gated handlers', () => {
+    expect(loginScreen).toMatch(
+      /onSubmitEditing=\{mode === 'signup' \? handleSignup : handleLogin\}/
+    );
+    expect(loginScreen).toMatch(
+      /onPress=\{mode === 'signup' \? handleSignup : handleLogin\}/
+    );
+  });
+});

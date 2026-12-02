@@ -148,7 +148,19 @@ const LoginScreen: React.FC = () => {
     }
   };
 
+  // ui-027 (review mobile__ui): keyboard 'Go' called these handlers
+  // UNCONDITIONALLY while the button sat disabled={isLoading} — mashing Enter
+  // stacked POST /auth/login round-trips (and on signup, duplicate register
+  // calls racing a 409/400 cascade). The gate opens BOTH submit handlers, so
+  // every entry surface obeys one in-flight law, and it reads the LIVE store
+  // value via getState() — never the render-closure `isLoading`, which can
+  // still read false within the tick before React commits the spinner. This
+  // is the UI half of the MW-009/S-data-28 store latches; it holds the line
+  // on its own.
   const handleLogin = async () => {
+    if (useAuthStore.getState().isLoading) {
+      return; // an auth dispatch is in flight; it owns the outcome.
+    }
     // MW-024: the Server field is optional — blank means "dial the app's
     // built-in default" (client.ts tier 3), so only the identity fields are
     // required here any more.
@@ -182,6 +194,10 @@ const LoginScreen: React.FC = () => {
   // plus the email `/auth/register` requires; routes the outcome either to the
   // auth gate (mode flips to an open session) or to a notice (approval-gated).
   const handleSignup = async () => {
+    // ui-027: same in-flight law as handleLogin (see its gate comment).
+    if (useAuthStore.getState().isLoading) {
+      return; // a dispatch is in flight; it owns the outcome.
+    }
     // MW-024: same optional-server law as sign-in (see handleLogin).
     if (!username.trim() || !password.trim()) {
       setError('Please fill in all fields.');
