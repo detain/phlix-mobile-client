@@ -6,11 +6,11 @@
  */
 
 // src/navigation/RootNavigator.tsx
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { View, StyleSheet, Alert, BackHandler, Platform } from 'react-native';
+import { View, Text, StyleSheet, Alert, BackHandler, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuthStore } from '../stores/useAuthStore';
@@ -48,6 +48,10 @@ import { InsecureConnectionBanner } from '../components/ui/InsecureConnectionBan
 import { createExitGuardHandler, EXIT_CONFIRM } from '../utils/exitGuard';
 import { fireHaptic } from '../utils/haptics';
 import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
+// phlix-mobile-ui-060: the root offline pill consumes the SAME NetInfo seam
+// the download gate (DownloadService) trusts — one classifier, one listener
+// contract. See the component's docblock below.
+import { onNetworkChange } from '../utils/networkState';
 
 // MOB-17 (widened by phlix-mobile-ui-038): EVERY screen route — root stack
 // and the nested stacks/tabs alike, Login included — resolves lazily through
@@ -233,6 +237,88 @@ const RootExitGuard: React.FC = () => {
     return () => subscription.remove();
   }, []);
   return null;
+};
+
+// phlix-mobile-ui-060 (review mobile__ui WEB-ERR R-007): the app had no
+// root-level connection surface at all — a dropped link was rediscovered
+// per-screen, one failing fetch at a time, while src/utils/networkState.ts
+// sat consumed only by the download gate and the player's data-plan notice.
+// This is the finding's primary prescription: an OFFLINE PILL mounted once at
+// the root (beside CastSessionPill / InsecureConnectionBanner, below), fed by
+// the shared networkState seam. The finding's alternative (per-screen
+// ErrorView adoption) is NOT this lane — the acute per-screen instance is
+// ui-029/S-ui-23 territory; the pill makes the condition visible everywhere,
+// including screens that never issue a request themselves.
+//
+// Verdict law, inherited from networkState's own docblock: FAIL-OPEN. Only an
+// honest `isConnected === false` reading shows the pill. Null/undefined (a
+// probe still in flight, the native module absent, a broken bridge) never
+// nags — same discipline as isCellularConnection(): the surfacing optimizes
+// for TRUTHFUL readings, not paranoia against its own API. `isInternetReachable
+// === false` is deliberately NOT a trigger: captive-portal/enterprise probes
+// flake that flag on working LANs, and a "no internet" claim the moment the
+// radio itself says "connected" is exactly the theater this repo keeps
+// deleting.
+//
+// Subscribe contract (useCellularConnection's documented law): NetInfo's
+// listener delivers the CURRENT state synchronously on register, so no
+// separate fetch() seed is needed — and onNetworkChange already degrades to a
+// no-op unsubscriber when the register itself throws.
+export const OFFLINE_PILL_TEXT = 'No internet connection';
+
+/** CastSessionPill's own dynamic band (60 + max(0, insets.bottom - 8) + 14)
+ *  is its BOTTOM; the pill's box (20pt padding + 14pt line + 2pt border) is
+ *  ~44 tall. The offline pill rides one such band ABOVE the cast pill so the
+ *  two persistent surfaces never fight — reachable because a LAN-held server
+ *  cast keeps the cast pill alive while the WAN radio is off (airplane mode
+ *  with Wi-Fi on). */
+const OFFLINE_PILL_STACK_ABOVE_CAST = 44;
+
+const OfflineConnectionPill: React.FC = () => {
+  // Same insets law as the surfaces it shares the band with (M-MOBILE-77).
+  const insets = useSafeAreaInsets();
+  const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    return onNetworkChange((state) => {
+      setOffline(state?.isConnected === false);
+    });
+  }, []);
+
+  if (!offline) {
+    return null;
+  }
+  return (
+    <View
+      testID="offline-connection-pill"
+      // Status, not an action: nothing to tap, nothing to dismiss — it
+      // appears on the honest offline reading and retires on the honest
+      // recovery (the InsecureConnectionBanner persistence law).
+      accessibilityRole="alert"
+      accessibilityLabel={OFFLINE_PILL_TEXT}
+      style={[
+        styles.offlinePill,
+        {
+          bottom:
+            60 + Math.max(0, insets.bottom - 8) + 14 + OFFLINE_PILL_STACK_ABOVE_CAST,
+        },
+      ]}
+    >
+      <Text
+        style={styles.offlinePillIcon}
+        maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
+      >
+        ⚠️
+      </Text>
+      <Text
+        style={styles.offlinePillText}
+        numberOfLines={1}
+        maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
+      >
+        {OFFLINE_PILL_TEXT}
+      </Text>
+    </View>
+  );
 };
 
 // Root Navigator
@@ -562,6 +648,11 @@ const RootNavigator = () => {
       {/* M-MOBILE-51 (review mobile__secnet m3): persistent cleartext-lane
           indicator; null while every resolved lane is encrypted. */}
       <InsecureConnectionBanner />
+      {/* phlix-mobile-ui-060: persistent offline indicator — renders null on
+          every honest connected/unknown reading. Mounted OUTSIDE the auth
+          branch on purpose: the Login screen is exactly where a dead WAN
+          must announce itself before any request fails silently. */}
+      <OfflineConnectionPill />
       {/* M-MOBILE-35: hardware-back exit confirm at dead roots. */}
       <RootExitGuard />
     </NavigationContainer>
@@ -582,6 +673,36 @@ const styles = StyleSheet.create({
     transform: [{ scale: 1.1 }],
     backgroundColor: 'rgba(0,102,204,0.22)',
     borderRadius: 15,
+  },
+  // phlix-mobile-ui-060: CastSessionPill's box shape (the repo's persistent
+  // surface idiom) in the InsecureConnectionBanner's amber family — a notice,
+  // not a control and not an alarm. zIndex one above the cast pill's 1000:
+  // while both stand, the connection truth outranks the session echo.
+  offlinePill: {
+    position: 'absolute',
+    // bottom is derived per-device from the tab-band law above (never a
+    // static number — M-MOBILE-77).
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#2d2d44',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#ff9f0a',
+    zIndex: 1001,
+    elevation: 8,
+  },
+  offlinePillIcon: {
+    fontSize: 15,
+    marginRight: 8,
+  },
+  offlinePillText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+    maxWidth: 240,
   },
 });
 
