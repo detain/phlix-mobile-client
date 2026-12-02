@@ -15,7 +15,7 @@
 //   / VoiceOver read the message when it appears or changes — a screen-reader
 //   user retrying a login previously got silent failure.
 // - ui-053: section headers must be exposed. The section-title family
-//   ('Access Schedules' / 'Blocked Tags' / 'Admin' / Settings & Admin
+//   ('Access schedules' / 'Blocked tags' / 'Admin' / Settings & Admin
 //   dashboard groups) carries accessibilityRole="header" so the a11y rotor
 //   can navigate the screen by section instead of one flat text stream.
 //
@@ -134,10 +134,10 @@ describe('S-ui-16 / ui-053 — section titles are exposed as headers', () => {
   it('the named family: ParentalControls Schedules/Blocked Tags section titles carry the header role', () => {
     const src = read('screens', 'ParentalControlsScreen.tsx');
     expect(src).toContain(
-      '<Text style={styles.sectionTitle} accessibilityRole="header">Access Schedules</Text>',
+      '<Text style={styles.sectionTitle} accessibilityRole="header">Access schedules</Text>',
     );
     expect(src).toContain(
-      '<Text style={styles.sectionTitle} accessibilityRole="header">Blocked Tags</Text>',
+      '<Text style={styles.sectionTitle} accessibilityRole="header">Blocked tags</Text>',
     );
   });
 

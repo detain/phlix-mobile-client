@@ -398,7 +398,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Parental Controls Section (P5-S5) */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">Parental Controls</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Parental controls</Text>
           <View style={styles.card}>
             <TouchableOpacity
               style={styles.settingRow}

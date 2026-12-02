@@ -382,7 +382,7 @@ const ParentalControlsScreen: React.FC = () => {
     return (
       <View style={styles.tabContent}>
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">Access Schedules</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Access schedules</Text>
           <TouchableOpacity style={styles.addButton} onPress={openCreateSchedule}>
             <Text style={styles.addButtonText}>+ Add</Text>
           </TouchableOpacity>
@@ -571,7 +571,7 @@ const ParentalControlsScreen: React.FC = () => {
     return (
       <View style={styles.tabContent}>
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">Blocked Tags</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Blocked tags</Text>
         </View>
         <Text style={styles.sectionDesc}>
           Tags block content from appearing in search or recommendations.
@@ -635,7 +635,7 @@ const ParentalControlsScreen: React.FC = () => {
       return (
         <View style={styles.tabContent}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle} accessibilityRole="header">Edit Stream Limits</Text>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Edit stream limits</Text>
           </View>
 
           <View style={styles.formContainer}>
@@ -698,7 +698,7 @@ const ParentalControlsScreen: React.FC = () => {
     return (
       <View style={styles.tabContent}>
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">Stream Limits</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Stream limits</Text>
           <TouchableOpacity style={styles.addButton} onPress={openEditLimit}>
             <Text style={styles.addButtonText}>Edit</Text>
           </TouchableOpacity>
