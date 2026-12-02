@@ -166,6 +166,17 @@ const HomeScreen: React.FC = () => {
     [navigation]
   );
 
+  // S-mobile-once-15 (finding phlix-mobile-once-028): the 'Recommendations'
+  // route was registered (RootNavigator + linking) but had ZERO navigate()
+  // callers — "For You" was unreachable inside the app. This row is the
+  // entry point. It follows the same signed-in gate as the Continue Watching
+  // rail (the endpoint is a /me/ route) and is a whole-target link per the
+  // ui-35 press-target law — the row itself presses, nothing hides a small
+  // child target inside it.
+  const handleForYouPress = useCallback(() => {
+    navigation.navigate('Recommendations');
+  }, [navigation]);
+
   if (isLoading) {
     // M-MOBILE-43 (review mobile__gameux m9): layout-shaped skeleton on the
     // cold load instead of a lone spinner in the void.
@@ -212,6 +223,25 @@ const HomeScreen: React.FC = () => {
             onItemPress={handleContinueWatchingPress}
             onItemPlay={handleContinueWatchingPress}
           />
+        )}
+
+        {/* S-mobile-once-15 (finding phlix-mobile-once-028): "For You" entry.
+            Mounted on the signed-in gate (the rail it opens calls a /me/
+            endpoint); the chevron is decorative, so the announcement is the
+            row's label alone (M-MOBILE-68 idiom). */}
+        {user && (
+          <TouchableOpacity
+            style={styles.forYouRow}
+            onPress={handleForYouPress}
+            accessibilityRole="link"
+            accessibilityLabel="For You recommendations"
+            accessibilityHint="Opens your personalized watch suggestions"
+          >
+            <Text style={styles.forYouTitle}>For You</Text>
+            <Text style={styles.forYouChevron} accessible={false}>
+              →
+            </Text>
+          </TouchableOpacity>
         )}
 
         {/* Recently Added */}
@@ -289,6 +319,30 @@ const styles = StyleSheet.create({
   },
   profilesButtonText: {
     fontSize: 20,
+  },
+  // S-mobile-once-15: whole-row press target (>= 44pt tall with the padding,
+  // per the M-MOBILE-38 touch-minimum law); colors echo the rail-header /
+  // link-ink pair MediaList ships.
+  forYouRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginHorizontal: 12,
+    marginBottom: 24,
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderRadius: 8,
+    backgroundColor: '#2d2d44',
+  },
+  forYouTitle: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  forYouChevron: {
+    color: '#0066cc',
+    fontSize: 18,
+    fontWeight: '700',
   },
   scrollView: {
     flex: 1,

@@ -50,8 +50,13 @@ const RecommendationsScreen: React.FC = () => {
   // loading, so no spinner flash).
   useFocusRefetch(loadRecommendations);
 
+  // S-mobile-once-15 (finding phlix-mobile-once-028): the press routes to
+  // MediaDetail, NOT straight to Player — a series recommendation loses its
+  // episode chooser on the old path (and films skip the detail-then-play
+  // flow every other discovery card gets). The recommendation `id` is the
+  // media item id, the same key Home's rails hand MediaDetail.
   const handlePress = (id: string) => {
-    navigation.navigate('Player', { itemId: id });
+    navigation.navigate('MediaDetail', { itemId: id });
   };
 
   if (loading) {
