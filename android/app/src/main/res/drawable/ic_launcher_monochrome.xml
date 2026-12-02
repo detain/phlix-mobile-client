@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon (monochrome) layer for Android 13+ launchers. Carries the same
+     play-diamond silhouette as ic_launcher_foreground as a single flat shape;
+     the system tints it to match the device theme, so the fill color here is
+     intentionally a neutral opaque black. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,30 L70,50 L54,70 L38,50 Z"/>
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,38 L62,50 L54,62 L46,50 Z"/>
+</vector>
