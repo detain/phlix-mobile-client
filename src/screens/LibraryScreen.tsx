@@ -306,7 +306,7 @@ const LibraryScreen: React.FC = () => {
       <SafeContainer>
         <EmptyState
           icon="📚"
-          title="No Libraries"
+          title="No libraries"
           message="Your server doesn't have any libraries yet."
         />
       </SafeContainer>
@@ -333,7 +333,7 @@ const LibraryScreen: React.FC = () => {
       {!selectedLibrary ? (
         <EmptyState
           icon="🗂️"
-          title="Select a Library"
+          title="Select a library"
           message="Tap a library above to browse its contents."
         />
       ) : (
@@ -400,7 +400,7 @@ const LibraryScreen: React.FC = () => {
           ) : (
             <EmptyState
               icon="🎬"
-              title="No Items"
+              title="No items"
               message="This library is empty."
             />
           )

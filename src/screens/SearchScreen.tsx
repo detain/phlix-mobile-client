@@ -296,7 +296,7 @@ const SearchScreen: React.FC = () => {
       return (
         <EmptyState
           icon="🔍"
-          title="No Results"
+          title="No results"
           message={
             isTextSearch
               ? `No results found for "${query.trim()}"`

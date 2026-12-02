@@ -103,7 +103,7 @@ const CollectionsScreen: React.FC = () => {
     } catch (err) {
       Alert.alert(
         'Create Failed',
-        err instanceof Error ? err.message : 'Failed to create collection'
+        err instanceof Error ? err.message : 'Failed to create collection.'
       );
     } finally {
       setCreating(false);
@@ -125,7 +125,7 @@ const CollectionsScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Delete Failed',
-                err instanceof Error ? err.message : 'Failed to delete'
+                err instanceof Error ? err.message : 'Failed to delete.'
               );
             }
           },
@@ -201,7 +201,7 @@ const CollectionsScreen: React.FC = () => {
           !loading ? (
             <EmptyState
               icon="🗂️"
-              title="No Collections"
+              title="No collections"
               message="Create a collection to group media items."
               actionLabel="New Collection"
               onAction={openCreate}

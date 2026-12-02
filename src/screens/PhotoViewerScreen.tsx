@@ -254,7 +254,7 @@ const PhotoViewerScreen: React.FC = () => {
       <View style={styles.black}>
         <EmptyState
           icon="🖼️"
-          title="No Photos"
+          title="No photos"
           message="This album has no photos."
         />
       </View>

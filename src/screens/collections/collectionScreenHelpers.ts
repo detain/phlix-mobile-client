@@ -55,10 +55,10 @@ export const validateCollectionInput = (
   libraryId: string | null | undefined
 ): string | null => {
   if (!name || name.trim() === '') {
-    return 'Please enter a collection name';
+    return 'Please enter a collection name.';
   }
   if (!libraryId || libraryId.trim() === '') {
-    return 'Please choose a library';
+    return 'Please choose a library.';
   }
   return null;
 };

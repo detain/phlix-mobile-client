@@ -134,7 +134,7 @@ const PhotosScreen: React.FC = () => {
         <SafeContainer edges={['top']}>
           <EmptyState
             icon="🖼️"
-            title="No Photo Libraries"
+            title="No photo libraries"
             message="Your server doesn't have any photo libraries yet."
           />
         </SafeContainer>
@@ -222,7 +222,7 @@ const PhotosScreen: React.FC = () => {
           !albumsLoading ? (
             <EmptyState
               icon="🖼️"
-              title="No Albums"
+              title="No albums"
               message="No photos found in this library."
             />
           ) : undefined

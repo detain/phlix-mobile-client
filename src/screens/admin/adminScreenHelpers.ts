@@ -235,7 +235,7 @@ export const validatePluginUrl = (url: string): string | null => {
     return 'A URL is required.';
   }
   if (!/^https:\/\//i.test(trimmed) && !/^file:\/\//i.test(trimmed)) {
-    return 'URL must start with https:// or file://';
+    return 'URL must start with https:// or file://.';
   }
   return null;
 };

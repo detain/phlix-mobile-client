@@ -393,7 +393,7 @@ const MediaDetailScreen: React.FC = () => {
       setIsFavorite(previous); // revert
       Alert.alert(
         'Favorite Failed',
-        apiErrorMessage(err, 'Could not update favorite')
+        apiErrorMessage(err, 'Could not update favorite.')
       );
     } finally {
       setFavBusy(false);
@@ -421,7 +421,7 @@ const MediaDetailScreen: React.FC = () => {
       setRating(previous); // revert
       Alert.alert(
         'Rating Failed',
-        apiErrorMessage(err, 'Could not update rating')
+        apiErrorMessage(err, 'Could not update rating.')
       );
     } finally {
       setRateBusy(false);

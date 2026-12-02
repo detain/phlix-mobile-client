@@ -253,7 +253,7 @@ const ParentalControlsScreen: React.FC = () => {
       closeScheduleForm();
       await loadSchedules();
     } catch (e) {
-      Alert.alert('Save failed', apiErrorMessage(e, 'Failed to save schedule'));
+      Alert.alert('Save failed', apiErrorMessage(e, 'Failed to save schedule.'));
     } finally {
       setSavingSchedule(false);
     }
@@ -328,7 +328,7 @@ const ParentalControlsScreen: React.FC = () => {
       setEditingLimit(false);
       await loadStreamLimit();
     } catch (e) {
-      Alert.alert('Save failed', apiErrorMessage(e, 'Failed to save limits'));
+      Alert.alert('Save failed', apiErrorMessage(e, 'Failed to save limits.'));
     } finally {
       setSavingLimit(false);
     }

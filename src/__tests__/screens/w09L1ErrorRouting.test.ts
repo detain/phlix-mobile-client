@@ -39,8 +39,8 @@ describe('MW-098 — MediaDetailScreen catches speak through apiErrorMessage', (
 
   it('load, favorite and rating failures all ride the door with their fallbacks', () => {
     expect(detail).toContain("setError(apiErrorMessage(err, 'Failed to load media details'));");
-    expect(detail).toContain("apiErrorMessage(err, 'Could not update favorite')");
-    expect(detail).toContain("apiErrorMessage(err, 'Could not update rating')");
+    expect(detail).toContain("apiErrorMessage(err, 'Could not update favorite.')");
+    expect(detail).toContain("apiErrorMessage(err, 'Could not update rating.')");
   });
 
   it('the raw err.message pass-through is retired in this file', () => {

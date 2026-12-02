@@ -81,7 +81,7 @@ const MusicAlbumScreen: React.FC = () => {
   if (!album) {
     return (
       <SafeContainer>
-        <EmptyState icon="💿" title="Album Not Found" />
+        <EmptyState icon="💿" title="Album not found" />
       </SafeContainer>
     );
   }
@@ -119,7 +119,7 @@ const MusicAlbumScreen: React.FC = () => {
         ListEmptyComponent={
           <EmptyState
             icon="🎵"
-            title="No Tracks"
+            title="No tracks"
             message="This album has no tracks."
           />
         }

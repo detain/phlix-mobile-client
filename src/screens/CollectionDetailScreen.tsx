@@ -84,7 +84,7 @@ const CollectionDetailScreen: React.FC = () => {
               } catch (err) {
                 Alert.alert(
                   'Remove Failed',
-                  err instanceof Error ? err.message : 'Failed to remove'
+                  err instanceof Error ? err.message : 'Failed to remove.'
                 );
               }
             },
@@ -104,7 +104,7 @@ const CollectionDetailScreen: React.FC = () => {
     } catch (err) {
       Alert.alert(
         'Refresh Failed',
-        err instanceof Error ? err.message : 'Failed to refresh'
+        err instanceof Error ? err.message : 'Failed to refresh.'
       );
     }
   };
@@ -194,7 +194,7 @@ const CollectionDetailScreen: React.FC = () => {
           !loading ? (
             <EmptyState
               icon="🗂️"
-              title="No Items"
+              title="No items"
               message={
                 collection && isSmartCollection(collection)
                   ? 'This smart collection has no matching items yet.'

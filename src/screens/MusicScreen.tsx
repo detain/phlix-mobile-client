@@ -189,7 +189,7 @@ const MusicScreen: React.FC = () => {
             ListEmptyComponent={
               <EmptyState
                 icon="💿"
-                title="No Albums"
+                title="No albums"
                 message="No albums found for this artist."
               />
             }
@@ -218,7 +218,7 @@ const MusicScreen: React.FC = () => {
           !artistsLoading ? (
             <EmptyState
               icon="🎤"
-              title="No Artists"
+              title="No artists"
               message="No music artists found."
             />
           ) : undefined
@@ -250,7 +250,7 @@ const MusicScreen: React.FC = () => {
           !albumsLoading ? (
             <EmptyState
               icon="💿"
-              title="No Albums"
+              title="No albums"
               message="No albums found."
             />
           ) : undefined
@@ -287,7 +287,7 @@ const MusicScreen: React.FC = () => {
           !tracksLoading ? (
             <EmptyState
               icon="🎵"
-              title="No Tracks"
+              title="No tracks"
               message="No tracks found."
             />
           ) : undefined

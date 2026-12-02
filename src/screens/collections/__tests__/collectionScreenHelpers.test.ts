@@ -71,19 +71,19 @@ describe('validateCollectionInput', () => {
 
   it('rejects an empty name', () => {
     expect(validateCollectionInput('', 'lib1')).toBe(
-      'Please enter a collection name'
+      'Please enter a collection name.'
     );
     expect(validateCollectionInput('   ', 'lib1')).toBe(
-      'Please enter a collection name'
+      'Please enter a collection name.'
     );
   });
 
   it('rejects a missing library', () => {
     expect(validateCollectionInput('My List', null)).toBe(
-      'Please choose a library'
+      'Please choose a library.'
     );
     expect(validateCollectionInput('My List', '')).toBe(
-      'Please choose a library'
+      'Please choose a library.'
     );
   });
 });

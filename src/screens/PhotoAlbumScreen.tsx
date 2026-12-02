@@ -123,7 +123,7 @@ const PhotoAlbumScreen: React.FC = () => {
           !isLoading ? (
             <EmptyState
               icon="🖼️"
-              title="No Photos"
+              title="No photos"
               message="This album has no photos."
             />
           ) : undefined

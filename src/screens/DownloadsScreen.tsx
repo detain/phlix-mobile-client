@@ -255,7 +255,7 @@ const DownloadsScreen: React.FC = () => {
       <SafeContainer>
         <EmptyState
           icon="⬇️"
-          title="No Downloads"
+          title="No downloads"
           // phlix-mobile-ui-008: the old copy promised offline watching the
           // screen could not deliver (completed rows were dead). Finished
           // downloads now play from this tab, so the copy both promises the

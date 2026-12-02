@@ -357,7 +357,7 @@ describe('DownloadsScreen — completed downloads are playable (phlix-mobile-ui-
     const tree = await boot();
     const empty = findEl(tree, (el) => el.type === EmptyState);
     expect(empty).not.toBeNull();
-    expect(empty!.props.title).toBe('No Downloads');
+    expect(empty!.props.title).toBe('No downloads');
     // ui-008 copy law: the promise the rows now keep.
     expect(empty!.props.message).toBe(
       'Download movies and shows — tap a finished download to watch it offline',
