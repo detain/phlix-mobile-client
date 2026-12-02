@@ -6,8 +6,9 @@
  */
 
 // src/components/cast/CastButton.tsx
-import React from 'react';
-import { TouchableOpacity, Text, StyleSheet } from 'react-native';
+import React, { useCallback } from 'react';
+import { TouchableOpacity, Text, StyleSheet, Alert } from 'react-native';
+import type { StyleProp, ViewStyle } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -15,11 +16,28 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
  * Cast entry button (slice E7). Navigates to the server-mediated Cast screen,
  * passing the current item's id + its signed stream URL (and optional
  * title/thumbnail/duration). Cast is server-mediated — see CastManager.
+ *
+ * S-mobile-once-16: the player control row needs the same entry mid-playback.
+ * A detail payload's URL can go stale during a long watch, so callers may hand
+ * a `resolveStreamUrl` mint instead — it runs on PRESS, never on mount — and
+ * the row uses the compact glyph variant sized to the other 44pt controls.
+ * `onPress`/`style` stay settable so a row composes its own handler without
+ * the button needing to know where the URL comes from. With no extras passed
+ * (the detail-page call shape) the button renders and behaves exactly as the
+ * original pill.
  */
 export interface CastButtonProps {
   mediaItemId: string;
-  /** Signed direct-play stream URL minted on the media detail payload. */
-  streamUrl: string;
+  /** Signed direct-play stream URL (detail payload or live route param). */
+  streamUrl?: string;
+  /** Press-time mint used only when `streamUrl` is absent (player rows). */
+  resolveStreamUrl?: () => Promise<string | undefined>;
+  /** Glyph-only 44pt variant for the player control row. */
+  compact?: boolean;
+  /** Extra style merged onto the root (row geometry lives with the row). */
+  style?: StyleProp<ViewStyle>;
+  /** Override press handler (row-assembly idiom); defaults to the launcher. */
+  onPress?: () => void;
   title?: string;
   thumbnail?: string;
   durationSecs?: number;
@@ -27,33 +45,71 @@ export interface CastButtonProps {
 
 type CastNavigationProp = NativeStackNavigationProp<any>;
 
-export const CastButton: React.FC<CastButtonProps> = ({
-  mediaItemId,
-  streamUrl,
-  title,
-  thumbnail,
-  durationSecs,
-}) => {
-  const navigation = useNavigation<CastNavigationProp>();
+const CAST_UNREACHABLE_TITLE = 'Cast';
+const CAST_UNREACHABLE_MESSAGE = 'Could not reach the server to start casting.';
 
-  const handlePress = () => {
-    navigation.navigate('Cast', {
-      mediaItemId,
-      streamUrl,
-      title,
-      thumbnail,
-      durationSecs,
-    });
-  };
+/**
+ * Build the cast navigation handler: use the given URL, else mint one at
+ * press time; a mint that fails degrades to a one-line Alert, never a dead
+ * tap. Shared by the button and by any row that hosts its own glyph.
+ */
+export function useCastLauncher(props: CastButtonProps): () => void {
+  const navigation = useNavigation<CastNavigationProp>();
+  const { mediaItemId, streamUrl, resolveStreamUrl, title, thumbnail, durationSecs } = props;
+
+  return useCallback(() => {
+    const go = (url: string) => {
+      navigation.navigate('Cast', {
+        mediaItemId,
+        streamUrl: url,
+        title,
+        thumbnail,
+        durationSecs,
+      });
+    };
+    if (streamUrl) {
+      go(streamUrl);
+      return;
+    }
+    if (!resolveStreamUrl) {
+      Alert.alert(CAST_UNREACHABLE_TITLE, CAST_UNREACHABLE_MESSAGE);
+      return;
+    }
+    resolveStreamUrl()
+      .then((url) => {
+        if (url) {
+          go(url);
+        } else {
+          Alert.alert(CAST_UNREACHABLE_TITLE, CAST_UNREACHABLE_MESSAGE);
+        }
+      })
+      .catch(() => {
+        Alert.alert(CAST_UNREACHABLE_TITLE, CAST_UNREACHABLE_MESSAGE);
+      });
+  }, [navigation, mediaItemId, streamUrl, resolveStreamUrl, title, thumbnail, durationSecs]);
+}
+
+export const CastButton: React.FC<CastButtonProps> = (props) => {
+  const { mediaItemId, streamUrl, resolveStreamUrl, compact, style, onPress, title, thumbnail, durationSecs } =
+    props;
+
+  const defaultPress = useCastLauncher({
+    mediaItemId,
+    streamUrl,
+    resolveStreamUrl,
+    title,
+    thumbnail,
+    durationSecs,
+  });
 
   return (
     <TouchableOpacity
-      style={styles.button}
-      onPress={handlePress}
+      style={[compact ? styles.compactButton : styles.button, style]}
+      onPress={onPress ?? defaultPress}
       accessibilityLabel="Cast"
     >
-      <Text style={styles.icon}>📡</Text>
-      <Text style={styles.text}>Cast</Text>
+      <Text style={compact ? styles.compactIcon : styles.icon}>📡</Text>
+      {!compact && <Text style={styles.text}>Cast</Text>}
     </TouchableOpacity>
   );
 };
@@ -77,6 +133,20 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 16,
     fontWeight: '600',
+  },
+  // S-mobile-once-16: glyph-only row variant — a self-contained 44pt circle
+  // mirroring the other player top-bar controls (compact geometry law).
+  compactButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  compactIcon: {
+    fontSize: 18,
   },
 });
 

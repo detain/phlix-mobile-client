@@ -44,6 +44,7 @@ import { QualityMenu } from '../components/player/QualityMenu';
 import { AudioTrackList } from '../components/player/AudioTrackList';
 import { SubtitleTrackList } from '../components/player/SubtitleTrackList';
 import { SleepTimerMenu, SleepTimerDisplay, useSleepTimer } from '../components/player/SleepTimer';
+import { CastButton, useCastLauncher } from '../components/cast/CastButton';
 import { notificationService } from '../services/NotificationService';
 import { fireHaptic } from '../utils/haptics';
 import { useCellularConnection } from '../utils/useCellularConnection';
@@ -231,14 +232,23 @@ const PlayerScreen: React.FC = () => {
   // thread the string through every navigate() site. Fail-soft: an offline
   // download or a failed lookup simply renders no title, never an error.
   const [mediaTitle, setMediaTitle] = useState<string | null>(liveTitle ?? null);
+  // S-mobile-once-16: the row's cast entry hands the Cast screen the same
+  // poster the detail page shows — captured from the ONE title read below (no
+  // extra wire call; the live lane stays read-free, M-MOBILE-15 law holds).
+  const [castPoster, setCastPoster] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (liveTitle || isLiveStream || !itemId) return undefined;
     let cancelled = false;
     Promise.resolve()
       .then(() => libraryManager.getMediaItem(itemId))
       .then((item) => {
-        if (!cancelled && item && typeof item.name === 'string' && item.name) {
-          setMediaTitle(item.name);
+        if (!cancelled && item) {
+          if (typeof item.name === 'string' && item.name) {
+            setMediaTitle(item.name);
+          }
+          if (typeof item.poster_url === 'string' && item.poster_url) {
+            setCastPoster(item.poster_url);
+          }
         }
       })
       .catch(() => undefined);
@@ -1048,6 +1058,20 @@ const PlayerScreen: React.FC = () => {
     [qualityVariants, qualityMasterUrl, setDefaultQuality, setPlayerStreamInfo],
   );
 
+  // S-mobile-once-16: cast entry in the control row. Live streams carry their
+  // route URL; on-demand items mint a fresh signed URL at press time (a detail
+  // payload's URL can be stale mid-watch). Item-level handoff — the server
+  // send routes carry no start position, so no resume offset is threaded.
+  const handleCast = useCastLauncher({
+    mediaItemId: itemId ?? '',
+    streamUrl: isLiveStream ? directStreamUrl : undefined,
+    resolveStreamUrl:
+      isLiveStream || !itemId ? undefined : () => playbackManager.getStreamUrl(itemId),
+    title: mediaTitle ?? undefined,
+    thumbnail: castPoster,
+    durationSecs: duration > 0 ? duration : undefined,
+  });
+
   const showControlsTemporarily = () => {
     setShowControls(true);
     controlsOpacity.setValue(1);
@@ -1610,6 +1634,26 @@ const PlayerScreen: React.FC = () => {
                 </TouchableOpacity>
               )}
 
+              {/* S-mobile-once-16: cast entry in the row (was detail-page
+                  only, finding mobile-once-029). Server-mediated, so it shows
+                  on both platforms; gated on itemId because the Cast handoff
+                  is item-level. */}
+              {itemId && (
+                <CastButton
+                  compact
+                  style={styles.castButton}
+                  mediaItemId={itemId}
+                  streamUrl={isLiveStream ? directStreamUrl : undefined}
+                  resolveStreamUrl={
+                    isLiveStream || !itemId ? undefined : () => playbackManager.getStreamUrl(itemId)
+                  }
+                  title={mediaTitle ?? undefined}
+                  thumbnail={castPoster}
+                  durationSecs={duration > 0 ? duration : undefined}
+                  onPress={handleCast}
+                />
+              )}
+
               {/* P3-S4: Picture-in-Picture button. M-MOBILE-02 (review
                   mobile__casualgamer): Android's native receiveCommand
                   implements only play|pause|seekTo|setVolume|setMuted
@@ -1930,6 +1974,18 @@ const styles = StyleSheet.create({
   syncPlayButtonText: {
     color: colors.textPrimary,
     fontSize: 18,
+  },
+  // S-mobile-once-16: row-scoped cast glyph — same 44pt non-shrinking circle
+  // as its top-bar siblings (the element carries it so the cluster geometry
+  // laws read the row's own style, same as CC/audio/SyncPlay/PiP).
+  castButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    flexShrink: 0,
   },
   qualityButton: {
     height: 44,
