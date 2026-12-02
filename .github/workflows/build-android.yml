@@ -11,6 +11,12 @@ on:
 # trio only READS the repository (checkout + artifact uploads). The single
 # writer — release-latest in build-android.yml — keeps its explicit job-level
 # `permissions: contents: write`, which overrides this default for that job.
+#
+# S-mobile-once-28 keeps that story exact: build-android-release gained
+# `id-token: write` + `attestations: write` — the two scopes the
+# build-provenance attestation needs to mint its Sigstore signing and store
+# the result. Neither writes repository contents; `contents: write` still
+# belongs to release-latest alone.
 permissions:
   contents: read
 
@@ -92,6 +98,13 @@ jobs:
     name: Build Android (Release)
     runs-on: ubuntu-26.04
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    # The ONLY additions above top-level least privilege are the two scopes
+    # attest-build-provenance needs below (OIDC signing token + attestation
+    # store); repository contents stay read-only for this job.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout repository
@@ -143,6 +156,25 @@ jobs:
           # empty upload would cascade into a broken `latest` release.
           if-no-files-found: error
 
+      # S-mobile-once-28 (finding phlix-mobile-once-023): the rolling `latest`
+      # APK is debug-signed with a per-runner keystore, so the binary carries
+      # no stable trust anchor an installer could check. A signed build
+      # provenance attestation is the chain of custody instead: Sigstore binds
+      # this artifact's sha256 to THIS repository, this commit, and this
+      # workflow run. A downloader verifies with:
+      #   gh attestation verify app-release.apk --repo detain/phlix-mobile-client
+      # (the run summary also links the sigstore bundle). `sha256sums.txt`
+      # published by release-latest below carries the same digest in plain
+      # text, so notes, asset, and attestation triangulate one identity.
+      # Runs AFTER the upload so the artifact exists for storage-record
+      # linkage. Pinned to the full commit SHA (v4.2.2): an action that mints
+      # signing attestations must not float on a mutable tag — same discipline
+      # as the android-actions/setup-android pin above.
+      - name: Attest build provenance (release APK)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: android/app/build/outputs/apk/release/app-release.apk
+
   release-latest:
     name: Update "latest" prerelease
     needs: build-android-release
@@ -184,9 +216,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # S-mobile-once-28 (finding phlix-mobile-once-023): publish the
+          # artifact's IDENTITY, not just its bytes. sha256sums.txt rides as a
+          # standalone asset (`sha256sum -c sha256sums.txt` works next to a
+          # downloaded APK), the same hash is written inline into the notes,
+          # and the same digest is what the build job attested above.
+          apk="artifacts/app-release.apk"
+          sums="$RUNNER_TEMP/sha256sums.txt"
+          apk_sha256="$(cd artifacts && sha256sum app-release.apk | cut -d' ' -f1)"
+          printf '%s  app-release.apk\n' "$apk_sha256" > "$sums"
           notes="$RUNNER_TEMP/latest-notes.md"
           {
             printf 'Rolling build of the latest `master` commit (%s).\n' "$GITHUB_SHA"
+            printf '\n**SHA-256 `app-release.apk`:** `%s` — also in the `sha256sums.txt` asset and covered by the `actions/attest-build-provenance` attestation on this run; verify with `gh attestation verify app-release.apk --repo %s`.\n' "$apk_sha256" "$GH_REPO"
             cat <<'NOTES'
           - **`app-release.apk`** — Android release build, **debug-signed**
             (CI has no release keystore), download + install directly (no
@@ -204,7 +246,7 @@ jobs:
           # (a missing release is the fallback path, not a failure).
           existing="$(gh release view latest --json tagName --jq .tagName 2>/dev/null || true)"
           if [ "$existing" = "latest" ]; then
-            gh release upload latest artifacts/app-release.apk --clobber
+            gh release upload latest "$apk" "$sums" --clobber
             # target_commitish is ignored by the API once the tag exists, so
             # `edit --target` alone would leave the tag on the old commit:
             # move the ref itself first, then record the target on the release.
@@ -214,7 +256,7 @@ jobs:
               --title "Latest (master)" --notes-file "$notes" \
               --prerelease --latest=false
           else
-            gh release create latest artifacts/app-release.apk \
+            gh release create latest "$apk" "$sums" \
               --target "$GITHUB_SHA" --title "Latest (master)" \
               --notes-file "$notes" --prerelease --latest=false
           fi
