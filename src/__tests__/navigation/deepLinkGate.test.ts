@@ -17,6 +17,7 @@ import {
   parkPendingDeepLink,
   peekPendingDeepLink,
   takePendingDeepLink,
+  clearPendingDeepLink,
   replayDeepLinkUrl,
   type DeepLinkSource,
 } from '../../navigation/deepLinkGate';
@@ -46,8 +47,9 @@ function makeFakeSource() {
 }
 
 beforeEach(() => {
-  // Drain any parked URL between tests (take is the only destructive seam).
-  takePendingDeepLink();
+  // Discard any parked URL between tests (clear is the destructive seam
+  // phlix-mobile-ui-048 added; it also pins its own no-op-when-empty law).
+  clearPendingDeepLink();
 });
 
 describe('park slot — latest wins, drain once', () => {
@@ -62,6 +64,37 @@ describe('park slot — latest wins, drain once', () => {
     parkPendingDeepLink('phlix://media/1');
     parkPendingDeepLink('phlix://settings');
     expect(takePendingDeepLink()).toBe('phlix://settings');
+  });
+});
+
+describe('clearPendingDeepLink — the account-transition discard (phlix-mobile-ui-048)', () => {
+  it('drops the parked URL without handing it to anyone', () => {
+    parkPendingDeepLink('phlix://media/1');
+    clearPendingDeepLink();
+    // peek reports nothing AND take can hand the next session nothing:
+    expect(peekPendingDeepLink()).toBeNull();
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('is an honest no-op on an empty slot', () => {
+    expect(peekPendingDeepLink()).toBeNull();
+    expect(() => clearPendingDeepLink()).not.toThrow();
+    expect(peekPendingDeepLink()).toBeNull();
+  });
+
+  it('only sweeps the slot it saw — a later park survives', () => {
+    parkPendingDeepLink('phlix://media/1');
+    clearPendingDeepLink();
+    parkPendingDeepLink('phlix://media/2');
+    expect(takePendingDeepLink()).toBe('phlix://media/2');
+  });
+
+  it('clear-then-park keeps the latest-wins law intact', () => {
+    parkPendingDeepLink('phlix://media/1');
+    clearPendingDeepLink();
+    parkPendingDeepLink('phlix://a');
+    parkPendingDeepLink('phlix://b');
+    expect(takePendingDeepLink()).toBe('phlix://b');
   });
 });
 

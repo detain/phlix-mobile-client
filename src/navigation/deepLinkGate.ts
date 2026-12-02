@@ -80,6 +80,19 @@ export function takePendingDeepLink(): string | null {
   return url;
 }
 
+/**
+ * Discard the slot WITHOUT handing the URL to anyone
+ * (phlix-mobile-ui-048, review mobile__privacy Low). `pendingUrl` is
+ * module state — it outlives account transitions, so a link parked on a
+ * shared device's sign-in screen would otherwise replay into whichever
+ * session logs in next. Sign-out calls this; a parked URL that survives
+ * the account it was parked for becomes a cross-account leak, not a
+ * convenience. Idempotent on an empty slot.
+ */
+export function clearPendingDeepLink(): void {
+  pendingUrl = null;
+}
+
 // ---------------------------------------------------------------------------
 // The gate
 // ---------------------------------------------------------------------------

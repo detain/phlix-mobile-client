@@ -31,6 +31,7 @@ import {
   RN_DEEP_LINK_SOURCE,
   replayDeepLinkUrl,
   takePendingDeepLink,
+  clearPendingDeepLink,
 } from './deepLinkGate';
 
 /** Drain the park slot against this module's container. False = nothing was
@@ -259,6 +260,22 @@ const RootNavigator = () => {
       replayPendingDeepLink();
     }, 0);
     return () => clearTimeout(timer);
+  }, [isAuthenticated]);
+
+  // phlix-mobile-ui-048 (review mobile__privacy Low): `pendingUrl` is module
+  // state, so a link parked while account A was the one looking at the login
+  // screen outlives A entirely — the drain above then replays it into account
+  // B's tree on a shared device. Sign-out itself lives in the data store
+  // (phlix-mobile-data territory), but the finding's own disposition is that
+  // the navigation glue owns the call, and the gate lives right here:
+  // edge-detect the authenticated→guest flip and discard the slot. A URL
+  // parked after that is B's to replay, exactly as before.
+  const wasAuthenticatedRef = useRef(false);
+  useEffect(() => {
+    if (wasAuthenticatedRef.current && !isAuthenticated) {
+      clearPendingDeepLink();
+    }
+    wasAuthenticatedRef.current = isAuthenticated;
   }, [isAuthenticated]);
 
   // MW-033 (review mobile__gameux #9): the boot gate used to speak its own
