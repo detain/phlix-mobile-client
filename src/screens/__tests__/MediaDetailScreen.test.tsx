@@ -240,6 +240,7 @@ const mockDownloadService = (
 ).downloadService;
 
 import MediaDetailScreen from '../../screens/MediaDetailScreen';
+import { MOBILE_UNSUPPORTED_LABEL } from '../../types/media';
 
 // ── element-tree helpers ────────────────────────────────────────────────────
 type El = { type: unknown; props: Record<string, unknown> };
@@ -672,5 +673,101 @@ describe('MediaDetailScreen — resume comes from the continue-watching rail (ph
     const { tree } = await boot();
     expect(findButton(tree, 'Play')).not.toBeNull();
     expect(findButton(tree, 'Resume playback')).toBeNull();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-mobile-once-08 (finding phlix-mobile-once-008) — books/audiobooks are an
+// unplayable content class on mobile (reader rails exist on web/console/Roku
+// only). The detail screen must disclose that honestly: NO play-path control
+// — the unconditional primary Play/Resume, the poster start, Cast, Download or
+// Watch-with-friends — may render for this class. MOVIE legs are the two-sided
+// control: the gate must not silence real playback.
+describe('MediaDetailScreen — book/audiobook honest gating (phlix-mobile-once-008)', () => {
+  const UNSUPPORTED_NOTICE = `Books and audiobooks: ${MOBILE_UNSUPPORTED_LABEL}`;
+  const BOOK = { ...MOVIE, type: 'book' as const, name: 'Dune', stream_url: 'https://s/stream' };
+  const AUDIOBOOK = { ...MOVIE, type: 'audiobook' as const, name: 'Dune (audio)', stream_url: 'https://s/stream' };
+
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  // The hero poster is the real PosterCard (unmocked); the ONLY tree element
+  // carrying item + width + onPress together.
+  const findPoster = (tree: unknown): El | null =>
+    findEl(
+      tree,
+      (el) =>
+        !!el.props.item &&
+        typeof el.props.onPress === 'function' &&
+        typeof el.props.width === 'number',
+    );
+
+  it.each([
+    ['book', BOOK],
+    ['audiobook', AUDIOBOOK],
+  ])('%s: no Play/Resume, no Download, no Cast, no party — notice instead', async (_type, item) => {
+    mockMedia.item = { ...item };
+    const { tree } = await boot();
+
+    // RED-FIRST AT THE PARENT: pre-fix, the primary Play button was rendered
+    // unconditionally and audiobook also passed the allowlist gates below.
+    expect(findButton(tree, 'Play')).toBeNull();
+    expect(findButton(tree, 'Resume playback')).toBeNull();
+    expect(findButton(tree, 'Download')).toBeNull();
+    expect(findButton(tree, 'Watch with friends')).toBeNull();
+    expect(findEl(tree, (el) => el.type === 'CastButton')).toBeNull();
+
+    const notice = findButton(tree, UNSUPPORTED_NOTICE);
+    expect(notice).not.toBeNull();
+    expect(textOf(notice!.props.children)).toContain(MOBILE_UNSUPPORTED_LABEL);
+
+    // The poster tap must not navigate either (poster gate leg).
+    const poster = findPoster(tree);
+    expect(poster).not.toBeNull();
+    (poster!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it('a resume-carrying audiobook rail row lights nothing (no Resume leak)', async () => {
+    mockMedia.item = { ...AUDIOBOOK };
+    mockMedia.rail = [{ id: 'm-1', position_ticks: 150_000_000 }];
+    const { tree } = await boot();
+    expect(findButton(tree, 'Resume playback')).toBeNull();
+    expect(findButton(tree, 'Play')).toBeNull();
+    expect(textOf(tree)).toContain(MOBILE_UNSUPPORTED_LABEL);
+  });
+
+  it('CONTROL: a movie still gets Play, poster navigation and Download', async () => {
+    mockMedia.item = { ...MOVIE };
+    const { tree } = await boot();
+
+    const play = findButton(tree, 'Play');
+    expect(play).not.toBeNull();
+    (play!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+    mockNavigation.navigate.mockClear();
+
+    const poster = findPoster(tree);
+    (poster!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+
+    expect(findButton(tree, 'Download')).not.toBeNull();
+    expect(textOf(tree)).not.toContain(MOBILE_UNSUPPORTED_LABEL);
   });
 });

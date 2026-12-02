@@ -42,6 +42,39 @@ import type { MediaType } from '@phlix/contracts';
 
 export type { MediaType };
 
+/**
+ * Content classes mobile can BROWSE but not yet CONSUME (phlix-mobile-once-008).
+ *
+ * Books and audiobooks are first-class estate content — the server serves the
+ * `/books` and `/opds` rails and the web, console and Roku clients each ship a
+ * dedicated reader with progress. Mobile has NO reader rails yet (a separate
+ * future project). Until then these items must not present dead Play/Download/
+ * Cast affordances; browse and detail say "not supported on mobile yet"
+ * honestly instead.
+ *
+ * Deliberately NOT `photo`: it is absent from `PLAYABLE_TYPES` already, so it
+ * never gets a play button; the play-dead-end gate that mattered for this
+ * finding is that `audiobook` IS in `PLAYABLE_TYPES` (it has a stream) while
+ * having no progress/reader UX to land in.
+ */
+export const MOBILE_UNSUPPORTED_TYPES: readonly MediaType[] = ['book', 'audiobook'];
+
+/**
+ * The affordance copy — single source for the browse badge and the detail
+ * notice so the two surfaces cannot drift (tests pin it verbatim).
+ */
+export const MOBILE_UNSUPPORTED_LABEL = 'Not supported on mobile yet';
+
+/**
+ * Is this media type a mobile-unplayable content class? Only the two known
+ * dead-end classes above answer true; unknown input answers supported and
+ * falls through to the `utils/mediaType` allowlist, which already hides the
+ * play button for anything without a stream.
+ */
+export const isMobileUnsupportedType = (type: unknown): boolean =>
+  typeof type === 'string' &&
+  MOBILE_UNSUPPORTED_TYPES.includes(type.trim().toLowerCase() as MediaType);
+
 export interface MediaStream {
   stream_index: number;
   stream_type: string;

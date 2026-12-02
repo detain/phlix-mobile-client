@@ -15,7 +15,7 @@ import {
   StyleSheet,
   useWindowDimensions,
 } from 'react-native';
-import { MediaItem } from '../../types/media';
+import { MediaItem, MOBILE_UNSUPPORTED_LABEL, isMobileUnsupportedType } from '../../types/media';
 import { firstUsableUri } from '../../utils/mediaFallback';
 import { fireHaptic } from '../../utils/haptics';
 import AddToCollectionSheet from '../collections/AddToCollectionSheet';
@@ -45,6 +45,12 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
   // M-MOBILE-42: missing art is a LOCAL tile now — no third-party uri.
   const posterUri = firstUsableUri(item.backdrop_url, item.poster_url);
   const handlePress = () => (onPress ? onPress() : onPressItem?.(item));
+  // S-mobile-once-08 (phlix-mobile-once-008): book/audiobook items are honest
+  // browse targets but have no mobile reader yet — badge the card so the
+  // unplayable class is visible BEFORE the detail dead-end, and carry the
+  // same disclosure in the speakable label.
+  const unsupported = isMobileUnsupportedType(item.type);
+  const cardLabel = item.year ? `${item.name}, ${item.year}` : item.name;
   // M-MOBILE-74 (review mobile__casualgamer Minor 3): dead url → local
   // placeholder instead of the silent grey void (see PosterCard for law).
   const [failedUri, setFailedUri] = useState<string | null>(null);
@@ -68,7 +74,9 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
       // M-MOBILE-68 label law). The caption Texts stay rendered; the label is
       // the single speakable name of the whole press target.
       accessibilityRole="button"
-      accessibilityLabel={item.year ? `${item.name}, ${item.year}` : item.name}
+      accessibilityLabel={
+        unsupported ? `${cardLabel}, ${MOBILE_UNSUPPORTED_LABEL}` : cardLabel
+      }
       // S-mobile-once-11 hold law (untouched): the long-press affordance text.
       accessibilityHint="Press and hold to add to a collection"
     >
@@ -87,6 +95,13 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
         <LocalPlaceholder
           style={[styles.backdrop, { width: cardWidth, height: cardHeight }]}
         />
+      )}
+      {/* S-mobile-once-08: corner pill over the art — visible in every grid
+          that renders this card, without stealing row space. */}
+      {unsupported && (
+        <View style={styles.unsupportedBadge} pointerEvents="none">
+          <Text style={styles.unsupportedBadgeText}>{MOBILE_UNSUPPORTED_LABEL}</Text>
+        </View>
       )}
       <View style={styles.infoContainer}>
         <Text style={styles.title} numberOfLines={2}>
@@ -114,6 +129,21 @@ const styles = StyleSheet.create({
   backdrop: {
     borderRadius: 8,
     backgroundColor: '#2d2d44',
+  },
+  // S-mobile-once-08: overlay pill on the art (absolute — no row reflow).
+  unsupportedBadge: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+  },
+  unsupportedBadgeText: {
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '600',
   },
   infoContainer: {
     marginTop: 8,

@@ -29,7 +29,13 @@ import { markerManager } from '../api/MarkerManager';
 import { userManager } from '../api/UserManager';
 import { apiErrorMessage } from '../api/client';
 import { buildResumeMap, ticksToSeconds } from '../utils/resumePositions';
-import { MediaItem, Season, Episode } from '../types/media';
+import {
+  MediaItem,
+  Season,
+  Episode,
+  MOBILE_UNSUPPORTED_LABEL,
+  isMobileUnsupportedType,
+} from '../types/media';
 import {
   effectiveEpisodeLimit,
   growEpisodeWindow,
@@ -457,6 +463,11 @@ const MediaDetailScreen: React.FC = () => {
   }
 
   const isSeries = item.type === 'series';
+  // S-mobile-once-08 (phlix-mobile-once-008): books/audiobooks are estate
+  // content with reader rails on web/console/Roku but no mobile reader yet.
+  // Every play-path affordance on this screen is gated on this flag so the
+  // class is disclosed honestly instead of dead-ending in PlayerScreen.
+  const unsupportedOnMobile = isMobileUnsupportedType(item.type);
   // C17: Resume replaces Play only when the server's continue-watching rail
   // actually carries a position for this item (the phantom user_data read this
   // replaces could never be true — nothing in the app ever POSTed progress).
@@ -499,7 +510,7 @@ const MediaDetailScreen: React.FC = () => {
             // so Resume semantics match); non-playable items keep a no-op
             // because the tap has nothing honest to do.
             onPress={
-              isPlayableType(item.type)
+              isPlayableType(item.type) && !unsupportedOnMobile
                 ? hasResumePosition
                   ? handleResume
                   : handlePlay
@@ -592,29 +603,51 @@ const MediaDetailScreen: React.FC = () => {
               </View>
             )}
 
-            <TouchableOpacity
-              style={[styles.playButton, styles.playButtonPrimary]}
-              onPress={hasResumePosition ? handleResume : handlePlay}
-              // M-MOBILE-48: 'Resume' used to REPLACE 'Play' with no path
-              // back to the start. Long-pressing the same button starts
-              // over — and says so in the caption below.
-              onLongPress={hasResumePosition ? handlePlay : undefined}
-              accessibilityLabel={hasResumePosition ? 'Resume playback' : 'Play'}
-              accessibilityHint={hasResumePosition ? 'Hold to start from the beginning' : undefined}
-            >
-              <Text style={styles.playButtonIcon}>▶</Text>
-              <Text style={styles.playButtonText}>
-                {hasResumePosition ? 'Resume' : 'Play'}
-              </Text>
-            </TouchableOpacity>
-            {hasResumePosition && (
-              <Text style={styles.startOverHint}>
-                Hold to start from the beginning
-              </Text>
+            {/* S-mobile-once-08 (phlix-mobile-once-008): books/audiobooks have
+                reader rails on web/console/Roku and none on mobile. The primary
+                action for this class must not be a Play button that dead-ends
+                in PlayerScreen — show the honest notice instead. */}
+            {unsupportedOnMobile ? (
+              <View
+                style={styles.unsupportedNotice}
+                accessibilityRole="text"
+                accessibilityLabel={`Books and audiobooks: ${MOBILE_UNSUPPORTED_LABEL}`}
+              >
+                <Text style={styles.unsupportedNoticeIcon}>📖</Text>
+                <Text style={styles.unsupportedNoticeTitle}>{MOBILE_UNSUPPORTED_LABEL}</Text>
+                <Text style={styles.unsupportedNoticeBody}>
+                  Read and listen on the web, console or Roku app.
+                </Text>
+              </View>
+            ) : (
+              <>
+                <TouchableOpacity
+                  style={[styles.playButton, styles.playButtonPrimary]}
+                  onPress={hasResumePosition ? handleResume : handlePlay}
+                  // M-MOBILE-48: 'Resume' used to REPLACE 'Play' with no path
+                  // back to the start. Long-pressing the same button starts
+                  // over — and says so in the caption below.
+                  onLongPress={hasResumePosition ? handlePlay : undefined}
+                  accessibilityLabel={hasResumePosition ? 'Resume playback' : 'Play'}
+                  accessibilityHint={hasResumePosition ? 'Hold to start from the beginning' : undefined}
+                >
+                  <Text style={styles.playButtonIcon}>▶</Text>
+                  <Text style={styles.playButtonText}>
+                    {hasResumePosition ? 'Resume' : 'Play'}
+                  </Text>
+                </TouchableOpacity>
+                {hasResumePosition && (
+                  <Text style={styles.startOverHint}>
+                    Hold to start from the beginning
+                  </Text>
+                )}
+              </>
             )}
 
-            {/* E7: Cast — server-mediated; needs the signed stream URL + id. */}
-            {isPlayableType(item.type) && item.stream_url ? (
+            {/* E7: Cast — server-mediated; needs the signed stream URL + id.
+                S-mobile-once-08: audiobook passes the allowlist (it has a
+                stream) but casting it is still the un-readership class — gated. */}
+            {!unsupportedOnMobile && isPlayableType(item.type) && item.stream_url ? (
               <CastButton
                 mediaItemId={item.id}
                 streamUrl={item.stream_url}
@@ -627,8 +660,10 @@ const MediaDetailScreen: React.FC = () => {
             {/* E4: Download action — playable leaf types only.
                 This was `!isSeries`, a NEGATION, despite the comment claiming an
                 allowlist: season/album/artist/photo/book all got a Download
-                button that dead-ended in DownloadService. */}
-            {isDownloadableType(item.type) && (
+                button that dead-ended in DownloadService.
+                S-mobile-once-08: audiobook passes the allowlist but has no
+                mobile reader to open a downloaded file in — gated too. */}
+            {!unsupportedOnMobile && isDownloadableType(item.type) && (
               <TouchableOpacity
                 style={[
                   styles.playButton,
@@ -648,8 +683,10 @@ const MediaDetailScreen: React.FC = () => {
             {/* MW-117 (review mobile__gameux #2): watch-party entry on the
                 detail page. Same auth gate as the favorite row (user_data is
                 null for guests) and the same playable-type gate as Cast —
-                SyncPlay is meaningless for photos/books. */}
-            {userDataPresent && isPlayableType(item.type) && (
+                SyncPlay is meaningless for photos/books. S-mobile-once-08:
+                audiobook passed that gate through the allowlist; it joins the
+                unsupported-class refusal here. */}
+            {userDataPresent && !unsupportedOnMobile && isPlayableType(item.type) && (
               <TouchableOpacity
                 style={styles.playButton}
                 onPress={() => setShowWatchParty(true)}
@@ -952,6 +989,35 @@ const styles = StyleSheet.create({
   },
   playButtonPrimary: {
     backgroundColor: '#0066cc',
+  },
+  // S-mobile-once-08 (phlix-mobile-once-008): honest notice that REPLACES the
+  // primary play button for the book/audiobook class. Same footprint as the
+  // buttons it stands in for; deliberately inert (no press target).
+  unsupportedNotice: {
+    flexDirection: 'column',
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    marginBottom: 10,
+    backgroundColor: '#242438',
+    borderWidth: 1,
+    borderColor: '#2d2d44',
+  },
+  unsupportedNoticeIcon: {
+    fontSize: 20,
+    marginBottom: 6,
+  },
+  unsupportedNoticeTitle: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  unsupportedNoticeBody: {
+    color: '#888',
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 4,
   },
   downloadButtonDone: {
     backgroundColor: '#1a3d1a',
