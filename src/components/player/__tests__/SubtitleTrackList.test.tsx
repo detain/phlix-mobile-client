@@ -119,8 +119,8 @@ describe('SubtitleTrackList — S407 wire vocabulary (label, not title)', () => 
       .map((el) => String(el.props.children));
     expect(badgeTexts).not.toContain('FORCED');
     expect(badgeTexts).not.toContain('DEFAULT');
-    // The only flag the subtitle wire carries is hearing_impaired → an "HI" badge.
-    expect(badgeTexts).toContain('HI');
+    // The only flag the subtitle wire carries is hearing_impaired → a "Hearing impaired" badge.
+    expect(badgeTexts).toContain('Hearing impaired');
   });
 
   it('shows the empty-state message when no tracks', () => {
