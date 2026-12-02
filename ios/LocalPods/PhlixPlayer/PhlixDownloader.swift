@@ -55,9 +55,39 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     override func startObserving() { hasListeners = true }
     override func stopObserving() { hasListeners = false }
 
+    /// Raw search-path Documents root — the exact value `constantsToExport`
+    /// publishes to JS as `documentsPath`. Shared by the constant and the
+    /// containment guard below so the two can never drift apart.
+    private func documentsRootRaw() -> String {
+        return NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? ""
+    }
+
     override func constantsToExport() -> [AnyHashable: Any]! {
-        let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? ""
-        return ["documentsPath": docs]
+        return ["documentsPath": documentsRootRaw()]
+    }
+
+    /// phlix-mobile-native-036 — bridge-level path containment. Canonicalizes
+    /// the JS-supplied bridge path and returns it only when it
+    /// resolves under documents root
+    /// (the `documentsPath` constant `constantsToExport` publishes); nil
+    /// fail-closes, including the root itself and an absent/empty root. Root
+    /// and candidate run through the SAME normalization —
+    /// `standardizedFileURL` (lexical `..`/`.`) then
+    /// `resolvingSymlinksInPath` — so traversal and symlink redirection
+    /// cannot fall between the two sides of the prefix test. JS already
+    /// sanitizes its honest write paths (DownloadService.getLocalPath + the
+    /// downloadStore restore gate); this is the SECOND layer at the bridge:
+    /// without it, exploited or supply-chained in-app JS gains arbitrary
+    /// write/delete anywhere in the app sandbox through the filesystem entry
+    /// points below.
+    private func containedDestination(_ localPath: String) -> String? {
+        let rootRaw = documentsRootRaw()
+        guard !rootRaw.isEmpty, !localPath.isEmpty else { return nil }
+        let root = URL(fileURLWithPath: rootRaw).standardizedFileURL.resolvingSymlinksInPath().path
+        let candidate = URL(fileURLWithPath: localPath).standardizedFileURL.resolvingSymlinksInPath().path
+        // URL.path carries no trailing slash, so `root + "/"` is the strict
+        // "under, not equal" prefix.
+        return candidate.hasPrefix(root + "/") ? candidate : nil
     }
 
     private func emit(_ name: String, _ body: [String: Any]) {
@@ -75,6 +105,19 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         resumeOffset: NSNumber,
         totalBytesHint: NSNumber
     ) {
+        // phlix-mobile-native-036: contain the destination BEFORE any
+        // registration — a refusal rides the existing kError contract (JS
+        // handleNativeError marks the task failed) and leaves no task or
+        // destination bookkeeping behind. The raw `localPath` stays stored
+        // for the kComplete echo (JS restore-gate equality law); the move
+        // leg re-checks containment at write time below.
+        guard containedDestination(localPath) != nil else {
+            emit(PhlixDownloader.kError, [
+                "taskId": taskId,
+                "error": "Download rejected: path does not resolve under documents root",
+            ])
+            return
+        }
         destinations[taskId] = localPath
 
         let task: URLSessionDownloadTask
@@ -146,10 +189,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         resolver resolve: RCTPromiseResolveBlock,
         rejecter reject: RCTPromiseRejectBlock
     ) {
+        // phlix-mobile-native-036: contain before touching the filesystem;
+        // JS deleteDownload swallows this rejection and prunes the store
+        // entry — correct, since no honest download lives outside the
+        // documents root. The removal runs on the canonical path.
+        guard let contained = containedDestination(localPath) else {
+            reject("path_not_allowed", "Delete rejected: path does not resolve under documents root", nil)
+            return
+        }
         let fm = FileManager.default
-        if fm.fileExists(atPath: localPath) {
+        if fm.fileExists(atPath: contained) {
             do {
-                try fm.removeItem(atPath: localPath)
+                try fm.removeItem(atPath: contained)
             } catch {
                 reject("delete_failed", error.localizedDescription, error)
                 return
@@ -181,11 +232,26 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         didFinishDownloadingTo location: URL
     ) {
         guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }
-        let dest = destinations[taskId] ?? location.path
+        // phlix-mobile-native-036: the stored destination is re-contained at
+        // the moment of the move (never trusted across the register→write
+        // gap); the old `?? location.path` fallback would have written onto
+        // the temp location itself — outside documents root — so a missing
+        // entry is now a clean refusal with bookkeeping torn down. kComplete
+        // still echoes JS's original string, preserving the restore-gate
+        // equality law (downloadStore.isContainedLocalPath).
+        guard let dest = destinations[taskId],
+              let contained = containedDestination(dest) else {
+            cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
+            emit(PhlixDownloader.kError, [
+                "taskId": taskId,
+                "error": "Download rejected: path does not resolve under documents root",
+            ])
+            return
+        }
         let fm = FileManager.default
         do {
-            try? fm.removeItem(atPath: dest)
-            try fm.moveItem(at: location, to: URL(fileURLWithPath: dest))
+            try? fm.removeItem(atPath: contained)
+            try fm.moveItem(at: location, to: URL(fileURLWithPath: contained))
         } catch {
             emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
             return

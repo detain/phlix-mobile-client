@@ -83,6 +83,38 @@ class PhlixDownloaderModule(
             .emit(name, body)
     }
 
+    /**
+     * phlix-mobile-native-036 — bridge-level path containment. Canonicalizes
+     * the JS-supplied bridge path and returns it as a File only when it
+     * resolves under documents root
+     * (the `reactContext.filesDir` that [getConstants] publishes to JS as
+     * `documentsPath`); null fail-closes, including the root itself and an
+     * empty/unreadable root. Root and candidate both go through
+     * `File.canonicalFile`, so lexical (`..`) traversal and symlink
+     * redirection normalize identically on both sides of the prefix test.
+     * JS already sanitizes its honest write paths
+     * (DownloadService.getLocalPath + the downloadStore restore gate); this
+     * is the SECOND layer at the bridge: without it, exploited or
+     * supply-chained in-app JS gains arbitrary write/delete anywhere in the
+     * app sandbox through the two filesystem entry points below.
+     */
+    private fun containedDestination(localPath: String): File? {
+        if (localPath.isEmpty()) {
+            return null
+        }
+        val root = try {
+            reactContext.filesDir?.canonicalFile
+        } catch (e: IOException) {
+            null
+        } ?: return null
+        val candidate = try {
+            File(localPath).canonicalFile
+        } catch (e: IOException) {
+            null
+        } ?: return null
+        return if (candidate.path.startsWith(root.path + File.separator)) candidate else null
+    }
+
     @ReactMethod
     fun startDownload(
         taskId: String,
@@ -91,6 +123,19 @@ class PhlixDownloaderModule(
         resumeOffset: Double,
         totalBytesHint: Double
     ) {
+        // phlix-mobile-native-036: contain the destination BEFORE any
+        // bookkeeping or filesystem work. A refusal rides the existing
+        // EVENT_ERROR contract (JS handleNativeError marks the task failed);
+        // no control is registered for a rejected path. EVENT_COMPLETE still
+        // echoes the JS-supplied `localPath` verbatim below, so the JS
+        // restore-gate equality law (downloadStore.isContainedLocalPath)
+        // keeps holding on every honest path.
+        val dest = containedDestination(localPath)
+        if (dest == null) {
+            finishError(taskId, "Download rejected: path does not resolve under documents root")
+            return
+        }
+
         // Replace any prior control for this taskId.
         controls[taskId]?.cancelled = true
         val control = Control().apply { downloadedBytes = resumeOffset.toLong() }
@@ -98,7 +143,8 @@ class PhlixDownloaderModule(
 
         thread(name = "phlix-dl-$taskId") {
             try {
-                val dest = File(localPath)
+                // `dest` is the validated canonical file from above — the
+                // writer touches nothing that did not contain first.
                 dest.parentFile?.mkdirs()
                 val offset = if (resumeOffset.toLong() > 0 && dest.exists()) dest.length() else 0L
 
@@ -208,8 +254,20 @@ class PhlixDownloaderModule(
 
     @ReactMethod
     fun deleteFile(localPath: String, promise: Promise) {
+        // phlix-mobile-native-036: same containment law as startDownload — a
+        // JS-supplied escape path resolves to NOTHING this bridge will touch.
+        // JS deleteDownload already swallows this rejection and prunes the
+        // store entry, which is the correct outcome for an escaping path: no
+        // honest download lives outside the documents root.
+        val file = containedDestination(localPath)
+        if (file == null) {
+            promise.reject(
+                "path_not_allowed",
+                "Delete rejected: path does not resolve under documents root",
+            )
+            return
+        }
         try {
-            val file = File(localPath)
             if (file.exists()) {
                 file.delete()
             }
