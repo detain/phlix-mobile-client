@@ -20,14 +20,68 @@
 // The base64url plumbing stays on the native side. JS just shuttles JSON
 // strings: the server's options object → JSON string → native → response JSON
 // string → parsed object → verify endpoint.
+//
+// S-native-15 (finding phlix-mobile-native-021): the server's rpId is
+// CONSUMED, not believed. Before a ceremony reaches the authenticator — on
+// the JS side AND again on each native bridge — the options' relying party
+// must equal the connected server's host (or be a registrable-domain suffix
+// of it, e.g. apex `phlix.is.cc` while dialed `honeypot.phlix.is.cc`). This
+// mirrors the token `issuedHost` pin in api/client.ts: a mismatch is refused
+// fail-closed, so a compromised or misconfigured server cannot coax the
+// device into signing a credential for (or an assertion under) someone
+// else's origin. The connected host travels to the bridges as `expectedRpId`.
 import { webAuthnManager } from '../api/WebAuthnManager';
 import { authManager } from '../api/AuthManager';
+import { getApiBaseUrl } from '../api/client';
+import { hostOf } from '../utils/serverHost';
 import { useAuthStore } from '../stores/useAuthStore';
 import * as PhlixWebAuthn from '../native/PhlixWebAuthn';
 import type {
   PasskeyCredential,
   RegistrationResult,
 } from '../types/webauthn';
+
+/**
+ * Refusal codes for the S-native-15 rpId host-binding law (same
+ * SCREAMING-code style syncplayErrors.ts uses for the host-pin refusals, so
+ * logs from every pin lane grep alike).
+ */
+export const WEBAUTHN_RP_ID_MISMATCH_CODE = 'WEBAUTHN_RP_ID_MISMATCH';
+export const WEBAUTHN_RP_ID_MISSING_CODE = 'WEBAUTHN_RP_ID_MISSING';
+export const WEBAUTHN_RP_ID_MISMATCH_MESSAGE =
+  'The passkey ceremony names a relying party that is not the connected server.';
+export const WEBAUTHN_RP_ID_MISSING_MESSAGE =
+  'The passkey ceremony options carry no relying-party id to bind against.';
+
+/**
+ * A refused rpId binding. Mirrors SyncPlayHostPinError: a typed Error with a
+ * stable `refusalCode`, so UI + logs name the law that fired instead of
+ * guessing from prose.
+ */
+export class WebAuthnRpIdError extends Error {
+  readonly refusalCode: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'WebAuthnRpIdError';
+    this.refusalCode = code;
+  }
+}
+
+/**
+ * The registrable-domain test: equal, or the connected host is a strict
+ * subdomain of the rpId (rpId `phlix.is.cc` ↔ host `honeypot.phlix.is.cc`).
+ * Anything looser (`phlix.is.cc.evil.example`) fails — the suffix is pinned
+ * with a mandatory dot. Lower-case + trim on both sides, matching hostOf.
+ */
+function rpIdMatchesHost(rpId: string, host: string): boolean {
+  const rp = rpId.trim().toLowerCase();
+  const h = host.trim().toLowerCase();
+  if (rp === '' || h === '') {
+    return false;
+  }
+  return rp === h || h.endsWith(`.${rp}`);
+}
 
 /**
  * Parse the JSON string the native ceremony returns. A malformed payload (a
@@ -40,6 +94,29 @@ function parseCredentialJson(json: string): Record<string, unknown> {
   } catch {
     throw new Error('Passkey ceremony returned an invalid response.');
   }
+}
+
+/**
+ * S-native-15: bind a ceremony's relying party to the connected server BEFORE
+ * any native bridge sees the options. Returns the host the bridge must
+ * re-verify against. Missing rpId → refusal (a ceremony without a party to
+ * bind is precisely the theater the pin exists to stop), not a silent pass.
+ */
+function assertRpIdBound(rpId: unknown): string {
+  if (typeof rpId !== 'string' || rpId.trim() === '') {
+    throw new WebAuthnRpIdError(
+      WEBAUTHN_RP_ID_MISSING_CODE,
+      WEBAUTHN_RP_ID_MISSING_MESSAGE
+    );
+  }
+  const expectedRpId = hostOf(getApiBaseUrl());
+  if (!rpIdMatchesHost(rpId, expectedRpId)) {
+    throw new WebAuthnRpIdError(
+      WEBAUTHN_RP_ID_MISMATCH_CODE,
+      WEBAUTHN_RP_ID_MISMATCH_MESSAGE
+    );
+  }
+  return expectedRpId;
 }
 
 class WebAuthnService {
@@ -63,12 +140,19 @@ class WebAuthnService {
     // 1. Ask the server for creation options (raw WebAuthn JSON).
     const options = await webAuthnManager.registerOptions(name);
 
-    // 2. Run the on-device attestation ceremony. The native module takes the
+    // 2. S-native-15: refuse a foreign/absent relying party BEFORE the
+    //    authenticator; carry the bound host down to the bridge.
+    const expectedRpId = assertRpIdBound(options.rp?.id);
+
+    // 3. Run the on-device attestation ceremony. The native module takes the
     //    options as a JSON string and returns the attestation credential JSON.
-    const credentialJson = await PhlixWebAuthn.register(JSON.stringify(options));
+    const credentialJson = await PhlixWebAuthn.register(
+      JSON.stringify(options),
+      expectedRpId
+    );
     const credential = parseCredentialJson(credentialJson);
 
-    // 3. Verify with the server, echoing the original challenge back so the
+    // 4. Verify with the server, echoing the original challenge back so the
     //    server can match it to the issued options.
     return webAuthnManager.registerVerify(credential, options.challenge);
   }
@@ -85,13 +169,17 @@ class WebAuthnService {
     // 1. Ask the server for request options (raw WebAuthn JSON).
     const options = await webAuthnManager.loginOptions(username);
 
-    // 2. Run the on-device assertion ceremony.
+    // 2. S-native-15: same relying-party bind check before the authenticator.
+    const expectedRpId = assertRpIdBound(options.rpId);
+
+    // 3. Run the on-device assertion ceremony.
     const assertionJson = await PhlixWebAuthn.authenticate(
-      JSON.stringify(options)
+      JSON.stringify(options),
+      expectedRpId
     );
     const credential = parseCredentialJson(assertionJson);
 
-    // 3. Verify with the server → token envelope (same shape password login
+    // 4. Verify with the server → token envelope (same shape password login
     //    returns).
     const result = await webAuthnManager.loginVerify(
       username,
@@ -99,7 +187,7 @@ class WebAuthnService {
       options.challenge
     );
 
-    // 4. Persist via the SAME credential path password login uses, then flip the
+    // 5. Persist via the SAME credential path password login uses, then flip the
     //    auth store so the navigator swaps Login → Main.
     const user = await authManager.savePasskeyLogin(result);
     useAuthStore.getState().setUser(user);

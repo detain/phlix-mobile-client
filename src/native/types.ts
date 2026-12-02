@@ -217,22 +217,29 @@ export interface PhlixWebAuthnInterface extends NativeModule {
    * Run the registration (attestation) ceremony.
    * @param optionsJson The raw `PublicKeyCredentialCreationOptions` JSON string
    *                    from `POST /auth/webauthn/register/options`.
+   * @param expectedRpId Hostname of the CONNECTED server (hostOf of the API
+   *                    base). S-native-15: the bridge re-verifies the options'
+   *                    rp.id against it (equal or a registrable-domain suffix)
+   *                    and rejects the ceremony fail-closed on mismatch or a
+   *                    missing rp.id — the JS pin is not the only gate.
    * @returns A JSON string of the attestation credential:
    *          `{ id, rawId, type:'public-key', response:{ clientDataJSON,
    *          attestationObject } }` with base64url-encoded binary fields.
-   *          Rejects on user cancel / error.
+   *          Rejects on user cancel / error / rp-id refusal.
    */
-  register(optionsJson: string): Promise<string>;
+  register(optionsJson: string, expectedRpId: string): Promise<string>;
   /**
    * Run the authentication (assertion) ceremony.
    * @param optionsJson The raw `PublicKeyCredentialRequestOptions` JSON string
    *                    from `POST /auth/webauthn/login/options`.
+   * @param expectedRpId Hostname of the CONNECTED server — see register(): the
+   *                    bridge refuses a ceremony whose rpId is not bound to it.
    * @returns A JSON string of the assertion:
    *          `{ id, rawId, type, response:{ clientDataJSON, authenticatorData,
    *          signature, userHandle } }` with base64url-encoded binary fields.
-   *          Rejects on user cancel / error.
+   *          Rejects on user cancel / error / rp-id refusal.
    */
-  authenticate(optionsJson: string): Promise<string>;
+  authenticate(optionsJson: string, expectedRpId: string): Promise<string>;
 }
 
 /**

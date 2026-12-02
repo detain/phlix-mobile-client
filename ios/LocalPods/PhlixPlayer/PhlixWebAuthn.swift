@@ -16,6 +16,12 @@
 // ASAuthorizationController, and returns the attestation/assertion as the
 // standard WebAuthn JSON the server's verify endpoint expects (binary fields
 // base64url-encoded).
+//
+// S-native-15 (finding phlix-mobile-native-021): the server's rpId is
+// CONSUMED, not believed. Both ceremonies also take the connected server's
+// host (expectedRpId, hostOf of the API base) and refuse fail-closed
+// (rp_id_missing / rp_id_mismatch) before any sheet appears — the same
+// registrable-domain rule the JS service and the Android bridge apply.
 import Foundation
 import React
 import AuthenticationServices
@@ -63,6 +69,25 @@ class PhlixWebAuthn: NSObject {
         return String(data: data, encoding: .utf8)
     }
 
+    // MARK: - S-native-15 rpId host binding
+
+    private static func normalizedHost(_ value: String) -> String {
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// The registrable-domain test: equal, or the connected host is a strict
+    /// subdomain of the rpId. The dot is mandatory, so
+    /// `phlix.is.cc.evil.example` cannot ride the suffix. Mirrors the JS
+    /// matcher in WebAuthnService and the Kotlin lane — three gates, one law.
+    private static func rpIdMatches(rpId: String, expectedHost: String) -> Bool {
+        let rp = normalizedHost(rpId)
+        let host = normalizedHost(expectedHost)
+        if rp.isEmpty || host.isEmpty {
+            return false
+        }
+        return rp == host || host.hasSuffix("." + rp)
+    }
+
     // MARK: - Exported methods
 
     @objc(isSupported:rejecter:)
@@ -77,14 +102,26 @@ class PhlixWebAuthn: NSObject {
         }
     }
 
-    @objc(register:resolver:rejecter:)
+    @objc(register:expectedRpId:resolver:rejecter:)
     func register(
         _ optionsJson: String,
+        expectedRpId: String,
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         guard #available(iOS 15.0, *) else {
             reject("unsupported", "Passkeys require iOS 15 or newer.", nil)
+            return
+        }
+        // S-native-15: the connected host arrives bound; an empty one is a
+        // wiring bug, not a pass.
+        let expected = PhlixWebAuthn.normalizedHost(expectedRpId)
+        if expected.isEmpty {
+            reject(
+                "rp_id_missing",
+                "No connected-server host was bound to this passkey ceremony.",
+                nil
+            )
             return
         }
         guard
@@ -97,14 +134,30 @@ class PhlixWebAuthn: NSObject {
 
         let rp = options["rp"] as? [String: Any]
         let user = options["user"] as? [String: Any]
+        let rpId = PhlixWebAuthn.normalizedHost((rp?["id"] as? String) ?? "")
+        if rpId.isEmpty {
+            reject(
+                "rp_id_missing",
+                "The passkey ceremony options carry no relying-party id to bind against.",
+                nil
+            )
+            return
+        }
+        if !PhlixWebAuthn.rpIdMatches(rpId: rpId, expectedHost: expected) {
+            reject(
+                "rp_id_mismatch",
+                "The passkey ceremony names a relying party that is not the connected server.",
+                nil
+            )
+            return
+        }
         guard
-            let rpId = rp?["id"] as? String,
             let challengeStr = options["challenge"] as? String,
             let challenge = PhlixWebAuthn.dataFromBase64url(challengeStr),
             let userIdStr = user?["id"] as? String,
             let userId = PhlixWebAuthn.dataFromBase64url(userIdStr)
         else {
-            reject("bad_options", "Missing rp.id / challenge / user.id in options.", nil)
+            reject("bad_options", "Missing challenge / user.id in options.", nil)
             return
         }
         let userName = (user?["name"] as? String) ?? (user?["displayName"] as? String) ?? ""
@@ -121,14 +174,25 @@ class PhlixWebAuthn: NSObject {
         runCeremony(request: request, isRegistration: true, resolve: resolve, reject: reject)
     }
 
-    @objc(authenticate:resolver:rejecter:)
+    @objc(authenticate:expectedRpId:resolver:rejecter:)
     func authenticate(
         _ optionsJson: String,
+        expectedRpId: String,
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         guard #available(iOS 15.0, *) else {
             reject("unsupported", "Passkeys require iOS 15 or newer.", nil)
+            return
+        }
+        // S-native-15: same bound-host law as the registration ceremony.
+        let expected = PhlixWebAuthn.normalizedHost(expectedRpId)
+        if expected.isEmpty {
+            reject(
+                "rp_id_missing",
+                "No connected-server host was bound to this passkey ceremony.",
+                nil
+            )
             return
         }
         guard
@@ -139,12 +203,28 @@ class PhlixWebAuthn: NSObject {
             return
         }
 
+        let rpId = PhlixWebAuthn.normalizedHost((options["rpId"] as? String) ?? "")
+        if rpId.isEmpty {
+            reject(
+                "rp_id_missing",
+                "The passkey ceremony options carry no relying-party id to bind against.",
+                nil
+            )
+            return
+        }
+        if !PhlixWebAuthn.rpIdMatches(rpId: rpId, expectedHost: expected) {
+            reject(
+                "rp_id_mismatch",
+                "The passkey ceremony names a relying party that is not the connected server.",
+                nil
+            )
+            return
+        }
         guard
-            let rpId = options["rpId"] as? String,
             let challengeStr = options["challenge"] as? String,
             let challenge = PhlixWebAuthn.dataFromBase64url(challengeStr)
         else {
-            reject("bad_options", "Missing rpId / challenge in options.", nil)
+            reject("bad_options", "Missing challenge in options.", nil)
             return
         }
 

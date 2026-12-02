@@ -51,28 +51,38 @@ export async function isSupported(): Promise<boolean> {
  * Run the registration (attestation) ceremony. Throws if no native module is
  * present.
  * @param optionsJson Raw creation-options JSON string from the server.
+ * @param expectedRpId Connected server's host; the bridge re-verifies the
+ *        ceremony's rp.id against it (S-native-15) and refuses on mismatch.
  * @returns The attestation credential JSON string from the authenticator.
  */
-export async function register(optionsJson: string): Promise<string> {
+export async function register(
+  optionsJson: string,
+  expectedRpId: string
+): Promise<string> {
   const native = getNativeModule();
   if (!native) {
     throw new Error(PASSKEYS_UNAVAILABLE_MESSAGE);
   }
-  return native.register(optionsJson);
+  return native.register(optionsJson, expectedRpId);
 }
 
 /**
  * Run the authentication (assertion) ceremony. Throws if no native module is
  * present.
  * @param optionsJson Raw request-options JSON string from the server.
+ * @param expectedRpId Connected server's host; the bridge re-verifies the
+ *        ceremony's rpId against it (S-native-15) and refuses on mismatch.
  * @returns The assertion JSON string from the authenticator.
  */
-export async function authenticate(optionsJson: string): Promise<string> {
+export async function authenticate(
+  optionsJson: string,
+  expectedRpId: string
+): Promise<string> {
   const native = getNativeModule();
   if (!native) {
     throw new Error(PASSKEYS_UNAVAILABLE_MESSAGE);
   }
-  return native.authenticate(optionsJson);
+  return native.authenticate(optionsJson, expectedRpId);
 }
 
 export default { isSupported, register, authenticate };

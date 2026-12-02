@@ -9,8 +9,16 @@
 import { webAuthnService } from '../WebAuthnService';
 import { webAuthnManager } from '../../api/WebAuthnManager';
 import { authManager } from '../../api/AuthManager';
+import { getApiBaseUrl } from '../../api/client';
 import { useAuthStore } from '../../stores/useAuthStore';
 import * as PhlixWebAuthn from '../../native/PhlixWebAuthn';
+
+// Override ONLY getApiBaseUrl (the S-native-15 rpId host pin's dial point);
+// the rest of the client module loads as the original suite always did.
+jest.mock('../../api/client', () => ({
+  ...jest.requireActual('../../api/client'),
+  getApiBaseUrl: jest.fn(() => 'https://phlix.app/api/v1'),
+}));
 
 jest.mock('../../api/WebAuthnManager', () => ({
   __esModule: true,
@@ -41,6 +49,9 @@ jest.mock('../../native/PhlixWebAuthn', () => ({
 const mockedManager = webAuthnManager as jest.Mocked<typeof webAuthnManager>;
 const mockedAuth = authManager as jest.Mocked<typeof authManager>;
 const mockedNative = PhlixWebAuthn as jest.Mocked<typeof PhlixWebAuthn>;
+// S-native-15: the rpId host pin reads the connected server through
+// getApiBaseUrl — the pin is dialed per test like the rest of the world.
+const mockedApiBaseUrl = getApiBaseUrl as jest.MockedFunction<typeof getApiBaseUrl>;
 
 describe('WebAuthnService', () => {
   beforeEach(() => {
@@ -78,7 +89,12 @@ describe('WebAuthnService', () => {
 
     expect(order).toEqual(['options', 'native', 'verify']);
     expect(mockedManager.registerOptions).toHaveBeenCalledWith('alice');
-    expect(mockedNative.register).toHaveBeenCalledWith(JSON.stringify(options));
+    // S-native-15: the ceremony carries the connected host so the bridge can
+    // re-verify rpId binding fail-closed, JS side AND native side.
+    expect(mockedNative.register).toHaveBeenCalledWith(
+      JSON.stringify(options),
+      'phlix.app'
+    );
     // The original challenge is echoed through to verify with the parsed credential.
     expect(mockedManager.registerVerify).toHaveBeenCalledWith(
       { id: 'x', type: 'public-key' },
@@ -117,7 +133,11 @@ describe('WebAuthnService', () => {
 
     expect(order).toEqual(['options', 'native', 'verify', 'save']);
     expect(mockedManager.loginOptions).toHaveBeenCalledWith('alice');
-    expect(mockedNative.authenticate).toHaveBeenCalledWith(JSON.stringify(options));
+    // S-native-15: same host binding on the assertion ceremony.
+    expect(mockedNative.authenticate).toHaveBeenCalledWith(
+      JSON.stringify(options),
+      'phlix.app'
+    );
     expect(mockedManager.loginVerify).toHaveBeenCalledWith(
       'alice',
       { id: 'assert', type: 'public-key' },
@@ -148,6 +168,93 @@ describe('WebAuthnService', () => {
     expect(mockedManager.loginVerify).not.toHaveBeenCalled();
     expect(mockedAuth.savePasskeyLogin).not.toHaveBeenCalled();
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  // S-native-15 (finding phlix-mobile-native-021): the server's rpId is
+  // CONSUMED, not believed. A ceremony whose relying party is not the
+  // connected server's host (or a registrable suffix of it) is refused on
+  // the JS side BEFORE the native bridge ever sees the options — the same
+  // fail-closed posture as the token issuedHost pin.
+  describe('rpId host binding (S-native-15)', () => {
+    it('registerPasskey refuses a ceremony whose rp.id is a foreign host', async () => {
+      mockedManager.registerOptions.mockResolvedValue({
+        challenge: 'CHAL',
+        rp: { id: 'evil.example' },
+      } as never);
+
+      await expect(webAuthnService.registerPasskey('alice')).rejects.toMatchObject({
+        name: 'WebAuthnRpIdError',
+        refusalCode: 'WEBAUTHN_RP_ID_MISMATCH',
+      });
+      expect(mockedNative.register).not.toHaveBeenCalled();
+      expect(mockedManager.registerVerify).not.toHaveBeenCalled();
+    });
+
+    it('registerPasskey refuses creation options that carry no rp.id', async () => {
+      mockedManager.registerOptions.mockResolvedValue({
+        challenge: 'CHAL',
+      } as never);
+
+      await expect(webAuthnService.registerPasskey('alice')).rejects.toMatchObject({
+        name: 'WebAuthnRpIdError',
+        refusalCode: 'WEBAUTHN_RP_ID_MISSING',
+      });
+      expect(mockedNative.register).not.toHaveBeenCalled();
+      expect(mockedManager.registerVerify).not.toHaveBeenCalled();
+    });
+
+    it('loginWithPasskey refuses an assertion ceremony whose rpId is a foreign host', async () => {
+      mockedManager.loginOptions.mockResolvedValue({
+        challenge: 'REQCHAL',
+        rpId: 'evil.example',
+        allowCredentials: [],
+      } as never);
+
+      await expect(webAuthnService.loginWithPasskey('alice')).rejects.toMatchObject({
+        name: 'WebAuthnRpIdError',
+        refusalCode: 'WEBAUTHN_RP_ID_MISMATCH',
+      });
+      expect(mockedNative.authenticate).not.toHaveBeenCalled();
+      expect(mockedManager.loginVerify).not.toHaveBeenCalled();
+      expect(mockedAuth.savePasskeyLogin).not.toHaveBeenCalled();
+    });
+
+    it('loginWithPasskey refuses request options that carry no rpId', async () => {
+      mockedManager.loginOptions.mockResolvedValue({
+        challenge: 'REQCHAL',
+      } as never);
+
+      await expect(webAuthnService.loginWithPasskey('alice')).rejects.toMatchObject({
+        name: 'WebAuthnRpIdError',
+        refusalCode: 'WEBAUTHN_RP_ID_MISSING',
+      });
+      expect(mockedNative.authenticate).not.toHaveBeenCalled();
+    });
+
+    it('accepts a registrable-domain suffix of the connected host', async () => {
+      // Connected server on a subdomain; rpId at the apex is the legitimate
+      // WebAuthn registrable-domain relationship, so the ceremony proceeds
+      // and the bridge gets the FULL connected host to re-verify against.
+      mockedApiBaseUrl.mockImplementationOnce(
+        () => 'https://honeypot.phlix.is.cc/api/v1'
+      );
+      const options = { challenge: 'CHAL', rp: { id: 'phlix.is.cc' } };
+      mockedManager.registerOptions.mockResolvedValue(options as never);
+      mockedNative.register.mockResolvedValue(
+        JSON.stringify({ id: 'x', type: 'public-key' })
+      );
+      mockedManager.registerVerify.mockResolvedValue({
+        credential_id: 'x',
+        message: 'ok',
+      } as never);
+
+      await webAuthnService.registerPasskey('alice');
+
+      expect(mockedNative.register).toHaveBeenCalledWith(
+        JSON.stringify(options),
+        'honeypot.phlix.is.cc'
+      );
+    });
   });
 
   it('listPasskeys / deletePasskey proxy the manager', async () => {

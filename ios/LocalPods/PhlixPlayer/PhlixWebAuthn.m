@@ -14,10 +14,12 @@ RCT_EXTERN_METHOD(isSupported:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
 RCT_EXTERN_METHOD(register:(NSString *)optionsJson
+                  expectedRpId:(NSString *)expectedRpId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
 RCT_EXTERN_METHOD(authenticate:(NSString *)optionsJson
+                  expectedRpId:(NSString *)expectedRpId
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 

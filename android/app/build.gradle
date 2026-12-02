@@ -147,4 +147,10 @@ dependencies {
     // artifact provides the FIDO2 / passkey provider behind Credential Manager.
     implementation 'androidx.credentials:credentials:1.3.0'
     implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+    // S-native-15: the honest isSupported() probe reads Google Play Services
+    // provider state (GoogleApiAvailability). That artifact is only a RUNTIME
+    // transitive of credentials-play-services-auth's POM, so the compile lane
+    // must declare it; 18.3.0 is the version the auth:21.1.1 graph already
+    // resolves (no version bump rides along).
+    implementation 'com.google.android.gms:play-services-base:18.3.0'
 }

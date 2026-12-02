@@ -96,21 +96,23 @@ describe('PhlixWebAuthn', () => {
   describe('register', () => {
     it('throws PASSKEYS_UNAVAILABLE_MESSAGE when native module is absent', async () => {
       removeNativeModule();
-      await expect(register('{"challenge":"test"}')).rejects.toThrow(
-        PASSKEYS_UNAVAILABLE_MESSAGE
-      );
+      await expect(
+        register('{"challenge":"test"}', 'phlix.app')
+      ).rejects.toThrow(PASSKEYS_UNAVAILABLE_MESSAGE);
     });
 
-    it('passes optionsJson to native.register and returns result', async () => {
+    // S-native-15: the wrapper forwards the connected host verbatim so the
+    // bridge can re-verify the ceremony's rpId against it (fail-closed).
+    it('passes optionsJson AND expectedRpId to native.register and returns result', async () => {
       const optionsJson = '{"challenge":"CHALLENGE","rp":{"id":"phlix.app"}}';
       const credentialJson = '{"id":"new-cred","type":"public-key"}';
       const native = mockNativeModule({
         register: jest.fn().mockResolvedValue(credentialJson),
       });
 
-      const result = await register(optionsJson);
+      const result = await register(optionsJson, 'phlix.app');
 
-      expect(native.register).toHaveBeenCalledWith(optionsJson);
+      expect(native.register).toHaveBeenCalledWith(optionsJson, 'phlix.app');
       expect(result).toBe(credentialJson);
     });
 
@@ -120,28 +122,28 @@ describe('PhlixWebAuthn', () => {
         register: jest.fn().mockRejectedValue(error),
       });
 
-      await expect(register('{}')).rejects.toThrow('User cancelled');
+      await expect(register('{}', 'phlix.app')).rejects.toThrow('User cancelled');
     });
   });
 
   describe('authenticate', () => {
     it('throws PASSKEYS_UNAVAILABLE_MESSAGE when native module is absent', async () => {
       removeNativeModule();
-      await expect(authenticate('{"challenge":"test"}')).rejects.toThrow(
-        PASSKEYS_UNAVAILABLE_MESSAGE
-      );
+      await expect(
+        authenticate('{"challenge":"test"}', 'phlix.app')
+      ).rejects.toThrow(PASSKEYS_UNAVAILABLE_MESSAGE);
     });
 
-    it('passes optionsJson to native.authenticate and returns result', async () => {
+    it('passes optionsJson AND expectedRpId to native.authenticate and returns result', async () => {
       const optionsJson = '{"challenge":"AUTH_CHALLENGE","rpId":"phlix.app"}';
       const assertionJson = '{"id":"assertion","type":"public-key"}';
       const native = mockNativeModule({
         authenticate: jest.fn().mockResolvedValue(assertionJson),
       });
 
-      const result = await authenticate(optionsJson);
+      const result = await authenticate(optionsJson, 'phlix.app');
 
-      expect(native.authenticate).toHaveBeenCalledWith(optionsJson);
+      expect(native.authenticate).toHaveBeenCalledWith(optionsJson, 'phlix.app');
       expect(result).toBe(assertionJson);
     });
 
@@ -151,7 +153,7 @@ describe('PhlixWebAuthn', () => {
         authenticate: jest.fn().mockRejectedValue(error),
       });
 
-      await expect(authenticate('{}')).rejects.toThrow('Biometric failed');
+      await expect(authenticate('{}', 'phlix.app')).rejects.toThrow('Biometric failed');
     });
   });
 });
