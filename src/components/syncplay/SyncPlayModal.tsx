@@ -113,10 +113,13 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
       // carries no group id is a contract violation — dialing the socket with
       // an empty group_id silently strands the viewer outside their own
       // party. Refuse the dial and fail loud instead.
+      // ui-033: the wire anatomy (group id, server-version advice) lives in
+      // the log line; the sheet shows one plain sentence the viewer can act on.
       if (result.roomId === '') {
-        setError(
-          'The server created the room but returned no room ID — nothing to join. Try again or check the server version.'
+        console.warn(
+          '[SyncPlayModal] create refused the dial: 2xx create carried an empty group id (contract violation — check server version)'
         );
+        setError("We couldn't open your room. Please try again.");
         return;
       }
 
@@ -149,8 +152,13 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
     // MW-026: the same junk lands in the browse list — `mapRoom` degrades a
     // group row with no id to '' (it must, to keep the row honest), so the
     // join dial needs its own refuse-loud gate before any REST/socket leg.
+    // ui-033: the malformed-response diagnosis belongs in the log; the user
+    // gets the action they can actually take.
     if (roomId === '') {
-      setError('That room row carries no room ID — the server response is malformed; refresh the list and try again.');
+      console.warn(
+        '[SyncPlayModal] join refused: pressed list row carried an empty group id (malformed server response)'
+      );
+      setError("We couldn't open that room. Refresh the list and try again.");
       return;
     }
     setIsJoining(true);
@@ -190,14 +198,14 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
 
   const handleJoinById = async () => {
     if (!joinRoomId.trim()) {
-      setError('Room ID is required.');
+      setError('Room code is required.');
       return;
     }
     // M4 (review mobile__gameux): the Join tab had no password field even
     // though `handleJoinRoom` accepts one — a gated room was unjoinable from
-    // the exact screen whose purpose is joining by a shared id, so private
+    // the exact screen whose purpose is joining by a shared code, so private
     // watch parties silently excluded the members they were made for. The
-    // field is optional (a room ID without a gate still joins); the REST
+    // field is optional (a room code without a gate still joins); the REST
     // join demands the plaintext (documented boundary) and the WS join arm
     // carries the SPEC §4 digest (see handleJoinRoom above).
     await handleJoinRoom(joinRoomId.trim(), joinPassword || undefined);
@@ -247,15 +255,15 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                 — and the host can hand it to friends. */}
             {currentGroup.id !== '' && (
               <View style={styles.roomIdRow}>
-                <Text style={styles.roomIdLabel}>Room ID</Text>
+                <Text style={styles.roomIdLabel}>Room code</Text>
                 <Text style={styles.roomIdValue} selectable numberOfLines={1}>
                   {currentGroup.id}
                 </Text>
               </View>
             )}
             <Text style={styles.roomIdHint}>
-              Sharing a private room? Send the Room ID above to friends — they
-              enter it on the Join tab.
+              Sharing a private room? Send the room code above to friends —
+              they enter it on the Join tab.
             </Text>
 
             <ScrollView style={styles.memberList}>
@@ -440,16 +448,16 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
           {/* Join Tab */}
           {activeTab === 'join' && (
             <View style={styles.tabContent}>
-              <Text style={styles.inputLabel}>Room ID</Text>
+              <Text style={styles.inputLabel}>Room code</Text>
               <TextInput
                 style={styles.textInput}
                 value={joinRoomId}
                 onChangeText={setJoinRoomId}
-                placeholder="Enter room ID"
+                placeholder="Enter room code"
                 placeholderTextColor={colors.textSecondary}
               />
 
-              {/* M4: gated rooms are exactly what a shared Room ID implies —
+              {/* M4: gated rooms are exactly what a shared room code implies —
                * the password arm of the join form. */}
               <Text style={styles.inputLabel}>Password (if the room has one)</Text>
               <TextInput
@@ -691,7 +699,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     marginBottom: 16,
   },
-  // M-MOBILE-06 — Room ID affordance in the in-group panel.
+  // M-MOBILE-06 — room-code affordance in the in-group panel.
   roomIdRow: {
     flexDirection: 'row',
     alignItems: 'center',

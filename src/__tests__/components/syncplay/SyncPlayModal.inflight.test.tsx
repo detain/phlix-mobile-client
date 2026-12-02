@@ -23,8 +23,18 @@
 //   silently strands the viewer outside their own party. Cure: refuse the
 //   dial with a named error (both from a blank create answer and from a
 //   blank-id list row).
+//
+// S-ui-27 (reviews mobile-ui-033 + mobile-ui-044): the refusals and the
+// share-code affordance spoke in wire anatomy ("room ID", "server version",
+// "malformed response") to end users; the copy is now plain sentences and the
+// diagnosis rides console.warn — the sweep at the bottom of this file pins
+// that law. The join / create / leave dial legs also get real render coverage
+// here (they were only regex-pinned at call sites before), so stripping the
+// REST→digest→clear→close chain now reddens a render test, not a grep.
 
 import type { ReactElement } from 'react';
+import { ActivityIndicator } from 'react-native';
+import { hashGroupPassword } from '../../../syncplay/sha256';
 
 // ── slot-backed hook host (useState/useRef; useEffect/useCallback stubs) ───
 class SlotHost {
@@ -93,18 +103,30 @@ jest.mock('../../../syncplay/SyncPlayService', () => ({
   syncPlayService: { connectWithRoom: jest.fn(), leaveGroup: jest.fn() },
 }));
 jest.mock('../../../utils/haptics', () => ({ fireHaptic: jest.fn() }));
+// S-ui-27 (ui-044): the leave leg drives the IN-GROUP branch, so the store
+// slots became a mutable seam. The root reset below restores the browse-tab
+// default ahead of every test (root hooks run before describe-level ones).
+let mockStoreState: Record<string, unknown> = {
+  currentGroup: null,
+  isHost: false,
+  timeSyncStable: true,
+};
+
 jest.mock('../../../store/syncplayStore', () => ({
-  // The modal reads its three store slots through selector hooks; the
-  // browse-tab fixture keeps currentGroup null (the in-group panel branches
-  // into a different tree and is pinned elsewhere).
+  // The modal reads its three store slots through selector hooks.
   useSyncplayStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ currentGroup: null, isHost: false, timeSyncStable: true }),
+    selector(mockStoreState),
 }));
+
+beforeEach(() => {
+  mockStoreState = { currentGroup: null, isHost: false, timeSyncStable: true };
+});
 
 const mockGetPublicRooms = syncPlayManager.getPublicRooms as jest.Mock;
 const mockCreateRoom = syncPlayManager.createRoom as jest.Mock;
 const mockJoinRoom = syncPlayManager.joinRoom as jest.Mock;
 const mockConnectWithRoom = syncPlayService.connectWithRoom as jest.Mock;
+const mockLeaveGroup = syncPlayService.leaveGroup as jest.Mock;
 
 // ── element-tree helpers (renderer-free: props are invoked directly) ───────
 type El = ReactElement<Record<string, any>>;
@@ -174,6 +196,38 @@ const findButtonByText = (tree: unknown, label: string): El => {
 const findInputByPlaceholder = (tree: unknown, placeholder: string): El => {
   const el = findEl(tree, (e) => e.props.placeholder === placeholder);
   if (!el) throw new Error(`Input "${placeholder}" not rendered`);
+  return el;
+};
+
+function allCopy(node: unknown, acc: string[] = []): string[] {
+  // ui-033 sweep scope: EVERY user-visible string in the tree — Text
+  // children, input placeholders, and accessibility labels alike.
+  if (Array.isArray(node)) {
+    for (const child of node) allCopy(child, acc);
+    return acc;
+  }
+  if (node && typeof node === 'object' && 'props' in (node as El)) {
+    const el = node as El;
+    if (typeof el.props.children === 'string') acc.push(el.props.children);
+    if (typeof el.props.placeholder === 'string') acc.push(el.props.placeholder);
+    if (typeof el.props.accessibilityLabel === 'string')
+      acc.push(el.props.accessibilityLabel);
+    allCopy(el.props.children, acc);
+  }
+  return acc;
+}
+
+const findBusyButton = (tree: unknown): El => {
+  // A pressed action button swaps its Text label for an ActivityIndicator and
+  // disables itself (isCreating / isJoining); the spinner child is the proof.
+  const el = findEl(
+    tree,
+    (e) =>
+      typeof e.props.onPress === 'function' &&
+      !Array.isArray(e.props.children) &&
+      ((e.props.children as El | undefined)?.type as unknown) === ActivityIndicator
+  );
+  if (!el) throw new Error('no busy (spinner-carrying) action button rendered');
   return el;
 };
 
@@ -296,7 +350,9 @@ describe('SyncPlayModal — MW-026 refuse the dial with no group id', () => {
     await pressCreateRoom();
 
     expect(mockConnectWithRoom).not.toHaveBeenCalled();
-    expect(textLabels(render()).join(' ')).toContain('returned no room ID');
+    // ui-033: the sheet carries a plain sentence; the wire anatomy (empty
+    // group id, server-version advice) rides the console.warn above it.
+    expect(textLabels(render()).join(' ')).toContain("We couldn't open your room");
   });
 
   it('a well-formed create still dials (positive control)', async () => {
@@ -323,6 +379,221 @@ describe('SyncPlayModal — MW-026 refuse the dial with no group id', () => {
     await flush();
 
     expect(mockJoinRoom).not.toHaveBeenCalled();
-    expect(textLabels(render()).join(' ')).toContain('no room ID');
+    // ui-033: plain sentence on screen, malformed-response diagnosis in the log.
+    expect(textLabels(render()).join(' ')).toContain("We couldn't open that room");
+  });
+});
+
+describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy law', () => {
+  let host: SlotHost;
+  let onCloseMock: jest.Mock;
+  const render = () =>
+    host.render(() =>
+      SyncPlayModal({ visible: true, onClose: onCloseMock, itemId: 'media-1' })
+    );
+
+  const pressTab = (label: string) => {
+    findButtonByText(render(), label).props.onPress();
+  };
+  const fill = (placeholder: string, value: string) => {
+    findInputByPlaceholder(render(), placeholder).props.onChangeText(value);
+  };
+  const press = (label: string) => {
+    findButtonByText(render(), label).props.onPress();
+  };
+
+  beforeEach(() => {
+    host = new SlotHost();
+    onCloseMock = jest.fn();
+    jest.clearAllMocks();
+  });
+
+  // ── ui-044 leg 1: CREATE ──────────────────────────────────────────────────
+  // The old coverage only saw `hashGroupPassword(password)` as a grep in
+  // wmin61UiPins; these legs press the button and read the seam calls, so
+  // dropping the digest arm, the REST payload shape, the field-clear, or the
+  // close is a render-test conviction.
+
+  it('gated create: REST proves the plaintext, the socket carries the SPEC §4 digest', async () => {
+    pressTab('Create');
+    const toggle = findEl(render(), (e) => typeof e.props.onValueChange === 'function');
+    if (!toggle) throw new Error('Public Room switch not rendered');
+    toggle.props.onValueChange(false); // lower the gate field
+    fill('Enter room name', 'Party');
+    fill('Enter password', 'hunter2');
+    mockCreateRoom.mockResolvedValueOnce({ roomId: 'g7', sessionId: 'sess-7', serverUrl: '' });
+
+    press('Create Room');
+    await flush();
+
+    expect(mockCreateRoom).toHaveBeenCalledWith({
+      name: 'Party',
+      isPublic: false,
+      password: 'hunter2',
+    });
+    expect(mockConnectWithRoom).toHaveBeenCalledTimes(1);
+    expect(mockConnectWithRoom).toHaveBeenCalledWith(
+      'g7',
+      'sess-7',
+      hashGroupPassword('hunter2')
+    );
+    expect(onCloseMock).toHaveBeenCalledTimes(1);
+    // the plaintext must not linger for the next open of the sheet
+    expect(findInputByPlaceholder(render(), 'Enter password').props.value).toBe('');
+  });
+
+  it('ungated create: no password on the REST wire, no digest on the dial', async () => {
+    pressTab('Create');
+    fill('Enter room name', 'Open party');
+    mockCreateRoom.mockResolvedValueOnce({ roomId: 'g8', sessionId: 'sess-8', serverUrl: '' });
+
+    press('Create Room');
+    await flush();
+
+    expect(mockCreateRoom).toHaveBeenCalledWith({
+      name: 'Open party',
+      isPublic: true,
+      password: undefined,
+    });
+    expect(mockConnectWithRoom).toHaveBeenCalledWith('g8', 'sess-8', undefined);
+  });
+
+  it('create without a name is refused before the REST leg', async () => {
+    pressTab('Create');
+    press('Create Room');
+    await flush();
+
+    expect(mockCreateRoom).not.toHaveBeenCalled();
+    expect(textLabels(render()).join(' ')).toContain('Room name is required.');
+  });
+
+  // ── ui-044 leg 2: JOIN ────────────────────────────────────────────────────
+
+  it('join by room code: plaintext to REST, digest to the socket, gate cleared on success', async () => {
+    pressTab('Join');
+    fill('Enter room code', 'abc123');
+    fill('Enter password', 'hunter2');
+    mockJoinRoom.mockResolvedValueOnce({ sessionId: 'sess-9' });
+
+    press('Join Room');
+    // dial in flight: the pressed button became a disabled spinner
+    expect(findBusyButton(render()).props.disabled).toBe(true);
+    await flush();
+
+    expect(mockJoinRoom).toHaveBeenCalledWith('abc123', 'hunter2');
+    expect(mockConnectWithRoom).toHaveBeenCalledWith(
+      'abc123',
+      'sess-9',
+      hashGroupPassword('hunter2')
+    );
+    expect(onCloseMock).toHaveBeenCalledTimes(1);
+    expect(findInputByPlaceholder(render(), 'Enter password').props.value).toBe('');
+  });
+
+  it('a blank join code is refused locally and names the field', async () => {
+    pressTab('Join');
+    press('Join Room');
+    await flush();
+
+    expect(mockJoinRoom).not.toHaveBeenCalled();
+    expect(textLabels(render()).join(' ')).toContain('Room code is required.');
+  });
+
+  it('a failed join surfaces the catalog sentence and clears the busy state', async () => {
+    pressTab('Join');
+    fill('Enter room code', 'abc123');
+    mockJoinRoom.mockRejectedValueOnce({
+      response: { data: { error_code: 'syncplay.join_failed' } },
+    });
+
+    press('Join Room');
+    await flush();
+
+    expect(textLabels(render()).join(' ')).toContain('Could not join the SyncPlay room');
+    expect(mockConnectWithRoom).not.toHaveBeenCalled();
+    // the label came back and the button is live again (finally arm ran)
+    expect(findButtonByText(render(), 'Join Room').props.disabled).toBe(false);
+  });
+
+  // ── ui-044 leg 3: LEAVE ───────────────────────────────────────────────────
+
+  it('in-group panel shows the shareable code; Leave Room disconnects and closes', () => {
+    mockStoreState = {
+      currentGroup: {
+        id: 'g9',
+        name: 'Friday night',
+        hostId: 'h1',
+        members: [
+          { id: 'h1', name: 'Ana' },
+          { id: 'b2', name: 'Bo' },
+        ],
+      },
+      isHost: true,
+      timeSyncStable: true,
+    };
+
+    const labels = textLabels(render());
+    expect(labels).toContain('Friday night');
+    expect(labels).toContain('You are the host');
+    expect(labels).toContain('g9'); // M-MOBILE-06: the selectable share code
+    expect(labels.join(' ')).toContain('Send the room code above to friends');
+
+    press('Leave Room');
+
+    expect(mockLeaveGroup).toHaveBeenCalledTimes(1);
+    expect(onCloseMock).toHaveBeenCalledTimes(1);
+  });
+
+  // ── ui-033 copy law: no screen of the modal speaks protocol to a user ────
+
+  it('copy sweep: no rendered string carries wire anatomy; refusal details ride the log', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const sweep = () =>
+      allCopy(render())
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+
+    expect(sweep()).not.toContain('room id'); // browse tab
+    pressTab('Create');
+    expect(sweep()).not.toContain('room id');
+    pressTab('Join');
+    expect(sweep()).toContain('room code'); // the renamed affordance
+    press('Join Room'); // blank-code guard arm
+    await flush();
+    expect(sweep()).toContain('room code is required');
+
+    // create refusal arm: sentence on screen, mechanism in the log
+    mockCreateRoom.mockResolvedValueOnce({ roomId: '', sessionId: '', serverUrl: '' });
+    pressTab('Create');
+    fill('Enter room name', 'Ghost');
+    press('Create Room');
+    await flush();
+    expect(sweep()).toContain("we couldn't open your room");
+    expect(sweep()).not.toContain('server version');
+    expect(sweep()).not.toContain('contract violation');
+    expect(warnSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('empty group id');
+
+    // join-row refusal arm: same law
+    mockGetPublicRooms.mockResolvedValueOnce([room({ id: '', name: 'Ghost party' })]);
+    pressTab('Browse');
+    findRefresh(render()).props.onPress();
+    await flush();
+    findRoomRow(render()).props.onPress();
+    await flush();
+    expect(sweep()).toContain("we couldn't open that room");
+    expect(sweep()).not.toContain('malformed');
+    expect(sweep()).not.toContain('room id');
+
+    // in-group panel: the share row is a "room code", never a "room ID"
+    mockStoreState = {
+      currentGroup: { id: 'g9', name: 'Party', hostId: 'h1', members: [] },
+      isHost: false,
+      timeSyncStable: true,
+    };
+    expect(sweep()).not.toContain('room id');
+    expect(sweep()).toContain('room code');
+
+    warnSpy.mockRestore();
   });
 });
