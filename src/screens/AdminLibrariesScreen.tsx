@@ -505,7 +505,7 @@ const AdminLibrariesScreen: React.FC = () => {
                       draftType === t && styles.chipTextActive,
                     ]}
                   >
-                    {t}
+                    {libraryTypeLabel(t)}
                   </Text>
                 </TouchableOpacity>
               ))}

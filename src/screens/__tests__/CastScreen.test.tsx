@@ -568,3 +568,50 @@ describe('CastScreen — phlix-mobile-ui-023 failed-seek rollback', () => {
     expect(mocked.seek).toHaveBeenLastCalledWith(tv, 0);
   });
 });
+
+// ── S-ui-25 r1 issue 2: the transport-state badge renders HUMAN copy ─────
+// TRANSPORT_STATE_LABELS / transportStateLabel are file-local and had zero
+// behavioral coverage: deleting the map, or reverting the badge to
+// `transport?.state ?? 'Connecting…'`, kept every other test green — the
+// no-tooth class this step's helper pins exist to close. The wire is
+// mixed-case by backend (UPnP reports 'PLAYING', DLNA passes 'NO_MEDIA'
+// through), so the mock payloads KEEP the raw tokens (display-only law) and
+// the assertions pin what the user sees.
+describe('CastScreen — S-ui-25 transport-state badge copy', () => {
+  // Land on the transport view with `state` as the raw token the device
+  // reported. Every manager impl is re-set HERE so a prior suite's stubbed
+  // resolution can never leak (clearAllMocks keeps implementations).
+  const mountTransportReporting = async (state: string): Promise<HookHost> => {
+    mocked.discover.mockResolvedValue([tv]);
+    mocked.castTo.mockResolvedValue({ sessionId: 's1', deviceId: 'cc1', state });
+    mocked.status.mockResolvedValue({ active: true, state, sessionId: 's1' });
+    await useCastStore.getState().castTo(tv, {
+      mediaItemId: 'm1',
+      mediaUrl: 'https://srv/stream.m3u8',
+      title: 'Badge Show',
+    });
+    const host = mount();
+    await flush(); // the mount's immediate status read lands transport
+    host.rerender();
+    expect(hasText(host.tree as El, 'Badge Show')).toBe(true);
+    return host;
+  };
+
+  it('mixed-case wire token PLAYING renders "Playing", never the raw token', async () => {
+    const host = await mountTransportReporting('PLAYING');
+    expect(hasText(host.tree, 'Playing')).toBe(true);
+    expect(hasText(host.tree, 'PLAYING')).toBe(false);
+  });
+
+  it('DLNA-style NO_MEDIA renders "Idle", never the raw token', async () => {
+    const host = await mountTransportReporting('NO_MEDIA');
+    expect(hasText(host.tree, 'Idle')).toBe(true);
+    expect(hasText(host.tree, 'NO_MEDIA')).toBe(false);
+  });
+
+  it('an unknown (future) state renders "Unknown" rather than leaking the token', async () => {
+    const host = await mountTransportReporting('TRANSITIONING_X');
+    expect(hasText(host.tree, 'Unknown')).toBe(true);
+    expect(hasText(host.tree, 'TRANSITIONING_X')).toBe(false);
+  });
+});
