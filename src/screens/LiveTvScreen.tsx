@@ -6,7 +6,7 @@
  */
 
 // src/screens/LiveTvScreen.tsx
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -37,6 +37,12 @@ const errText = (err: unknown, fallback: string): string =>
 
 type LiveTvNavProp = NativeStackNavigationProp<RootStackParamList, 'LiveTv'>;
 
+// S-ui-30 (phlix-mobile-ui-050): the 'now' anchor used to be recomputed at
+// RENDER time only — a resident guide froze its 'Now:' labels until some
+// unrelated data mutation re-rendered the screen. A 45s ticker owns the clock
+// so the live edge advances on its own (the finding's 30-60s window).
+const NOW_TICK_MS = 45_000;
+
 const LiveTvScreen: React.FC = () => {
   const navigation = useNavigation<LiveTvNavProp>();
   const isAdmin = useAuthStore((s) => s.user?.is_admin ?? false);
@@ -60,7 +66,10 @@ const LiveTvScreen: React.FC = () => {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [refreshingGuide, setRefreshingGuide] = useState(false);
 
-  const nowSecs = Math.floor(Date.now() / 1000);
+  // S-ui-30 (phlix-mobile-ui-050): the clock is STATE owned by the ticker
+  // below — the live edge must advance on its own while the screen sits open,
+  // not wait for an unrelated data mutation to re-render it.
+  const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
     if (isAdmin) {
@@ -71,6 +80,16 @@ const LiveTvScreen: React.FC = () => {
       void loadGuide();
     }
   }, [isAdmin, loadChannels, loadGuide]);
+
+  // S-ui-30 (phlix-mobile-ui-050): own the 'now' clock so a resident guide's
+  // live edge advances between data mutations.
+  useEffect(() => {
+    const id = setInterval(
+      () => setNowSecs(Math.floor(Date.now() / 1000)),
+      NOW_TICK_MS
+    );
+    return () => clearInterval(id);
+  }, []);
 
   const handleRefreshChannels = useCallback(() => {
     // eslint-disable-next-line no-void -- fire-and-forget; loader owns its errors
@@ -131,6 +150,23 @@ const LiveTvScreen: React.FC = () => {
     [expandedId, loadGuide]
   );
 
+  // S-ui-30 (phlix-mobile-ui-037): per-cell `guide.filter(...)` re-walked the
+  // WHOLE guide for every visible row on every render — O(channels ×
+  // programs) per frame with a week of EPG loaded. Pre-group once per guide
+  // change; the now-ticker reads the SAME buckets without re-walking.
+  const programsByChannel = useMemo(() => {
+    const map = new Map<string, Program[]>();
+    for (const program of guide) {
+      const bucket = map.get(program.channel_id);
+      if (bucket) {
+        bucket.push(program);
+      } else {
+        map.set(program.channel_id, [program]);
+      }
+    }
+    return map;
+  }, [guide]);
+
   // ── Gating + states ──
   if (!isAdmin) {
     return (
@@ -189,7 +225,7 @@ const LiveTvScreen: React.FC = () => {
   );
 
   const renderChannel = ({ item }: { item: Channel }) => {
-    const channelPrograms = guide.filter((p) => p.channel_id === item.id);
+    const channelPrograms = programsByChannel.get(item.id) ?? [];
     const live = currentProgram(channelPrograms, nowSecs);
     const expanded = expandedId === item.id;
     const isResolving = resolvingId === item.id;
