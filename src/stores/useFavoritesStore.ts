@@ -18,6 +18,9 @@
 
 import { create } from 'zustand';
 import { favoritesManager } from '../api/FavoritesManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { MediaItem } from '../types/media';
 
 /** Items fetched per page (server clamps `limit`). */
@@ -42,9 +45,6 @@ interface FavoritesState {
 
   reset: () => void;
 }
-
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
 
 const initialState = {
   items: [] as MediaItem[],
@@ -78,7 +78,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
       }));
     } catch (error) {
       set({
-        error: errMessage(error, 'Failed to load favorites'),
+        error: apiErrorMessage(error, 'Failed to load favorites'),
         loading: false,
       });
     }
@@ -94,7 +94,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
         set((state) => ({ items: state.items.filter((i) => i.id !== id) }));
       }
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to update favorite') });
+      set({ error: apiErrorMessage(error, 'Failed to update favorite') });
       throw error;
     }
   },
@@ -103,7 +103,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
     try {
       await favoritesManager.setRating(id, n);
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to set rating') });
+      set({ error: apiErrorMessage(error, 'Failed to set rating') });
       throw error;
     }
   },
@@ -112,7 +112,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
     try {
       await favoritesManager.clearRating(id);
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to clear rating') });
+      set({ error: apiErrorMessage(error, 'Failed to clear rating') });
       throw error;
     }
   },

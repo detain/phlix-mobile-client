@@ -8,6 +8,9 @@
 // src/stores/useMusicStore.ts
 import { create } from 'zustand';
 import { musicManager } from '../api/MusicManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { Artist, Album, Track, NowPlaying } from '../types/music';
 
 /**
@@ -46,9 +49,6 @@ interface MusicState {
   reset: () => void;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 const initialState = {
   artists: [] as Artist[],
   artistsLoading: false,
@@ -74,7 +74,7 @@ export const useMusicStore = create<MusicState>((set) => ({
       set({ artists, artistsLoading: false });
     } catch (error) {
       set({
-        artistsError: errMessage(error, 'Failed to load artists'),
+        artistsError: apiErrorMessage(error, 'Failed to load artists'),
         artistsLoading: false,
       });
     }
@@ -87,7 +87,7 @@ export const useMusicStore = create<MusicState>((set) => ({
       set({ albums, albumsLoading: false });
     } catch (error) {
       set({
-        albumsError: errMessage(error, 'Failed to load albums'),
+        albumsError: apiErrorMessage(error, 'Failed to load albums'),
         albumsLoading: false,
       });
     }
@@ -100,7 +100,7 @@ export const useMusicStore = create<MusicState>((set) => ({
       set({ tracks: res.tracks, tracksLoading: false });
     } catch (error) {
       set({
-        tracksError: errMessage(error, 'Failed to load tracks'),
+        tracksError: apiErrorMessage(error, 'Failed to load tracks'),
         tracksLoading: false,
       });
     }
@@ -113,7 +113,7 @@ export const useMusicStore = create<MusicState>((set) => ({
       set({ nowPlaying, nowPlayingLoading: false });
     } catch (error) {
       set({
-        nowPlayingError: errMessage(error, 'Failed to load now playing'),
+        nowPlayingError: apiErrorMessage(error, 'Failed to load now playing'),
         nowPlayingLoading: false,
       });
     }

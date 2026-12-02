@@ -12,6 +12,9 @@
 
 import { create } from 'zustand';
 import { userManager } from '../api/UserManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { MediaItem } from '../types/media';
 
 interface WatchHistoryState {
@@ -34,9 +37,6 @@ interface WatchHistoryState {
   reset: () => void;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 const initialState = {
   items: [] as MediaItem[],
   loading: false,
@@ -56,7 +56,7 @@ export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
       set({ items, loading: false });
     } catch (error) {
       set({
-        error: errMessage(error, 'Failed to load watch history'),
+        error: apiErrorMessage(error, 'Failed to load watch history'),
         loading: false,
       });
     }
@@ -69,7 +69,7 @@ export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
         items: state.items.filter((i) => i.id !== mediaItemId),
       }));
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to delete item') });
+      set({ error: apiErrorMessage(error, 'Failed to delete item') });
       throw error;
     }
   },
@@ -79,7 +79,7 @@ export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
       await userManager.clearHistory();
       set({ items: [] });
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to clear history') });
+      set({ error: apiErrorMessage(error, 'Failed to clear history') });
       throw error;
     }
   },

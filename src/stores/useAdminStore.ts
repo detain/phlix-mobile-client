@@ -8,6 +8,9 @@
 // src/stores/useAdminStore.ts
 import { create } from 'zustand';
 import { adminManager } from '../api/AdminManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import { Library } from '../types/media';
 import type {
   AdminUser,
@@ -189,9 +192,6 @@ interface AdminState {
   clearFsPickedPath: () => void;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 export const useAdminStore = create<AdminState>((set, get) => ({
   nowPlaying: [],
   topUsers: [],
@@ -264,7 +264,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       });
     } catch (error) {
       set({
-        dashboardError: errMessage(error, 'Failed to load dashboard'),
+        dashboardError: apiErrorMessage(error, 'Failed to load dashboard'),
         dashboardLoading: false,
       });
     }
@@ -278,7 +278,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ users, usersLoading: false });
     } catch (error) {
       set({
-        usersError: errMessage(error, 'Failed to load users'),
+        usersError: apiErrorMessage(error, 'Failed to load users'),
         usersLoading: false,
       });
     }
@@ -291,7 +291,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await get().loadUsers();
       return result;
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to create user') });
+      set({ usersError: apiErrorMessage(error, 'Failed to create user') });
       throw error;
     }
   },
@@ -305,7 +305,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         users: state.users.map((u) => (u.id === id ? refreshed : u)),
       }));
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to update user') });
+      set({ usersError: apiErrorMessage(error, 'Failed to update user') });
       throw error;
     }
   },
@@ -316,7 +316,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await adminManager.deleteUser(id);
       set((state) => ({ users: state.users.filter((u) => u.id !== id) }));
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to delete user') });
+      set({ usersError: apiErrorMessage(error, 'Failed to delete user') });
       throw error;
     }
   },
@@ -331,7 +331,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         ),
       }));
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to change admin status') });
+      set({ usersError: apiErrorMessage(error, 'Failed to change admin status') });
       throw error;
     }
   },
@@ -341,7 +341,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.resetPassword(id);
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to reset password') });
+      set({ usersError: apiErrorMessage(error, 'Failed to reset password') });
       throw error;
     }
   },
@@ -356,7 +356,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         ),
       }));
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to approve user') });
+      set({ usersError: apiErrorMessage(error, 'Failed to approve user') });
       throw error;
     }
   },
@@ -371,7 +371,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         ),
       }));
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to disable user') });
+      set({ usersError: apiErrorMessage(error, 'Failed to disable user') });
       throw error;
     }
   },
@@ -382,7 +382,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await adminManager.rejectUser(id);
       set((state) => ({ users: state.users.filter((u) => u.id !== id) }));
     } catch (error) {
-      set({ usersError: errMessage(error, 'Failed to reject user') });
+      set({ usersError: apiErrorMessage(error, 'Failed to reject user') });
       throw error;
     }
   },
@@ -395,7 +395,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ libraries, librariesLoading: false });
     } catch (error) {
       set({
-        librariesError: errMessage(error, 'Failed to load libraries'),
+        librariesError: apiErrorMessage(error, 'Failed to load libraries'),
         librariesLoading: false,
       });
     }
@@ -408,7 +408,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await get().loadLibraries();
       return result;
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to create library') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to create library') });
       throw error;
     }
   },
@@ -422,7 +422,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         libraries: state.libraries.map((l) => (l.id === id ? refreshed : l)),
       }));
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to update library') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to update library') });
       throw error;
     }
   },
@@ -435,7 +435,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         libraries: state.libraries.filter((l) => l.id !== id),
       }));
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to delete library') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to delete library') });
       throw error;
     }
   },
@@ -445,7 +445,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.scanLibrary(id);
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to start scan') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to start scan') });
       throw error;
     }
   },
@@ -455,7 +455,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.rescanLibrary(id);
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to start rescan') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to start rescan') });
       throw error;
     }
   },
@@ -465,7 +465,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.matchMetadata(id);
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to start metadata match') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to start metadata match') });
       throw error;
     }
   },
@@ -474,7 +474,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.getScanStatus(id);
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to load scan status') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to load scan status') });
       throw error;
     }
   },
@@ -483,7 +483,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.getScanHistory(id, limit);
     } catch (error) {
-      set({ librariesError: errMessage(error, 'Failed to load scan history') });
+      set({ librariesError: apiErrorMessage(error, 'Failed to load scan history') });
       throw error;
     }
   },
@@ -496,7 +496,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ plugins, pluginsLoading: false });
     } catch (error) {
       set({
-        pluginsError: errMessage(error, 'Failed to load plugins'),
+        pluginsError: apiErrorMessage(error, 'Failed to load plugins'),
         pluginsLoading: false,
       });
     }
@@ -507,7 +507,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       return await adminManager.getPlugin(name);
     } catch (error) {
-      set({ pluginsError: errMessage(error, 'Failed to load plugin') });
+      set({ pluginsError: apiErrorMessage(error, 'Failed to load plugin') });
       throw error;
     }
   },
@@ -519,7 +519,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await get().loadPlugins();
       return plugin;
     } catch (error) {
-      set({ pluginsError: errMessage(error, 'Failed to install plugin') });
+      set({ pluginsError: apiErrorMessage(error, 'Failed to install plugin') });
       throw error;
     }
   },
@@ -539,7 +539,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       }));
       return updated;
     } catch (error) {
-      set({ pluginsError: errMessage(error, 'Failed to save plugin settings') });
+      set({ pluginsError: apiErrorMessage(error, 'Failed to save plugin settings') });
       throw error;
     }
   },
@@ -554,7 +554,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         ),
       }));
     } catch (error) {
-      set({ pluginsError: errMessage(error, 'Failed to enable plugin') });
+      set({ pluginsError: apiErrorMessage(error, 'Failed to enable plugin') });
       throw error;
     }
   },
@@ -569,7 +569,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         ),
       }));
     } catch (error) {
-      set({ pluginsError: errMessage(error, 'Failed to disable plugin') });
+      set({ pluginsError: apiErrorMessage(error, 'Failed to disable plugin') });
       throw error;
     }
   },
@@ -582,7 +582,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
         plugins: state.plugins.filter((p) => p.name !== name),
       }));
     } catch (error) {
-      set({ pluginsError: errMessage(error, 'Failed to uninstall plugin') });
+      set({ pluginsError: apiErrorMessage(error, 'Failed to uninstall plugin') });
       throw error;
     }
   },
@@ -594,7 +594,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ catalog, catalogLoading: false });
     } catch (error) {
       set({
-        catalogError: errMessage(error, 'Failed to load catalog'),
+        catalogError: apiErrorMessage(error, 'Failed to load catalog'),
         catalogLoading: false,
       });
     }
@@ -606,7 +606,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await adminManager.addCatalogSource(url);
       await get().loadCatalog();
     } catch (error) {
-      set({ catalogError: errMessage(error, 'Failed to add source') });
+      set({ catalogError: apiErrorMessage(error, 'Failed to add source') });
       throw error;
     }
   },
@@ -617,7 +617,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await adminManager.removeCatalogSource(url);
       await get().loadCatalog();
     } catch (error) {
-      set({ catalogError: errMessage(error, 'Failed to remove source') });
+      set({ catalogError: apiErrorMessage(error, 'Failed to remove source') });
       throw error;
     }
   },
@@ -630,7 +630,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ authProviders, authProvidersLoading: false });
     } catch (error) {
       set({
-        authProvidersError: errMessage(error, 'Failed to load auth providers'),
+        authProvidersError: apiErrorMessage(error, 'Failed to load auth providers'),
         authProvidersLoading: false,
       });
     }
@@ -644,7 +644,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       return result;
     } catch (error) {
       set({
-        authProvidersError: errMessage(error, 'Failed to enable provider'),
+        authProvidersError: apiErrorMessage(error, 'Failed to enable provider'),
       });
       throw error;
     }
@@ -658,7 +658,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       return result;
     } catch (error) {
       set({
-        authProvidersError: errMessage(error, 'Failed to disable provider'),
+        authProvidersError: apiErrorMessage(error, 'Failed to disable provider'),
       });
       throw error;
     }
@@ -670,7 +670,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       return await adminManager.getAuthProviderConfigSchema(name);
     } catch (error) {
       set({
-        authProvidersError: errMessage(error, 'Failed to load config schema'),
+        authProvidersError: apiErrorMessage(error, 'Failed to load config schema'),
       });
       throw error;
     }
@@ -684,7 +684,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ serverSettings, serverSettingsLoading: false });
     } catch (error) {
       set({
-        serverSettingsError: errMessage(error, 'Failed to load settings'),
+        serverSettingsError: apiErrorMessage(error, 'Failed to load settings'),
         serverSettingsLoading: false,
       });
     }
@@ -697,7 +697,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ serverSettings: updated });
       return updated;
     } catch (error) {
-      set({ serverSettingsError: errMessage(error, 'Failed to save settings') });
+      set({ serverSettingsError: apiErrorMessage(error, 'Failed to save settings') });
       throw error;
     }
   },
@@ -710,7 +710,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ backups, backupsLoading: false });
     } catch (error) {
       set({
-        backupsError: errMessage(error, 'Failed to load backups'),
+        backupsError: apiErrorMessage(error, 'Failed to load backups'),
         backupsLoading: false,
       });
     }
@@ -723,7 +723,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ backupSchedule, backupScheduleLoading: false });
     } catch (error) {
       set({
-        backupScheduleError: errMessage(error, 'Failed to load schedule'),
+        backupScheduleError: apiErrorMessage(error, 'Failed to load schedule'),
         backupScheduleLoading: false,
       });
     }
@@ -736,7 +736,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await get().loadBackups();
       return backup;
     } catch (error) {
-      set({ backupsError: errMessage(error, 'Failed to create backup') });
+      set({ backupsError: apiErrorMessage(error, 'Failed to create backup') });
       throw error;
     }
   },
@@ -747,7 +747,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       await adminManager.deleteBackup(id);
       set((state) => ({ backups: state.backups.filter((b) => b.id !== id) }));
     } catch (error) {
-      set({ backupsError: errMessage(error, 'Failed to delete backup') });
+      set({ backupsError: apiErrorMessage(error, 'Failed to delete backup') });
       throw error;
     }
   },
@@ -757,7 +757,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       await adminManager.restoreBackup(id);
     } catch (error) {
-      set({ backupsError: errMessage(error, 'Failed to restore backup') });
+      set({ backupsError: apiErrorMessage(error, 'Failed to restore backup') });
       throw error;
     }
   },
@@ -767,7 +767,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
     try {
       await adminManager.uploadBackupS3(id);
     } catch (error) {
-      set({ backupsError: errMessage(error, 'Failed to upload backup to S3') });
+      set({ backupsError: apiErrorMessage(error, 'Failed to upload backup to S3') });
       throw error;
     }
   },
@@ -780,7 +780,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       return backupSchedule;
     } catch (error) {
       set({
-        backupScheduleError: errMessage(error, 'Failed to save schedule'),
+        backupScheduleError: apiErrorMessage(error, 'Failed to save schedule'),
       });
       throw error;
     }
@@ -794,7 +794,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ logFiles, logFilesLoading: false });
     } catch (error) {
       set({
-        logFilesError: errMessage(error, 'Failed to load log files'),
+        logFilesError: apiErrorMessage(error, 'Failed to load log files'),
         logFilesLoading: false,
       });
     }
@@ -807,7 +807,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ currentTail, tailLoading: false });
     } catch (error) {
       set({
-        tailError: errMessage(error, 'Failed to tail log'),
+        tailError: apiErrorMessage(error, 'Failed to tail log'),
         tailLoading: false,
       });
     }
@@ -820,7 +820,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ currentTail, tailLoading: false });
     } catch (error) {
       set({
-        tailError: errMessage(error, 'Failed to tail logs'),
+        tailError: apiErrorMessage(error, 'Failed to tail logs'),
         tailLoading: false,
       });
     }
@@ -834,7 +834,7 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       set({ fsListing, fsLoading: false });
     } catch (error) {
       set({
-        fsError: errMessage(error, 'Failed to browse directory'),
+        fsError: apiErrorMessage(error, 'Failed to browse directory'),
         fsLoading: false,
       });
     }

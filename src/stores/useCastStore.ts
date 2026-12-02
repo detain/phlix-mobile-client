@@ -8,6 +8,9 @@
 // src/stores/useCastStore.ts
 import { create } from 'zustand';
 import { castManager, type CastMediaInput } from '../api/CastManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { CastDevice, CastSession, CastStatus } from '../types/cast';
 
 /**
@@ -65,9 +68,6 @@ interface CastState {
   stopAndDisconnect: () => Promise<void>;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 export const useCastStore = create<CastState>((set, get) => ({
   devices: [],
   isDiscovering: false,
@@ -88,7 +88,7 @@ export const useCastStore = create<CastState>((set, get) => ({
       set({ devices, isDiscovering: false });
     } catch (error) {
       set({
-        discoverError: errMessage(error, 'Failed to discover cast devices'),
+        discoverError: apiErrorMessage(error, 'Failed to discover cast devices'),
         isDiscovering: false,
       });
     }
@@ -106,7 +106,7 @@ export const useCastStore = create<CastState>((set, get) => ({
         transport: null,
       });
     } catch (error) {
-      set({ transportError: errMessage(error, 'Failed to cast to device') });
+      set({ transportError: apiErrorMessage(error, 'Failed to cast to device') });
       throw error;
     }
   },
@@ -121,7 +121,7 @@ export const useCastStore = create<CastState>((set, get) => ({
     try {
       await castManager.pause(device);
     } catch (error) {
-      set({ transportError: errMessage(error, 'Failed to pause') });
+      set({ transportError: apiErrorMessage(error, 'Failed to pause') });
       throw error;
     }
   },
@@ -135,7 +135,7 @@ export const useCastStore = create<CastState>((set, get) => ({
     try {
       await castManager.resume(device);
     } catch (error) {
-      set({ transportError: errMessage(error, 'Failed to resume') });
+      set({ transportError: apiErrorMessage(error, 'Failed to resume') });
       throw error;
     }
   },
@@ -149,7 +149,7 @@ export const useCastStore = create<CastState>((set, get) => ({
     try {
       await castManager.stop(device);
     } catch (error) {
-      set({ transportError: errMessage(error, 'Failed to stop') });
+      set({ transportError: apiErrorMessage(error, 'Failed to stop') });
       throw error;
     }
   },
@@ -163,7 +163,7 @@ export const useCastStore = create<CastState>((set, get) => ({
     try {
       await castManager.seek(device, positionMs);
     } catch (error) {
-      set({ transportError: errMessage(error, 'Failed to seek') });
+      set({ transportError: apiErrorMessage(error, 'Failed to seek') });
       throw error;
     }
   },
@@ -186,7 +186,7 @@ export const useCastStore = create<CastState>((set, get) => ({
       set({ transport });
     } catch (error) {
       // A failed read says nothing about the session — keep the slot (fail-safe).
-      set({ transportError: errMessage(error, 'Failed to read status') });
+      set({ transportError: apiErrorMessage(error, 'Failed to read status') });
     }
   },
 

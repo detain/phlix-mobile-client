@@ -9,6 +9,9 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileManager } from '../api/ProfileManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { Profile, CreateProfileInput, UpdateProfileInput } from '../types/profile';
 
 interface ProfileState {
@@ -82,7 +85,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       });
     } catch (error) {
       set({
-        error: error instanceof Error ? error.message : 'Failed to load profiles',
+        error: apiErrorMessage(error, 'Failed to load profiles'),
         isLoading: false,
       });
     }
@@ -96,7 +99,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       await get().loadProfiles();
     } catch (error) {
       set({
-        error: error instanceof Error ? error.message : 'Failed to create profile',
+        error: apiErrorMessage(error, 'Failed to create profile'),
         isLoading: false,
       });
       throw error;
@@ -115,7 +118,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       }));
     } catch (error) {
       set({
-        error: error instanceof Error ? error.message : 'Failed to update profile',
+        error: apiErrorMessage(error, 'Failed to update profile'),
         isLoading: false,
       });
       throw error;
@@ -138,7 +141,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       }));
     } catch (error) {
       set({
-        error: error instanceof Error ? error.message : 'Failed to delete profile',
+        error: apiErrorMessage(error, 'Failed to delete profile'),
         isLoading: false,
       });
       throw error;
@@ -150,7 +153,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
     try {
       await profileManager.setPin(id, pin);
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : 'Failed to set PIN' });
+      set({ error: apiErrorMessage(error, 'Failed to set PIN') });
       throw error;
     }
   },
@@ -160,7 +163,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
     try {
       await profileManager.clearPin(id);
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : 'Failed to clear PIN' });
+      set({ error: apiErrorMessage(error, 'Failed to clear PIN') });
       throw error;
     }
   },

@@ -8,6 +8,9 @@
 // src/stores/useCollectionStore.ts
 import { create } from 'zustand';
 import { collectionManager } from '../api/CollectionManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { MediaItem } from '../types/media';
 import type {
   Collection,
@@ -59,9 +62,6 @@ interface CollectionState {
   reset: () => void;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 const initialState = {
   collections: [] as Collection[],
   collectionsLoading: false,
@@ -83,7 +83,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
       set({ collections, collectionsLoading: false });
     } catch (error) {
       set({
-        collectionsError: errMessage(error, 'Failed to load collections'),
+        collectionsError: apiErrorMessage(error, 'Failed to load collections'),
         collectionsLoading: false,
       });
     }
@@ -100,7 +100,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
       });
     } catch (error) {
       set({
-        currentError: errMessage(error, 'Failed to load collection'),
+        currentError: apiErrorMessage(error, 'Failed to load collection'),
         currentLoading: false,
       });
     }
@@ -115,7 +115,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
       await get().loadCollections();
       return collection;
     } catch (error) {
-      set({ collectionsError: errMessage(error, 'Failed to create collection') });
+      set({ collectionsError: apiErrorMessage(error, 'Failed to create collection') });
       throw error;
     }
   },
@@ -135,7 +135,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
       }));
       return collection;
     } catch (error) {
-      set({ collectionsError: errMessage(error, 'Failed to update collection') });
+      set({ collectionsError: apiErrorMessage(error, 'Failed to update collection') });
       throw error;
     }
   },
@@ -152,7 +152,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
           state.currentCollection?.id === id ? [] : state.currentItems,
       }));
     } catch (error) {
-      set({ collectionsError: errMessage(error, 'Failed to delete collection') });
+      set({ collectionsError: apiErrorMessage(error, 'Failed to delete collection') });
       throw error;
     }
   },
@@ -166,7 +166,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
         await get().loadCollection(id);
       }
     } catch (error) {
-      set({ currentError: errMessage(error, 'Failed to add item') });
+      set({ currentError: apiErrorMessage(error, 'Failed to add item') });
       throw error;
     }
   },
@@ -182,7 +182,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
         await get().loadCollection(id);
       }
     } catch (error) {
-      set({ currentError: errMessage(error, 'Failed to add items') });
+      set({ currentError: apiErrorMessage(error, 'Failed to add items') });
       throw error;
     }
   },
@@ -201,7 +201,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
         }));
       }
     } catch (error) {
-      set({ currentError: errMessage(error, 'Failed to remove item') });
+      set({ currentError: apiErrorMessage(error, 'Failed to remove item') });
       throw error;
     }
   },
@@ -215,7 +215,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
         await get().loadCollection(id);
       }
     } catch (error) {
-      set({ currentError: errMessage(error, 'Failed to refresh collection') });
+      set({ currentError: apiErrorMessage(error, 'Failed to refresh collection') });
       throw error;
     }
   },

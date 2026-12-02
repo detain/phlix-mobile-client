@@ -8,6 +8,9 @@
 // src/stores/usePhotoStore.ts
 import { create } from 'zustand';
 import { photoManager } from '../api/PhotoManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import { libraryManager } from '../api/LibraryManager';
 import type { Library } from '../types/media';
 import type { PhotoAlbum } from '../types/photo';
@@ -47,9 +50,6 @@ interface PhotoState {
   reset: () => void;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 const initialState = {
   photoLibraries: [] as Library[],
   librariesLoading: false,
@@ -85,7 +85,7 @@ export const usePhotoStore = create<PhotoState>((set) => ({
       }));
     } catch (error) {
       set({
-        librariesError: errMessage(error, 'Failed to load photo libraries'),
+        librariesError: apiErrorMessage(error, 'Failed to load photo libraries'),
         librariesLoading: false,
       });
     }
@@ -98,7 +98,7 @@ export const usePhotoStore = create<PhotoState>((set) => ({
       set({ albums, albumsLoading: false });
     } catch (error) {
       set({
-        albumsError: errMessage(error, 'Failed to load albums'),
+        albumsError: apiErrorMessage(error, 'Failed to load albums'),
         albumsLoading: false,
       });
     }
@@ -111,7 +111,7 @@ export const usePhotoStore = create<PhotoState>((set) => ({
       set({ currentAlbum, currentAlbumLoading: false });
     } catch (error) {
       set({
-        currentAlbumError: errMessage(error, 'Failed to load album'),
+        currentAlbumError: apiErrorMessage(error, 'Failed to load album'),
         currentAlbumLoading: false,
       });
     }

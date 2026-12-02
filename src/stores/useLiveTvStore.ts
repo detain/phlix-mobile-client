@@ -8,6 +8,9 @@
 // src/stores/useLiveTvStore.ts
 import { create } from 'zustand';
 import { liveTvManager, isNotConfiguredError } from '../api/LiveTvManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type {
   Channel,
   Program,
@@ -75,9 +78,6 @@ interface LiveTvState {
   reset: () => void;
 }
 
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 const initialState = {
   channels: [] as Channel[],
   channelsLoading: false,
@@ -111,7 +111,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
         return;
       }
       set({
-        channelsError: errMessage(error, 'Failed to load channels'),
+        channelsError: apiErrorMessage(error, 'Failed to load channels'),
         channelsLoading: false,
       });
     }
@@ -132,7 +132,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
         return;
       }
       set({
-        guideError: errMessage(error, 'Failed to load guide'),
+        guideError: apiErrorMessage(error, 'Failed to load guide'),
         guideLoading: false,
       });
     }
@@ -149,7 +149,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
         return;
       }
       set({
-        recordingsError: errMessage(error, 'Failed to load recordings'),
+        recordingsError: apiErrorMessage(error, 'Failed to load recordings'),
         recordingsLoading: false,
       });
     }
@@ -166,7 +166,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
         return;
       }
       set({
-        recordingsError: errMessage(error, 'Failed to load upcoming recordings'),
+        recordingsError: apiErrorMessage(error, 'Failed to load upcoming recordings'),
         recordingsLoading: false,
       });
     }
@@ -183,7 +183,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
         return;
       }
       set({
-        seriesRulesError: errMessage(error, 'Failed to load series rules'),
+        seriesRulesError: apiErrorMessage(error, 'Failed to load series rules'),
         seriesRulesLoading: false,
       });
     }
@@ -199,7 +199,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
       }));
       return channel;
     } catch (error) {
-      set({ channelsError: errMessage(error, 'Failed to update channel') });
+      set({ channelsError: apiErrorMessage(error, 'Failed to update channel') });
       throw error;
     }
   },
@@ -212,7 +212,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
       const channelId = get().guideChannelId;
       await get().loadGuide(channelId ? { channelId } : {});
     } catch (error) {
-      set({ guideError: errMessage(error, 'Failed to refresh guide') });
+      set({ guideError: apiErrorMessage(error, 'Failed to refresh guide') });
       throw error;
     }
   },
@@ -225,7 +225,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
       await get().loadUpcoming();
       return recording;
     } catch (error) {
-      set({ recordingsError: errMessage(error, 'Failed to create recording') });
+      set({ recordingsError: apiErrorMessage(error, 'Failed to create recording') });
       throw error;
     }
   },
@@ -239,7 +239,7 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
         upcoming: state.upcoming.filter((r) => r.id !== id),
       }));
     } catch (error) {
-      set({ recordingsError: errMessage(error, 'Failed to delete recording') });
+      set({ recordingsError: apiErrorMessage(error, 'Failed to delete recording') });
       throw error;
     }
   },

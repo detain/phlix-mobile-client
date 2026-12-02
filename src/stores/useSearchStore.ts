@@ -21,6 +21,9 @@
 
 import { create } from 'zustand';
 import { libraryManager } from '../api/LibraryManager';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { MediaItem } from '../types/media';
 import type { MediaFilters, LetterIndex } from '../types/search';
 import { buildBrowseParams } from '../types/search';
@@ -57,9 +60,6 @@ interface SearchState {
 
   reset: () => void;
 }
-
-const errMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
 
 const initialState = {
   query: '',
@@ -117,7 +117,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
         return;
       }
       set({
-        error: errMessage(error, 'Search failed'),
+        error: apiErrorMessage(error, 'Search failed'),
         loading: false,
         ...(reset ? { results: [], total: 0, offset: 0 } : {}),
       });
@@ -133,7 +133,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
       set({ letterIndex, letterIndexLoading: false });
     } catch (error) {
       set({
-        letterIndexError: errMessage(error, 'Failed to load index'),
+        letterIndexError: apiErrorMessage(error, 'Failed to load index'),
         letterIndexLoading: false,
       });
     }
@@ -168,7 +168,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
         return;
       }
       set({
-        error: errMessage(error, 'Jump failed'),
+        error: apiErrorMessage(error, 'Jump failed'),
         loading: false,
         results: [],
         total: 0,

@@ -17,6 +17,9 @@
 // an Alert / keep its own optimistic state.
 import { create } from 'zustand';
 import { webAuthnService } from '../services/WebAuthnService';
+// S-data-21 (phlix-mobile-data-006): error slots go through the code-first
+// apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
+import { apiErrorMessage } from '../api/client';
 import type { PasskeyCredential, RegistrationResult } from '../types/webauthn';
 
 interface WebAuthnState {
@@ -36,10 +39,6 @@ const initialState = {
   error: null as string | null,
 };
 
-function errMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
-}
-
 export const useWebAuthnStore = create<WebAuthnState>((set, get) => ({
   ...initialState,
 
@@ -50,7 +49,7 @@ export const useWebAuthnStore = create<WebAuthnState>((set, get) => ({
       set({ credentials, loading: false });
     } catch (error) {
       set({
-        error: errMessage(error, 'Failed to load passkeys'),
+        error: apiErrorMessage(error, 'Failed to load passkeys'),
         loading: false,
       });
     }
@@ -64,7 +63,7 @@ export const useWebAuthnStore = create<WebAuthnState>((set, get) => ({
       await get().loadCredentials();
       return result;
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to add passkey') });
+      set({ error: apiErrorMessage(error, 'Failed to add passkey') });
       throw error;
     }
   },
@@ -77,7 +76,7 @@ export const useWebAuthnStore = create<WebAuthnState>((set, get) => ({
         credentials: state.credentials.filter((c) => c.id !== id),
       }));
     } catch (error) {
-      set({ error: errMessage(error, 'Failed to delete passkey') });
+      set({ error: apiErrorMessage(error, 'Failed to delete passkey') });
       throw error;
     }
   },
