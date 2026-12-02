@@ -136,7 +136,14 @@ class DownloadService {
     // the load settles so the revived rows re-issue without waiting for the
     // next network/settings event. processQueue coalesces, and a pump on an
     // empty queue is a cheap no-op, so the common boot path costs nothing.
-    useDownloadStore.getState().loadPersistedTasks().finally(() => this.processQueue());
+    // S-native-12 r1: the sweep runs ONLY through this cold-boot call site —
+    // the zombie premise (no native registry can be alive) is true just here.
+    // DownloadsScreen's mid-session mount loads without the flag so LIVE
+    // 'downloading' rows are never rewritten and requeued.
+    useDownloadStore
+      .getState()
+      .loadPersistedTasks({ requeueZombies: true })
+      .finally(() => this.processQueue());
     this.initNativeEvents();
     this.armWifiGateWatchers();
   }
@@ -350,7 +357,14 @@ class DownloadService {
       if (activeCount >= MAX_CONCURRENT_DOWNLOADS) {
         return;
       }
-      const queued = tasks.filter((t) => t.status === 'queued');
+      const queued = tasks.filter((t) => t.status === 'queued' && !this.activeDownloads.has(t.id));
+      // S-native-12 r1 (defense in depth): an id the service already tracks
+      // as live is NEVER a start candidate, whatever status its row shows —
+      // a duplicated native start double-writes one destination (iOS) or
+      // restarts the stream as a wasted re-download (Android). Excluding
+      // active ids in the pick (rather than skipping after queued[0]) keeps
+      // the loop's termination law intact: every iteration still either
+      // returns or hands beginDownload a row that flips status synchronously.
       if (queued.length === 0) {
         return;
       }
@@ -372,6 +386,17 @@ class DownloadService {
 
   private async beginDownload(task: DownloadTask): Promise<void> {
     const taskId = task.id;
+    // S-native-12 r1 (defense in depth): decline a start for an id already
+    // live in this process's native registry — pumpQueue's pick already
+    // excludes these, so no production path reaches here with an active id
+    // (returning without a status flip is loop-safe by that same fact); this
+    // guard makes any future restore path structurally unable to double-start
+    // either. The iOS bridge would spawn a second URLSessionDownloadTask on
+    // one destination past MAX_CONCURRENT_DOWNLOADS; Android would stop the
+    // old writer and re-download from offset 0.
+    if (this.activeDownloads.has(taskId)) {
+      return;
+    }
     this.activeDownloads.add(taskId);
 
     const store = useDownloadStore.getState();

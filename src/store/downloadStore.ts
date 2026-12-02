@@ -142,7 +142,14 @@ interface DownloadState {
   updateTaskProgress: (taskId: string, downloadedBytes: number, totalBytes: number) => void;
   updateTaskStatus: (taskId: string, status: DownloadStatus, error?: string) => void;
   updateTaskLocalPath: (taskId: string, localPath: string) => void;
-  loadPersistedTasks: () => Promise<void>;
+  /**
+   * Restore boundary. `opts.requeueZombies` marks the COLD-BOOT restore (only
+   * DownloadService's constructor passes it): a persisted 'downloading' row
+   * there belongs to a dead process and is swept to 'queued'. Mid-session
+   * callers (DownloadsScreen mount) must NOT sweep — their 'downloading' rows
+   * are live by construction (S-native-12 r1).
+   */
+  loadPersistedTasks: (opts?: { requeueZombies?: boolean }) => Promise<void>;
   persistTasks: () => Promise<void>;
   refreshStorageStats: () => Promise<void>;
   calculateTotalStorageUsed: () => number;
@@ -342,7 +349,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     get().persistTasks();
   },
 
-  loadPersistedTasks: async () => {
+  loadPersistedTasks: async (opts?: { requeueZombies?: boolean }) => {
     try {
       let prunedAtRestore = false;
       const [data, storageData] = await Promise.all([
@@ -366,18 +373,30 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         // resumeDownload produces — progress/resumeOffset ride along so the
         // native side resumes the partial file); DownloadService's boot pump
         // re-issues them.
+        // S-native-12 r1: that premise holds ONLY at the cold-boot restore,
+        // where no native registry can be alive. DownloadsScreen calls this
+        // same function on every mount mid-session, while live downloads'
+        // rows legitimately carry status 'downloading' — sweeping there
+        // rewrote a LIVE row to 'queued' and let the next pump kick
+        // double-start it natively (iOS: a parallel task on one destination
+        // past the concurrency cap; Android: cancelled writer + full
+        // re-download). The sweep is therefore restricted to
+        // `requeueZombies` callers, and the prunedAtRestore write-back below
+        // rides the same restriction (revivedZombies stays 0 when skipped).
         let revivedZombies = 0;
-        for (const key of Object.keys(clean)) {
-          const task = clean[key];
-          if (task.status === 'downloading') {
-            clean[key] = { ...task, status: 'queued' };
-            revivedZombies += 1;
+        if (opts?.requeueZombies) {
+          for (const key of Object.keys(clean)) {
+            const task = clean[key];
+            if (task.status === 'downloading') {
+              clean[key] = { ...task, status: 'queued' };
+              revivedZombies += 1;
+            }
           }
-        }
-        if (revivedZombies > 0) {
-          console.warn(
-            `[downloadStore] Requeued ${revivedZombies} zombie 'downloading' row(s) restored after a process death`,
-          );
+          if (revivedZombies > 0) {
+            console.warn(
+              `[downloadStore] Requeued ${revivedZombies} zombie 'downloading' row(s) restored after a process death`,
+            );
+          }
         }
         set({ tasks: clean });
         // MOB-S22: write the pruned map back so dropped tasks are not

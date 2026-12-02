@@ -577,7 +577,9 @@ describe('DownloadService', () => {
         }),
       );
 
-      await useDownloadStore.getState().loadPersistedTasks();
+      // S-native-12 r1: this pins the COLD-BOOT restore boundary — the flag
+      // is exactly what DownloadService's constructor passes on boot.
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
 
       const restored = useDownloadStore.getState().tasks.z1;
       expect(restored.status).toBe('queued');
@@ -620,6 +622,68 @@ describe('DownloadService', () => {
       expect(tasks.z1.status).toBe('downloading');
       expect(tasks.z2.status).toBe('downloading');
       expect(tasks.q3.status).toBe('queued');
+    });
+
+    it('mid-session load (screen mount) never sweeps a LIVE row; no pump kick double-starts it (finding r1)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      await flush();
+
+      // Begin one download through the service with the native mock active.
+      const liveId = await service.startDownload(makeItem({ id: 'live' }));
+      await flush();
+      expect(useDownloadStore.getState().tasks[liveId].status).toBe('downloading');
+      expect(native!.startDownload).toHaveBeenCalledTimes(1);
+
+      // The live row sits in the blob as 'downloading' (the start flip
+      // persisted it). Navigating to the Downloads screen mid-session runs
+      // loadPersistedTasks() with NO opts. Before this cure the sweep fired
+      // THERE TOO, rewriting the LIVE row to 'queued' — the next pump kick
+      // then re-issued beginDownload for the id still in activeDownloads:
+      // iOS spawns a second URLSessionDownloadTask on one destination
+      // (identifierToTaskId keeps the old identifier; the cap is blown at
+      // the network layer), Android cancels the live writer and re-downloads
+      // from offset 0. See reviews/exec/issues/S-native-12-r1.md.
+      const blob = JSON.parse((await AsyncStorage.getItem(DOWNLOADS_KEY)) as string);
+      expect(blob[liveId].status).toBe('downloading'); // the scenario is real
+
+      await useDownloadStore.getState().loadPersistedTasks();
+
+      // The mid-session restore leaves the live row 'downloading'…
+      expect(useDownloadStore.getState().tasks[liveId].status).toBe('downloading');
+
+      // …and a pump kick (every completion/cancel/netinfo/settings re-pump
+      // rides this same entry point) finds no candidate: the service never
+      // issues a second native start for the live id.
+      service.processQueue();
+      await flush();
+      expect(native!.startDownload).toHaveBeenCalledTimes(1);
+      expect(useDownloadStore.getState().tasks[liveId].status).toBe('downloading');
+    });
+
+    it('defense in depth: a LIVE id whose row shows \'queued\' is never double-started (finding r1)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      await flush();
+
+      const liveId = await service.startDownload(makeItem({ id: 'live' }));
+      await flush();
+      expect(native!.startDownload).toHaveBeenCalledTimes(1);
+
+      // Forge the pathological shape the OLD mid-session sweep produced: the
+      // live id (still in the service's activeDownloads set) with its row
+      // rewritten to 'queued'. No restricted restore path does this anymore;
+      // the service itself must still refuse the double start — and refuse it
+      // WITHOUT spinning the pump-to-cap loop (the pick excludes active ids,
+      // the beginDownload top-guard is the backstop for any future path).
+      const store = useDownloadStore.getState();
+      store.updateTaskStatus(liveId, 'queued');
+
+      service.processQueue();
+      await flush();
+
+      expect(native!.startDownload).toHaveBeenCalledTimes(1); // never a second
+      expect(useDownloadStore.getState().tasks[liveId].status).toBe('queued'); // untouched, no flip, no spin
     });
 
     it('one pump kick fills every free slot up to the cap (finding mobile-native-025)', async () => {
