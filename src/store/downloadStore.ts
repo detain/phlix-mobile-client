@@ -357,15 +357,40 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         // entries are dropped, not trusted.
         const raw = JSON.parse(data);
         const clean = sanitizeTasksBlob(raw);
+        // S-native-12 (finding mobile-native-011): a persisted 'downloading'
+        // row is a provable zombie — the native downloader registries died
+        // with the JS process and cannot re-attach. Restored verbatim they
+        // counted against MAX_CONCURRENT_DOWNLOADS forever: two zombies
+        // wedged the whole queue while the UI rendered them as live. The
+        // restore boundary rewrites them to 'queued' (the same shape
+        // resumeDownload produces — progress/resumeOffset ride along so the
+        // native side resumes the partial file); DownloadService's boot pump
+        // re-issues them.
+        let revivedZombies = 0;
+        for (const key of Object.keys(clean)) {
+          const task = clean[key];
+          if (task.status === 'downloading') {
+            clean[key] = { ...task, status: 'queued' };
+            revivedZombies += 1;
+          }
+        }
+        if (revivedZombies > 0) {
+          console.warn(
+            `[downloadStore] Requeued ${revivedZombies} zombie 'downloading' row(s) restored after a process death`,
+          );
+        }
         set({ tasks: clean });
         // MOB-S22: write the pruned map back so dropped tasks are not
         // re-warned and re-filtered on every restore. Deferred until the
         // storage stats below are restored (persistTasks writes both keys).
+        // S-native-12: the zombie rewrite rides the same write-back so the
+        // repaired statuses land in the blob, not just in memory.
         prunedAtRestore =
-          typeof raw === 'object' &&
-          raw !== null &&
-          !Array.isArray(raw) &&
-          Object.keys(clean).length !== Object.keys(raw as object).length;
+          revivedZombies > 0 ||
+          (typeof raw === 'object' &&
+            raw !== null &&
+            !Array.isArray(raw) &&
+            Object.keys(clean).length !== Object.keys(raw as object).length);
       }
       if (storageData) {
         const parsed = JSON.parse(storageData) as Record<string, unknown>;

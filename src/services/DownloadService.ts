@@ -131,7 +131,12 @@ class DownloadService {
   private queuePumpRerun = false;
 
   constructor() {
-    useDownloadStore.getState().loadPersistedTasks();
+    // S-native-12 (finding mobile-native-011): loadPersistedTasks now sweeps
+    // zombie 'downloading' rows to 'queued' at the restore boundary; pump once
+    // the load settles so the revived rows re-issue without waiting for the
+    // next network/settings event. processQueue coalesces, and a pump on an
+    // empty queue is a cheap no-op, so the common boot path costs nothing.
+    useDownloadStore.getState().loadPersistedTasks().finally(() => this.processQueue());
     this.initNativeEvents();
     this.armWifiGateWatchers();
   }
@@ -331,29 +336,38 @@ class DownloadService {
   }
 
   private async pumpQueue(): Promise<void> {
-    const store = useDownloadStore.getState();
-    const tasks = Object.values(store.tasks);
-    const activeCount = tasks.filter((t) => t.status === 'downloading').length;
-    if (activeCount >= MAX_CONCURRENT_DOWNLOADS) {
-      return;
+    // S-native-12 (finding mobile-native-025): pump TO THE CAP, not one task
+    // per kick. beginDownload flips its row to 'downloading' synchronously
+    // before its first await, so each start consumes a slot in the re-read
+    // below and the loop terminates on `activeCount >= cap` or an empty
+    // queue — it never spins. A row that left the queue during the async
+    // probe is skipped by re-reading (continue), and beginDownload's own
+    // failure leg re-pumps, so no iteration needs to await a start.
+    for (;;) {
+      const store = useDownloadStore.getState();
+      const tasks = Object.values(store.tasks);
+      const activeCount = tasks.filter((t) => t.status === 'downloading').length;
+      if (activeCount >= MAX_CONCURRENT_DOWNLOADS) {
+        return;
+      }
+      const queued = tasks.filter((t) => t.status === 'queued');
+      if (queued.length === 0) {
+        return;
+      }
+      // M3 (deferred lane): the Wi-Fi-only gate, made real by netinfo. Held
+      // tasks STAY 'queued' (visible as waiting in the list) and start via the
+      // watcher the moment the connection leaves cellular.
+      if (useSettingsStore.getState().downloadOverWifiOnly && (await isCellularNow())) {
+        return;
+      }
+      // The probe above is async — re-read the slot; it may have been
+      // cancelled or started by a concurrent event while we awaited.
+      const fresh = useDownloadStore.getState().tasks[queued[0].id];
+      if (!fresh || fresh.status !== 'queued') {
+        continue;
+      }
+      this.beginDownload(fresh);
     }
-    const queued = tasks.filter((t) => t.status === 'queued');
-    if (queued.length === 0) {
-      return;
-    }
-    // M3 (deferred lane): the Wi-Fi-only gate, made real by netinfo. Held
-    // tasks STAY 'queued' (visible as waiting in the list) and start via the
-    // watcher the moment the connection leaves cellular.
-    if (useSettingsStore.getState().downloadOverWifiOnly && (await isCellularNow())) {
-      return;
-    }
-    // The probe above is async — re-read the slot; it may have been
-    // cancelled or started by a concurrent event while we awaited.
-    const fresh = useDownloadStore.getState().tasks[queued[0].id];
-    if (!fresh || fresh.status !== 'queued') {
-      return;
-    }
-    this.beginDownload(fresh);
   }
 
   private async beginDownload(task: DownloadTask): Promise<void> {

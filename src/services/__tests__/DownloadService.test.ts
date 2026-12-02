@@ -10,7 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MediaItem } from '../../types/media';
-import { useDownloadStore } from '../../store/downloadStore';
+import { useDownloadStore, type DownloadTask, type DownloadStatus } from '../../store/downloadStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 // S-native-20 (finding mobile-native-037): the scrub helper is a pure module
 // export; importing it top-level is the proven pattern from the sibling
@@ -534,6 +534,127 @@ describe('DownloadService', () => {
 
       const ts = fs.readFileSync(path.resolve(__dirname, '../DownloadService.ts'), 'utf8');
       expect(ts).toContain('${scrubSignedUrlQueries(error)}');
+    });
+  });
+
+  // S-native-12 (findings mobile-native-011 / mobile-native-025): the restore
+  // boundary sweeps zombie 'downloading' rows (native registries cannot
+  // survive a process death) and the pump fills every free slot per kick.
+  describe('S-native-12 — boot zombie sweep + pump-to-cap', () => {
+    // The key downloadStore persists the tasks map under (not exported).
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    function seededTask(
+      id: string,
+      itemId: string,
+      status: DownloadStatus,
+      extra: Partial<DownloadTask> = {},
+    ): DownloadTask {
+      return {
+        id,
+        itemId,
+        item: makeItem({ id: itemId }),
+        status,
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 10000,
+        localPath: '',
+        quality: 'original',
+        createdAt: 1,
+        ...extra,
+      };
+    }
+
+    it('rewrites persisted zombie \'downloading\' rows to \'queued\' and writes the repair back (finding mobile-native-011)', async () => {
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          z1: seededTask('z1', 'item-z1', 'downloading', {
+            progress: 0.4,
+            downloadedBytes: 4096,
+            resumeOffset: 4096,
+          }),
+        }),
+      );
+
+      await useDownloadStore.getState().loadPersistedTasks();
+
+      const restored = useDownloadStore.getState().tasks.z1;
+      expect(restored.status).toBe('queued');
+      // Resume semantics ride along: the partial file must still resume.
+      expect(restored.resumeOffset).toBe(4096);
+
+      // The repair lands in the blob, not just in memory — a later restore
+      // cannot resurrect the zombie status or re-warn forever.
+      const blob = JSON.parse((await AsyncStorage.getItem(DOWNLOADS_KEY)) as string);
+      expect(blob.z1.status).toBe('queued');
+    });
+
+    it('boot re-issues swept zombies and un-wedges a queue they had blocked (finding mobile-native-011)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          z1: seededTask('z1', 'item-z1', 'downloading', { downloadedBytes: 4096, resumeOffset: 4096 }),
+          z2: seededTask('z2', 'item-z2', 'downloading', { downloadedBytes: 2048, resumeOffset: 2048 }),
+          q3: seededTask('q3', 'item-q3', 'queued'),
+        }),
+      );
+
+      const { service, native } = loadService({ withNative: true });
+      await flush();
+
+      // The two zombies fill the cap of 2 and BOTH resume now; before this
+      // step they sat 'downloading' over dead native registries and nothing
+      // ever started again. q3 stays queued (cap respected).
+      expect(service).toBeDefined();
+      expect(native).not.toBeNull();
+      expect(native!.startDownload).toHaveBeenCalledTimes(2);
+      const started = native!.startDownload.mock.calls.map((c) => c[0]);
+      expect(started.sort()).toEqual(['z1', 'z2']);
+      // The saved resumeOffset survives the sweep into the 5-arg start call.
+      const z1Call = native!.startDownload.mock.calls.find((c) => c[0] === 'z1');
+      expect(z1Call?.[3]).toBe(4096);
+
+      const tasks = useDownloadStore.getState().tasks;
+      expect(tasks.z1.status).toBe('downloading');
+      expect(tasks.z2.status).toBe('downloading');
+      expect(tasks.q3.status).toBe('queued');
+    });
+
+    it('one pump kick fills every free slot up to the cap (finding mobile-native-025)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      await flush(); // settle the empty boot pump before seeding
+
+      // Three queued rows at once (e.g. a sweep + fresh enqueues): ONE kick
+      // must start TWO, not one — the old pump began exactly one task per
+      // kick and only the completion/failure re-pumps filled the rest.
+      useDownloadStore.setState({
+        tasks: {
+          a: seededTask('a', 'item-a', 'queued'),
+          b: seededTask('b', 'item-b', 'queued'),
+          c: seededTask('c', 'item-c', 'queued'),
+        },
+      });
+      service.processQueue();
+      await flush();
+
+      expect(native!.startDownload).toHaveBeenCalledTimes(2);
+      const statuses = Object.values(useDownloadStore.getState().tasks).map((t) => t.status);
+      expect(statuses.filter((s) => s === 'downloading')).toHaveLength(2);
+      expect(statuses.filter((s) => s === 'queued')).toHaveLength(1);
+    });
+
+    it('enqueue-2 starts two tasks under cap=2 (finding mobile-native-025)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+
+      await service.startDownload(makeItem({ id: 'e1' }));
+      await service.startDownload(makeItem({ id: 'e2' }));
+      await flush();
+
+      expect(native!.startDownload).toHaveBeenCalledTimes(2);
     });
   });
 });
