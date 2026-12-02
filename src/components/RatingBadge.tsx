@@ -62,6 +62,9 @@ export const RatingBadge: React.FC<RatingBadgeProps> = ({
   const clampedScore = Math.max(0, Math.min(10, score));
   const stars = scoreToStars(clampedScore);
   const isSmall = size === 'small';
+  // S-ui-35 (phlix-mobile-ui-056): one number formats both the visible text
+  // and the spoken label — whole when whole, else one decimal.
+  const scoreLabel = clampedScore.toFixed(clampedScore % 1 === 0 ? 0 : 1);
 
   const starCharacters = {
     full: '★',
@@ -72,7 +75,16 @@ export const RatingBadge: React.FC<RatingBadgeProps> = ({
   };
 
   return (
-    <View style={styles.container} testID={testID}>
+    <View
+      style={styles.container}
+      testID={testID}
+      // S-ui-35 (phlix-mobile-ui-056): announce the rating as ONE labeled
+      // element instead of glyph soup + a raw "7.5/10" (which TalkBack read
+      // star-by-star, then "slash"). The label replaces contained text; the
+      // visual children stay decorative (LocalPlaceholder's own idiom).
+      accessibilityRole="text"
+      accessibilityLabel={`Rated ${scoreLabel} out of 10`}
+    >
       <Text
         style={[
           styles.star,
@@ -98,8 +110,9 @@ export const RatingBadge: React.FC<RatingBadgeProps> = ({
           styles.score,
           isSmall ? styles.scoreSmall : styles.scoreLarge,
         ]}
+        accessibilityElementsHidden
       >
-        {clampedScore.toFixed(clampedScore % 1 === 0 ? 0 : 1)}/10
+        {scoreLabel}/10
       </Text>
     </View>
   );

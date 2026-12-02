@@ -46,12 +46,20 @@ export const ContinueWatching: React.FC<ContinueWatchingProps> = ({
     // `duration_ticks` (100ns ticks); there is NO server `progress_percent`
     // on the wire — the old read of that phantom pinned the bar at 0% forever.
     const progress = continueWatchingProgressPercent(item);
+    // S-ui-35: one source for the visible copy and the spoken label.
+    const watchedPercent = Math.round(progress);
 
     return (
       <TouchableOpacity
         style={[styles.card, { width: cardWidth }]}
         onPress={() => onItemPress(item)}
         activeOpacity={0.8}
+        // S-ui-35 (phlix-mobile-ui-056): the outer card was the unlabeled half
+        // of the row — only the inner ▶ carried a name (M-MOBILE-68). Role +
+        // combined label follow the PosterCard pattern; the ▶ stays its own
+        // separately-announced action.
+        accessibilityRole="button"
+        accessibilityLabel={`${item.name}, ${watchedPercent} percent watched`}
       >
         {backdropUri !== undefined ? (
           <Image
@@ -59,6 +67,8 @@ export const ContinueWatching: React.FC<ContinueWatchingProps> = ({
             source={{ uri: backdropUri }}
             style={[styles.backdrop, { width: cardWidth, height: cardHeight }]}
             resizeMode="cover"
+            // S-ui-35: decorative once the card is labeled (PosterCard:74 law).
+            accessible={false}
           />
         ) : (
           <LocalPlaceholder
@@ -71,7 +81,7 @@ export const ContinueWatching: React.FC<ContinueWatchingProps> = ({
               {item.name}
             </Text>
             <Text style={styles.progressText}>
-              {Math.round(progress)}% watched
+              {watchedPercent}% watched
             </Text>
           </View>
           <TouchableOpacity

@@ -63,6 +63,13 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
         setShowAddSheet(true);
       }}
       activeOpacity={0.8}
+      // S-ui-35 (phlix-mobile-ui-056): the card itself was announced as
+      // nothing — no role, no combined name (the PosterCard/RecommendationCard
+      // M-MOBILE-68 label law). The caption Texts stay rendered; the label is
+      // the single speakable name of the whole press target.
+      accessibilityRole="button"
+      accessibilityLabel={item.year ? `${item.name}, ${item.year}` : item.name}
+      // S-mobile-once-11 hold law (untouched): the long-press affordance text.
       accessibilityHint="Press and hold to add to a collection"
     >
       {posterUri !== undefined && failedUri !== posterUri ? (
@@ -73,6 +80,8 @@ const MediaCardInner: React.FC<MediaCardProps> = ({
           // M-MOBILE-75 (review mobile__crossfe Minor 15): decode-at-size.
           resizeMethod="resize"
           onError={() => setFailedUri(posterUri)}
+          // S-ui-35: decorative once the card is labeled (PosterCard:74 law).
+          accessible={false}
         />
       ) : (
         <LocalPlaceholder
