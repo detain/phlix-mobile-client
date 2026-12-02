@@ -115,6 +115,51 @@ const SIGNED_URL_QUERY =
 export const scrubSignedUrlQueries = (raw: string): string =>
   raw.replace(SIGNED_URL_QUERY, '$1');
 
+/* ── S-native-21 (finding mobile-native-038): honest container extension ─────
+ * getLocalPath used to stamp a literal `.mp4` onto EVERY download, but
+ * beginDownload streams whatever `getStreamUrl` hands back: the server
+ * direct-play lane forwards the ORIGINAL container bytes (an mkv source
+ * arrives as mkv), and the estate's minted URL `/media/{id}/stream?exp=…&sig=…`
+ * carries no extension at all. The stored name lied: export/share/Quick Look
+ * see a misnamed container, and a URI-extension mime hint (Android Media3)
+ * can pick the wrong extractor before content sniffing. The extension is now
+ * DERIVED from the stream URL path: a recognized container suffix is kept
+ * (lowercased), and when the URL declares none the file is stored WITHOUT a
+ * fake extension — honest absence beats a confident lie. The whitelist IS the
+ * sanitizer: only a literal table entry can reach the filename, so a hostile
+ * `stream_url` cannot smuggle separators into the name (same law as
+ * M-MOBILE-30 for id/name). In-app offline playback is unaffected by either
+ * outcome: both native players content-sniff the local file — no surface
+ * reads a mime from this name (verified: no setMimeType from URI on either
+ * bridge, and downloadStore's MOB-27 containment checks flatness, not the
+ * suffix).
+ */
+const CONTAINER_EXTENSIONS: readonly string[] = [
+  'mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'ts', 'm2ts', 'mts', 'mpg',
+  'mpeg', 'wmv', 'flv', 'ogv', '3gp',
+];
+
+/**
+ * The honest container extension declared by a stream URL's PATH, or null
+ * when the URL declares none the table recognizes. Query and fragment are
+ * cut before the probe (signed URLs carry their credentials there); the
+ * final path segment's trailing suffix is matched case-insensitively against
+ * CONTAINER_EXTENSIONS and returned lowercased. Playlist manifests (`m3u8`,
+ * `mpd`) are deliberately NOT containers — they name no payload format.
+ */
+export const honestContainerExtension = (streamUrl: string): string | null => {
+  const pathPart = streamUrl.split(/[?#]/)[0] ?? '';
+  const segment = pathPart.slice(pathPart.lastIndexOf('/') + 1);
+  const dot = segment.lastIndexOf('.');
+  // dot <= 0: no dot, or a leading-dot hidden name ('.hidden').
+  // dot at the end: a trailing dot names no extension ('file.').
+  if (dot <= 0 || dot === segment.length - 1) {
+    return null;
+  }
+  const ext = segment.slice(dot + 1).toLowerCase();
+  return CONTAINER_EXTENSIONS.includes(ext) ? ext : null;
+};
+
 function getNativeDownloader(): PhlixDownloaderInterface | undefined {
   return NativeModules.PhlixDownloader as PhlixDownloaderInterface | undefined;
 }
@@ -425,7 +470,7 @@ class DownloadService {
       if (!streamUrl) {
         throw new Error('No downloadable stream available for this item');
       }
-      const localPath = this.getLocalPath(task.item);
+      const localPath = this.getLocalPath(task.item, streamUrl);
       store.updateTaskProgress(taskId, task.resumeOffset ?? 0, 0);
 
       // 5-arg shape (taskId, url, localPath, resumeOffset, totalBytesHint) —
@@ -446,7 +491,7 @@ class DownloadService {
   // no native writer it could only ever fabricate completion. beginDownload
   // now refuses the work up front instead.)
 
-  private getLocalPath(item: MediaItem): string {
+  private getLocalPath(item: MediaItem, streamUrl: string): string {
     // BOTH wire-supplied parts are sanitized, not just the title: `item.id` is
     // server content, and an unsanitized id smuggles path separators
     // ('../../etc/x') or bare dots ('..') into the filename, escaping the
@@ -454,7 +499,11 @@ class DownloadService {
     // class-preserving replace is a no-op on honest input.
     const safeId = item.id.replace(/[^a-z0-9]/gi, '_');
     const safeName = item.name.replace(/[^a-z0-9]/gi, '_');
-    const filename = `${safeId}_${safeName}.mp4`;
+    // S-native-21 (finding mobile-native-038): the extension comes from the
+    // stream URL the bytes actually arrive on, never from a stamped-on
+    // pretend; an unrecognized container keeps the name extensionless.
+    const ext = honestContainerExtension(streamUrl);
+    const filename = ext === null ? `${safeId}_${safeName}` : `${safeId}_${safeName}.${ext}`;
     // BOTH platforms consume the native-published `documentsPath` constant
     // (review mobile__crossfe M1). The Android arm used to return a hardcoded
     // a shared-storage Downloads path: at targetSdk 36, enforced

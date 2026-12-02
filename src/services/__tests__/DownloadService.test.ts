@@ -15,7 +15,9 @@ import { useSettingsStore } from '../../stores/useSettingsStore';
 // S-native-20 (finding mobile-native-037): the scrub helper is a pure module
 // export; importing it top-level is the proven pattern from the sibling
 // DownloadService.failureCopy.test.ts.
-import { scrubSignedUrlQueries } from '../DownloadService';
+// S-native-21 (finding mobile-native-038): the extension-derivation helper is
+// pure for the same reason and rides the same import.
+import { scrubSignedUrlQueries, honestContainerExtension } from '../DownloadService';
 
 // ── playbackManager mock (E2 signed stream URL resolver) ───────────────────────
 const mockGetStreamUrl = jest.fn();
@@ -719,6 +721,116 @@ describe('DownloadService', () => {
       await flush();
 
       expect(native!.startDownload).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // S-native-21 (finding mobile-native-038): the stored extension used to be a
+  // hardcoded `.mp4` on every download, whatever container actually arrived.
+  describe('honest container extension (S-native-21)', () => {
+    /**
+     * Destination the service handed the native writer for one stream URL.
+     * Fully isolated per call (mirrors beforeEach): sharing the store between
+     * calls would let an earlier row ride into the next loadService as a boot
+     * zombie and pollute the captured start list.
+     */
+    async function destinationFor(streamUrl: string): Promise<string> {
+      jest.clearAllMocks();
+      jest.resetModules();
+      await AsyncStorage.clear();
+      resetStore();
+      mockGetStreamUrl.mockResolvedValue(streamUrl);
+      const { service, native } = loadService({ withNative: true });
+      await service.startDownload(makeItem({ id: 'item-1', name: 'Ep One' }));
+      await flush();
+      expect(native!.startDownload).toHaveBeenCalledTimes(1);
+      return String(native!.startDownload.mock.calls[0][2]);
+    }
+
+    it('an mkv direct-play source is stored with an .mkv name, not a pretend .mp4', async () => {
+      // The whole finding in one line: getStreamUrl hands back the original
+      // container (direct-play copies it verbatim), so the name must say mkv.
+      expect(await destinationFor('https://srv/origin/Movie.mkv')).toBe(
+        '/Documents/item_1_Ep_One.mkv',
+      );
+    });
+
+    it('the suffix is read from the PATH only — the signed query and any fragment never decide it', async () => {
+      // An HLS master mint carries a `.m3u8` PATH and a query; the payload this
+      // URL actually delivers is whatever the manifest points at, so the name
+      // must NOT claim the manifest extension.
+      expect(
+        await destinationFor('https://srv/api/v1/media/item-1/stream/master.m3u8?exp=1700000000&sig=deadbeef'),
+      ).toBe('/Documents/item_1_Ep_One');
+      // A fragment-shaped suffix is equally inert.
+      expect(await destinationFor('https://srv/Movie#notes.mkv')).toBe('/Documents/item_1_Ep_One');
+    });
+
+    it('an unrecognized or absent suffix stores NO extension (honest absence beats a confident lie)', async () => {
+      // The estate's real mint path: `/media/{id}/stream` with no suffix at all.
+      expect(
+        await destinationFor('https://honeypot.phlix.is.cc/api/v1/media/abc-123/stream?exp=1&sig=x'),
+      ).toBe('/Documents/item_1_Ep_One');
+      expect(await destinationFor('https://srv/Movie.xyz')).toBe('/Documents/item_1_Ep_One');
+      expect(await destinationFor('https://srv/Movie.')).toBe('/Documents/item_1_Ep_One');
+      expect(await destinationFor('https://srv/dir/')).toBe('/Documents/item_1_Ep_One');
+    });
+
+    it('a server-supplied suffix cannot smuggle a path separator into the destination (M-MOBILE-30 law, extended to the extension)', async () => {
+      // stream_url is server content. The whitelist — not a regex on the URL —
+      // is what makes this safe: only a table entry ever reaches the name.
+      expect(await destinationFor('https://srv/Movie.mkv/../../etc/passwd')).toBe(
+        '/Documents/item_1_Ep_One',
+      );
+      expect(await destinationFor('https://srv/Movie.mp4%2F..%2Fevil')).toBe(
+        '/Documents/item_1_Ep_One',
+      );
+      const dest = await destinationFor('https://srv/Movie.%6D%70%34');
+      expect(dest).toBe('/Documents/item_1_Ep_One');
+      expect(dest).not.toMatch(/\.\./);
+    });
+
+    it('recognized containers ride through lowercased, and the known set covers the direct-play reality', () => {
+      expect(honestContainerExtension('https://srv/Film.MKV')).toBe('mkv');
+      expect(honestContainerExtension('https://srv/Film.Mp4?x=1')).toBe('mp4');
+      expect(honestContainerExtension('https://srv/Film.ts')).toBe('ts');
+      expect(honestContainerExtension('https://srv/Film.webm')).toBe('webm');
+      expect(honestContainerExtension('https://srv/Film.mov')).toBe('mov');
+      expect(honestContainerExtension('https://srv/Film.m2ts')).toBe('m2ts');
+    });
+
+    it('playlist manifests and non-containers are never claimed as the stored format', () => {
+      for (const url of ['a/b.m3u8', 'a/b.mpd', 'a/b.m3u', 'a/b.xml', 'a/b.mjpg']) {
+        expect(honestContainerExtension(`https://srv/${url}`)).toBeNull();
+      }
+      // A dotfile-style last segment has no suffix to trust.
+      expect(honestContainerExtension('https://srv/.mkv')).toBeNull();
+      expect(honestContainerExtension('')).toBeNull();
+    });
+
+    it('the .mp4 claim is now DERIVED, never a literal — a source with no suffix no longer says mp4 (permanent law pin)', () => {
+      const src = fs.readFileSync(path.resolve(__dirname, '../DownloadService.ts'), 'utf8');
+      // The filename is built from the derived extension; the old hardcoded
+      // template is gone from the construction site.
+      expect(src).toContain('honestContainerExtension(streamUrl)');
+      expect(src).not.toMatch(/const filename = `\$\{safeId\}_\$\{safeName\}\.mp4`;?/);
+      // And the derivation is a closed table, not an open regex on server text.
+      expect(src).toMatch(/const CONTAINER_EXTENSIONS[^=]*=\s*\[/);
+      expect(src).toContain('CONTAINER_EXTENSIONS.includes(ext) ? ext : null');
+    });
+
+    it('the destination extension always matches what the URL declared (round-trip honesty)', async () => {
+      for (const url of [
+        'https://srv/a/Film.mkv',
+        'https://srv/a/Film.MP4',
+        'https://srv/a/Film.webm',
+        'https://srv/a/Film',
+        'https://srv/a/Film.iso',
+      ]) {
+        const expected = honestContainerExtension(url);
+        const suffix = expected === null ? '' : `.${expected}`;
+        const dest = await destinationFor(url);
+        expect(dest).toBe(`/Documents/item_1_Ep_One${suffix}`);
+      }
     });
   });
 });
