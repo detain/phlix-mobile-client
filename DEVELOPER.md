@@ -41,7 +41,6 @@ src/
 | `navigation/` | React Navigation setup, root navigator, deep-link routing |
 | `screens/` | Full-screen views, screen-specific logic |
 | `services/` | Secure vault, downloads, notifications, playback progress |
-| _(jest mocks)_ | Native/JS-only modules are mocked in `jest.setup.js` (reanimated via `react-native-reanimated/mock`, notifee inline) — there is no `src/stubs/` |
 | `store/` | Non-hook Zustand modules (hub session, syncplay, downloads, server scope) |
 | `stores/` | Hook-style application state (`use*Store.ts`) |
 | `syncplay/` | SyncPlay protocol client: direct WS + hub relay, error catalog |
@@ -291,7 +290,7 @@ today** (no i18n extraction yet; see README §User Features).
 
 ## State Management
 
-Phlix Mobile uses **Zustand** for state management - a lightweight alternative to Redux.
+Phlix Mobile uses **Zustand** for state management — a lightweight alternative to Redux.
 
 ### Store Architecture
 
@@ -350,7 +349,11 @@ interface PlayerState {
   duration: number;
   volume: number;
   isMuted: boolean;
-  playbackRate: number;
+  playbackRate: number;  // STORE STATE ONLY — not a control: neither native
+                         // bridge exposes a rate command (see "No playback-rate
+                         // control exists on this bridge" above), and no UI or
+                         // playback code reads or writes it today (the setter
+                         // is exercised in store tests only)
 
   // Tracks
   subtitleTracks: SubtitleTrack[];
@@ -564,12 +567,16 @@ The command canon (jest invocations, coverage, `npm run typecheck`,
 [Type Checking](README.md#type-checking). It is intentionally not duplicated
 here.
 
+Native/JS-only modules are mocked in `jest.setup.js` (reanimated via
+`react-native-reanimated/mock`, notifee stubbed inline) — there is no
+`src/stubs/` directory; mocks are test infrastructure, not an app layer.
+
 ### Native Module Development
 
 #### iOS Native Module Updates
 
 1. Modify files in `ios/LocalPods/PhlixPlayer/` (this pod holds all four iOS native families — `PhlixPlayer*`, `PhlixDownloader*`, `PhlixRandom*`, `PhlixWebAuthn*` — the source glob auto-includes new files)
-2. Run `pod install` in `ios/` directory
+2. Run `bundle exec pod install --project-directory=ios` from the repo root (after `bundle install`)
 3. Clean and rebuild: `xcodebuild clean`
 4. Verify in Xcode that changes compile
 5. If the change added/removed a native pod (a new dependency with an iOS podspec, not just an edit to existing pod sources), commit the regenerated `ios/Podfile.lock` — CI's `npm run check:podfile-lock` leg (`scripts/check-podfile-lock.mjs`, M-MOBILE-09) fails loud when the committed lock no longer names every auto-linked pod; the gate needs no macOS, so run it locally before pushing
@@ -614,10 +621,16 @@ phlix-mobile/
 │   │   ├── <Name>Manager.ts  # The 17 API managers (see "API Managers" table)
 │   │   └── index.ts          # Re-exports
 │   ├── components/
-│   │   ├── layout/          # Layout components
+│   │   ├── cast/            # CastButton, CastSessionPill, castPillHelpers
+│   │   ├── collections/     # AddToCollectionSheet (add-to-collection path)
+│   │   ├── layout/          # Layout components (SafeContainer)
 │   │   ├── media/           # Media display components
 │   │   ├── player/          # Player controls
-│   │   └── ui/              # General UI components
+│   │   ├── syncplay/        # SyncPlayModal, SyncPlayOverlay (group-watch UI)
+│   │   ├── ui/              # General UI components
+│   │   ├── ErrorBoundary.tsx   # Root render-phase error boundary
+│   │   ├── RatingBadge.tsx     # Age/content rating chip
+│   │   └── ServerSwitcher.tsx  # Active-server picker (multi-server setups)
 │   ├── navigation/
 │   │   ├── RootNavigator.tsx# Main navigation setup
 │   │   └── index.ts
