@@ -12,6 +12,47 @@ class PhlixPlayerView: RCTViewManager {
     override static func requiresMainQueueSetup() -> Bool {
         return true
     }
+
+    // S-native-01 (finding mobile-native-001): the command surface. UI manager
+    // commands arrive on the manager (with the view's reactTag prepended by
+    // the bridge/interop layer), NOT on the view — the old @objc methods on
+    // the wrapper were unreachable dead code. Resolve the live wrapper via the
+    // UI manager's tag registry on the UI queue (RN core manager idiom).
+    private func withPlayerView(_ reactTag: NSNumber, _ apply: @escaping (PhlixPlayerViewWrapper) -> Void) {
+        guard let uiManager = bridge?.uiManager else { return }
+        uiManager.addUIBlock { _, _ in
+            guard let view = uiManager.view(forReactTag: reactTag) as? PhlixPlayerViewWrapper else { return }
+            apply(view)
+        }
+    }
+
+    @objc func play(_ reactTag: NSNumber) {
+        withPlayerView(reactTag) { $0.play() }
+    }
+
+    @objc func pause(_ reactTag: NSNumber) {
+        withPlayerView(reactTag) { $0.pause() }
+    }
+
+    @objc func seekTo(_ reactTag: NSNumber, position: Double) {
+        withPlayerView(reactTag) { $0.seekTo(position) }
+    }
+
+    @objc func setVolume(_ reactTag: NSNumber, volume: Float) {
+        withPlayerView(reactTag) { $0.volume = volume }
+    }
+
+    @objc func setMuted(_ reactTag: NSNumber, muted: Bool) {
+        withPlayerView(reactTag) { $0.muted = muted }
+    }
+
+    @objc func startPiP(_ reactTag: NSNumber) {
+        withPlayerView(reactTag) { $0.startPiP() }
+    }
+
+    @objc func stopPiP(_ reactTag: NSNumber) {
+        withPlayerView(reactTag) { $0.stopPiP() }
+    }
 }
 
 class PhlixPlayerViewWrapper: UIView {
@@ -50,9 +91,25 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
-    // Volume and muted are handled via methods to avoid Objective-C selector conflicts
-    private var _volume: Float = 1.0
-    private var _muted: Bool = false
+    // S-native-01 (finding mobile-native-029): REAL @objc stored properties —
+    // RCT_EXPORT_VIEW_PROPERTY(volume/muted) set them via KVC on the view (the
+    // old private ivars had no setter, so the props were a fiction), and the
+    // manager's setVolume:/setMuted: commands write them too. Their didSet
+    // applies to the LIVE AVPlayer immediately instead of only at the next
+    // loadVideo (Android parity: setVolume/setMuted in PhlixPlayerView.kt).
+    @objc var volume: Float = 1.0 {
+        didSet { applyVolumeState() }
+    }
+
+    @objc var muted: Bool = false {
+        didSet { applyVolumeState() }
+    }
+
+    /// Single source of truth mapping (volume, muted) onto the live player.
+    private func applyVolumeState() {
+        let clamped = max(0, min(1, volume))
+        player?.volume = muted ? 0 : clamped
+    }
 
     // S-native-20 (finding mobile-native-037): AVFoundation's
     // localizedDescription can embed the failing media URL — and Phlix stream
@@ -127,9 +184,8 @@ class PhlixPlayerViewWrapper: UIView {
             }
         }
 
-        // Apply current volume/muted state
-        player?.volume = _volume
-        player?.isMuted = _muted
+        // Apply current volume/muted state to the freshly created player.
+        applyVolumeState()
 
         // Observe player status
         playerItem?.addObserver(self, forKeyPath: "status", options: [.new], context: nil)
@@ -226,15 +282,10 @@ class PhlixPlayerViewWrapper: UIView {
         player?.seek(to: time)
     }
 
-    @objc func updateVolume(_ volume: Float) {
-        _volume = volume
-        player?.volume = volume
-    }
-
-    @objc func updateMuted(_ muted: Bool) {
-        _muted = muted
-        player?.isMuted = muted
-    }
+    // S-native-01: the old `updateVolume`/`updateMuted` methods lived on the
+    // VIEW, where the bridge could never reach them (commands land on the
+    // manager). The manager's setVolume:/setMuted: now write the live `volume`
+    // /`muted` properties above, which apply to the running player via didSet.
 
     // P3-S4: Picture-in-Picture
     @objc func startPiP() {

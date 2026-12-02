@@ -14,13 +14,21 @@ RCT_EXPORT_VIEW_PROPERTY(onPlaybackEvent, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onProgress, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onError, RCTDirectEventBlock)
 
-RCT_EXTERN_METHOD(play)
-RCT_EXTERN_METHOD(pause)
-RCT_EXTERN_METHOD(seekTo:(double)position)
-RCT_EXTERN_METHOD(updateVolume:(float)volume)
-RCT_EXTERN_METHOD(updateMuted:(BOOL)muted)
+// S-native-01 (finding mobile-native-001): every view command takes
+// `reactTag:` as its FIRST argument. Both the Paper bridge and the Fabric
+// interop layer route dispatchViewManagerCommand by looking the manager
+// method up by exported name and PREPENDING the view's tag — without it the
+// command never reaches the view (the old reactTag-less externs made every
+// iOS command a silent no-op). Command names are unified with Android's
+// receiveCommand set (play/pause/seekTo/setVolume/setMuted); startPiP/stopPiP
+// are iOS-only (no Android branch).
+RCT_EXTERN_METHOD(play:(nonnull NSNumber *)reactTag)
+RCT_EXTERN_METHOD(pause:(nonnull NSNumber *)reactTag)
+RCT_EXTERN_METHOD(seekTo:(nonnull NSNumber *)reactTag position:(double)position)
+RCT_EXTERN_METHOD(setVolume:(nonnull NSNumber *)reactTag volume:(float)volume)
+RCT_EXTERN_METHOD(setMuted:(nonnull NSNumber *)reactTag muted:(BOOL)muted)
 // P3-S4: Picture-in-Picture
-RCT_EXTERN_METHOD(startPiP)
-RCT_EXTERN_METHOD(stopPiP)
+RCT_EXTERN_METHOD(startPiP:(nonnull NSNumber *)reactTag)
+RCT_EXTERN_METHOD(stopPiP:(nonnull NSNumber *)reactTag)
 
 @end

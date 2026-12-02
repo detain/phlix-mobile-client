@@ -58,7 +58,7 @@ import {
 import { ErrorView } from '../components/ui/ErrorView';
 import { downloadService } from '../services/DownloadService';
 import { playbackProgressReporter } from '../services/PlaybackProgressReporter';
-import type { PlaybackEvent, PhlixPlayerViewProps } from '../native/types';
+import type { PlaybackEvent, PhlixPlayerViewProps, PhlixPlayerCommandName } from '../native/types';
 import {
   syncPlayService,
   type PlaybackCommand,
@@ -108,8 +108,18 @@ try {
   console.warn('PhlixPlayerView native module not available, using placeholder');
 }
 
-// Helper to dispatch commands to native player
-const dispatchPlayerCommand = (ref: React.RefObject<any>, command: string, args?: any[]) => {
+// Helper to dispatch commands to the native player view. `command` is typed
+// against PHLIX_PLAYER_COMMANDS (src/native/types.ts) — the honest surface
+// both managers implement — so a fabricated command name cannot compile, and
+// NativeAudioSelectionBoundary.test.ts asserts the surface against the real
+// iOS/Android bridge sources at runtime. Under the new architecture the bridge
+// routes each command to the manager method by name with the view's reactTag
+// prepended (S-native-01: every iOS RCT_EXTERN_METHOD now takes `reactTag:`).
+const dispatchPlayerCommand = (
+  ref: React.RefObject<any>,
+  command: PhlixPlayerCommandName,
+  args?: any[],
+) => {
   if (ref.current) {
     const nodeHandle = findNodeHandle(ref.current);
     if (nodeHandle) {
@@ -129,8 +139,9 @@ const toSyncPlayPositionMs = (seconds: number): number => seconds * 1000;
  * to the store, but APPLYING it to the native player is unsupported — the JS
  * bridge exposes no audio-selection surface at all:
  *  - iOS exports exactly 9 props (src/autoPlay/startPosition/volume/muted/
- *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 7 commands
- *    (play/pause/seekTo/updateVolume/updateMuted/startPiP/stopPiP) —
+ *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 7 reactTag:-routed
+ *    commands (play/pause/seekTo/setVolume/setMuted/startPiP/stopPiP —
+ *    names unified with Android; startPiP/stopPiP iOS-only) —
  *    `ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m`, no
  *    `selectMediaOption`/`AVAudioMediaSelectionOption` anywhere in the pod.
  *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted

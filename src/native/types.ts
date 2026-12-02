@@ -53,15 +53,56 @@ export interface PhlixPlayerViewProps {
   onError?: (event: NativeSyntheticEvent<{ error: string }>) => void;
 }
 
-export interface PhlixPlayerInterface extends NativeModule {
-  play(): void;
-  pause(): void;
-  seekTo(position: number): void;
-  setVolume(volume: number): void;
-  setMuted(muted: boolean): void;
-  getCurrentPosition(callback: (position: number) => void): void;
-  getDuration(callback: (duration: number) => void): void;
-}
+/**
+ * S-native-01 (findings mobile-native-001/029/030): the single honest
+ * declaration of the player view's COMMAND surface. The retired
+ * PhlixPlayerInterface declared NativeModule METHODS (play/pause/…/
+ * getCurrentPosition/getDuration) that exist on NEITHER platform — the player
+ * is a requireNativeComponent VIEW, driven by
+ * UIManager.dispatchViewManagerCommand(nodeHandle, name, args) with exactly
+ * these names.
+ *
+ * Names MUST match the native managers byte-for-byte:
+ *   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — RCT_EXTERN_METHOD,
+ *     each taking `reactTag:` as its first argument (the bridge/interop layer
+ *     prepends the view tag when routing a dispatched command).
+ *   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
+ *     — receiveCommand branches.
+ * Cross-platform commands are the shared five; startPiP/stopPiP are iOS-only
+ * (Android has no PiP branch and PlayerScreen gates the PiP control with
+ * Platform.OS === 'ios').
+ *
+ * NativeAudioSelectionBoundary.test.ts asserts this runtime surface against
+ * both managers — the typed interface cannot fabricate commands.
+ */
+export const PHLIX_PLAYER_COMMANDS = {
+  play: 'play',
+  pause: 'pause',
+  seekTo: 'seekTo',
+  setVolume: 'setVolume',
+  setMuted: 'setMuted',
+  startPiP: 'startPiP',
+  stopPiP: 'stopPiP',
+} as const;
+
+/** Every command name any supported bridge can receive. */
+export type PhlixPlayerCommandName =
+  (typeof PHLIX_PLAYER_COMMANDS)[keyof typeof PHLIX_PLAYER_COMMANDS];
+
+/** Commands implemented on BOTH bridges (safe to dispatch unconditionally). */
+export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandName[] = [
+  'play',
+  'pause',
+  'seekTo',
+  'setVolume',
+  'setMuted',
+];
+
+/** Commands iOS exports but Android's receiveCommand has no branch for. */
+export const PHLIX_PLAYER_IOS_ONLY_COMMANDS: readonly PhlixPlayerCommandName[] = [
+  'startPiP',
+  'stopPiP',
+];
 
 /**
  * Native download module surface. Method signatures + event names + payload keys
