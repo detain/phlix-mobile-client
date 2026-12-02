@@ -229,11 +229,10 @@ describe('navigation types', () => {
       expect(params.itemId).toBe('m123');
     });
 
-    it('SeasonDetail requires seasonId', () => {
-      const params: HomeStackParamList['SeasonDetail'] = { seasonId: 's456' };
-      expect(params.seasonId).toBe('s456');
-    });
-
+    // phlix-mobile-ui-045: the 'SeasonDetail requires seasonId' pin was
+    // retired with the phantom param-list key it referenced (the key was
+    // never registered by any navigator and no screen exists); the
+    // routeRegistration gate test now forbids the class.
     it('Recommendations has no params', () => {
       const params: HomeStackParamList['Recommendations'] = undefined;
       expect(params).toBeUndefined();

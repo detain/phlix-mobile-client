@@ -86,7 +86,10 @@ export type TabParamList = {
 export type HomeStackParamList = {
   HomeMain: undefined;
   MediaDetail: { itemId: string };
-  SeasonDetail: { seasonId: string };
+  // phlix-mobile-ui-045 (review mobile__ui QA R-009): `SeasonDetail` was a
+  // phantom — declared here, never registered by any navigator, never a
+  // navigate() target, and no SeasonDetailScreen.tsx exists. The
+  // routeRegistration gate test now forbids new phantoms.
   Recommendations: undefined;
 };
 

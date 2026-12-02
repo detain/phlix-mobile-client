@@ -14,16 +14,13 @@ import { View, StyleSheet, Alert, BackHandler, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuthStore } from '../stores/useAuthStore';
-import {
-  HomeScreen,
-  LibraryScreen,
-  MediaDetailScreen,
-  SearchScreen,
-  SettingsScreen,
-  DownloadsScreen,
-  LoginScreen,
-  RecommendationsScreen,
-} from '../screens';
+// phlix-mobile-ui-038 (review mobile__ui PERF R-003): the 8 eager barrel
+// imports this file used to carry (`import { HomeScreen, ... } from
+// '../screens'`) contradicted the MOB-17 lazy law below — the barrel re-
+// exports every screen module, so pulling it in eagerly dragged all
+// non-Launch screens into the boot graph. Every screen route now resolves
+// through an inline-require getComponent factory; do NOT re-add barrel
+// imports here.
 import { LoadingSpinner } from '../components/ui';
 import { RootStackParamList, TabParamList, HomeStackParamList, LibraryStackParamList } from '../types/navigation';
 // M-MOBILE-67 (review mobile__gameux Major 9): the container no longer takes
@@ -51,10 +48,13 @@ import { createExitGuardHandler, EXIT_CONFIRM } from '../utils/exitGuard';
 import { fireHaptic } from '../utils/haptics';
 import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
 
-// MOB-17: root-stack screens other than Login/Main resolve lazily through
+// MOB-17 (widened by phlix-mobile-ui-038): EVERY screen route — root stack
+// and the nested stacks/tabs alike, Login included — resolves lazily through
 // react-navigation's `getComponent` with INLINE require factories, so Metro
-// (inlineRequires) defers each screen module until first navigation. Do not
-// hoist these requires or re-add the barrel imports above.
+// (inlineRequires) defers each screen module until first navigation. Only the
+// locally-defined navigators (Main/TabNavigator, the stack shells) stay as
+// plain component props. Do not hoist these requires or re-add barrel
+// imports.
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tab = createBottomTabNavigator<TabParamList>();
 const HomeStack = createNativeStackNavigator<HomeStackParamList>();
@@ -113,17 +113,17 @@ const HomeStackNavigator = () => (
   >
     <HomeStack.Screen
       name="HomeMain"
-      component={HomeScreen}
+      getComponent={() => require('../screens/HomeScreen').default}
       options={{ headerShown: false }}
     />
     <HomeStack.Screen
       name="Recommendations"
-      component={RecommendationsScreen}
+      getComponent={() => require('../screens/RecommendationsScreen').default}
       options={{ title: 'For You' }}
     />
     <HomeStack.Screen
       name="MediaDetail"
-      component={MediaDetailScreen}
+      getComponent={() => require('../screens/MediaDetailScreen').default}
       options={{ headerShown: false }}
     />
   </HomeStack.Navigator>
@@ -140,12 +140,12 @@ const LibraryStackNavigator = () => (
   >
     <LibraryStack.Screen
       name="LibraryMain"
-      component={LibraryScreen}
+      getComponent={() => require('../screens/LibraryScreen').default}
       options={{ title: 'My Library' }}
     />
     <LibraryStack.Screen
       name="MediaDetail"
-      component={MediaDetailScreen}
+      getComponent={() => require('../screens/MediaDetailScreen').default}
       options={{ headerShown: false }}
     />
   </LibraryStack.Navigator>
@@ -186,17 +186,17 @@ const TabNavigator = () => {
     <Tab.Screen name="Library" component={LibraryStackNavigator} />
     <Tab.Screen
       name="Search"
-      component={SearchScreen}
+      getComponent={() => require('../screens/SearchScreen').default}
       options={{ headerShown: false }}
     />
     <Tab.Screen
       name="Downloads"
-      component={DownloadsScreen}
+      getComponent={() => require('../screens/DownloadsScreen').default}
       options={{ headerShown: false }}
     />
     <Tab.Screen
       name="Settings"
-      component={SettingsScreen}
+      getComponent={() => require('../screens/SettingsScreen').default}
       options={{ headerShown: false }}
     />
   </Tab.Navigator>
@@ -274,7 +274,10 @@ const RootNavigator = () => {
     <NavigationContainer ref={navigationRef} linking={gatedLinking}>
       <Stack.Navigator id={undefined} screenOptions={{ headerShown: false }}>
         {!isAuthenticated ? (
-          <Stack.Screen name="Login" component={LoginScreen} />
+          <Stack.Screen
+            name="Login"
+            getComponent={() => require('../screens/LoginScreen').default}
+          />
         ) : (
           <>
             <Stack.Screen name="Main" component={TabNavigator} />
@@ -494,6 +497,23 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Passkeys',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
+            {/* phlix-mobile-ui-001 (review mobile__ui QA R-001, critical): the
+                Settings "Parental Controls" row has navigated to this name
+                since the screen landed, but no navigator ever registered it
+                — the declared RootStackParamList key type-checked the call,
+                so the tap was a silent no-op and the whole child-safety
+                surface was unreachable. Lazy registration per the MOB-17
+                law, beside Passkeys as the RN review suggested. */}
+            <Stack.Screen
+              name="ParentalControls"
+              getComponent={() => require('../screens/ParentalControlsScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Parental Controls',
                 headerStyle: { backgroundColor: '#1a1a2e' },
                 headerTintColor: '#fff',
               }}
