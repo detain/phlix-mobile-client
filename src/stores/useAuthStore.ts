@@ -62,6 +62,48 @@ let loginDispatchInFlight = false;
 // the form during a slow boot.
 let registerDispatchInFlight = false;
 
+// S-data-24 (finding phlix-mobile-data-016): logout's cross-subsystem
+// dismissal, extracted so the onAuthInvalidated rail runs the SAME body.
+// Before this, the rail only dropped the store slots: a session that died via
+// the refresh flow left the viewer "in the room" server-side (live SyncPlay
+// socket), kept scheduled local notifications armed, retained the current
+// cleartext-lane verdicts, and stranded the account's server-scoped caches
+// for whoever signs in next — every hazard logout had already been hardened
+// against, unfired on the rail's path. The leg order and error posture below
+// are logout's ORIGINAL, unchanged:
+//   - M-MOBILE-53b/c (review): the live SyncPlay socket (group presence,
+//     position reporting) and any scheduled local notifications both outlive
+//     the credential wipe unless dismissed here. Both legs are best-effort
+//     and precede the async wipe so a failed network revoke later in logout
+//     cannot skip them.
+//   - M-MOBILE-51: the next session resolves its lanes fresh — forget the
+//     current cleartext verdicts at sign-out (banner goes with them).
+//   - S-data-07 (finding phlix-mobile-data-003): sign-out is an account
+//     swap — the same M-MOBILE-18 sweep the hub switch runs must run here
+//     too, or the next account on this device inherits the previous one's
+//     favorites/history/library caches (and a queued download/play write
+//     still holding the old account's ids). Bare like hubStore's call: a
+//     throwing cascade must fail loud, not silently strand the old rows.
+//     On the rail's path a throw here surfaces through the client's listener
+//     catch (api/client.ts logs it) — and the rail drops the store slots
+//     BEFORE calling this, so the M3 signed-out view is never gated behind a
+//     throwing sweep leg (the same order the checkAuth catch and the
+//     host-change subscription already follow).
+function runSignOutTeardown(): void {
+  try {
+    syncPlayService.disconnect();
+  } catch {
+    // A dead socket tearing down twice is fine; never block sign-out.
+  }
+  try {
+    notificationService.cancelAll();
+  } catch {
+    // Notification platform may be unavailable (e.g. tests) — best-effort.
+  }
+  useConnectionSecurityStore.getState().resetLanes();
+  resetServerScopedState();
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   isAuthenticated: false,
@@ -151,33 +193,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   logout: async () => {
     set({ isLoading: true });
     try {
-      // Full sign-out teardown (review M-MOBILE-53b/c): the live SyncPlay
-      // socket (group presence, position reporting) and any scheduled local
-      // notifications both outlive the credential wipe unless dismissed here —
-      // previously logout only cleared tokens, leaving the viewer "in the room"
-      // server-side until the socket's own timeouts noticed. Both legs are
-      // best-effort and precede the async wipe so a failed network revoke
-      // inside authManager.logout cannot skip them.
-      try {
-        syncPlayService.disconnect();
-      } catch {
-        // A dead socket tearing down twice is fine; never block sign-out.
-      }
-      try {
-        notificationService.cancelAll();
-      } catch {
-        // Notification platform may be unavailable (e.g. tests) — best-effort.
-      }
-      // M-MOBILE-51: the next session resolves its lanes fresh — forget the
-      // current cleartext verdicts at sign-out (banner goes with them).
-      useConnectionSecurityStore.getState().resetLanes();
-      // S-data-07 (finding phlix-mobile-data-003): sign-out is an account
-      // swap — the same M-MOBILE-18 sweep the hub switch runs must run here
-      // too, or the next account on this device inherits the previous one's
-      // favorites/history/library caches (and a queued download/play write
-      // still holding the old account's ids). Bare like hubStore's call: a
-      // throwing cascade must fail loud, not silently strand the old rows.
-      resetServerScopedState();
+      // S-data-24: the dismissal legs (M-MOBILE-53b/c socket + notifications,
+      // M-MOBILE-51 lane verdicts, S-data-07 server-scoped sweep) now live in
+      // the shared runSignOutTeardown() body so the auth-invalidation rail
+      // fires the identical teardown — the ordering and best-effort laws
+      // documented there are the ones this path has always followed.
+      runSignOutTeardown();
       await authManager.logout();
     } finally {
       set({
@@ -274,6 +295,17 @@ onAuthInvalidated(() => {
     isLoading: false,
     error: 'Your session expired. Please sign in again.',
   });
+  // S-data-24 (finding phlix-mobile-data-016): the store drop above used to be
+  // the rail's whole job. It now runs logout's full cross-subsystem teardown
+  // too (shared runSignOutTeardown() body): a session proven dead by the
+  // refresh flow must not leave the viewer "in the room" server-side, keep
+  // notifications armed, or strand the lane verdicts and the account's
+  // server-scoped caches. State drops FIRST (M3 law) so a throwing sweep leg
+  // can never gate the honest signed-out view. The server-side revoke leg is
+  // NOT part of this path: the client has already wiped the vault (it awaits
+  // secureStorage.clearTokens() before firing this) and the session is proven
+  // dead, so there is nothing left to revoke.
+  runSignOutTeardown();
 });
 
 // Target-change session teardown (review mobile__exploiter M1): the moment

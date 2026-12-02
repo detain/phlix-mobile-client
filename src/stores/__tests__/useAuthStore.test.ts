@@ -11,6 +11,7 @@ import { authManager } from '../../api/AuthManager';
 import { syncPlayService } from '../../syncplay/SyncPlayService';
 import { notificationService } from '../../services/NotificationService';
 import { useSettingsStore } from '../useSettingsStore';
+import { useConnectionSecurityStore } from '../useConnectionSecurityStore';
 import { secureStorage } from '../../services/SecureStorage';
 
 jest.mock('../../api/AuthManager', () => ({
@@ -80,6 +81,16 @@ const settingsSubscribe = (useSettingsStore as unknown as { subscribe?: jest.Moc
 const hostChangeHandler: ((state: { serverUrl: string }) => void) | null =
   typeof settingsSubscribe?.mock?.calls?.[0]?.[0] === 'function'
     ? (settingsSubscribe.mock.calls[0][0] as (state: { serverUrl: string }) => void)
+    : null;
+
+// S-data-24: the auth-invalidation rail subscribes through the mocked API
+// client at MODULE LOAD. Capture its callback the same file-scope way as the
+// host-change handler above — before the suite's first jest.clearAllMocks()
+// erases the recorded call — so the rail tests can fire the REAL handler.
+const mockedClient = jest.requireMock('../../api/client') as { onAuthInvalidated: jest.Mock };
+const authInvalidatedHandler: (() => void) | null =
+  typeof mockedClient.onAuthInvalidated?.mock?.calls?.[0]?.[0] === 'function'
+    ? (mockedClient.onAuthInvalidated.mock.calls[0][0] as () => void)
     : null;
 
 const mockUser = { id: 'u1', username: 'bob' };
@@ -288,6 +299,84 @@ describe('useAuthStore', () => {
       hostChangeHandler?.({ serverUrl: 'https://reentry.example:8443' });
 
       expect(mockedResetScoped).not.toHaveBeenCalled();
+    });
+  });
+
+  // S-data-24 (finding phlix-mobile-data-016): the onAuthInvalidated rail used
+  // to drop ONLY the store slots. logout's cross-subsystem dismissal (live
+  // SyncPlay socket, scheduled notifications, cleartext-lane verdicts, the
+  // S-data-07 server-scoped sweep) must fire on the rail's path too — a
+  // session that dies via the refresh flow otherwise strands every one of
+  // them. The rail callback is the REAL handler captured at module load.
+  describe('auth-invalidation rail', () => {
+    it('fires the full sign-out teardown and drops the store to signed-out', () => {
+      expect(authInvalidatedHandler).not.toBeNull();
+      // Spy the lane-reset leg on the REAL connection-security store (not
+      // mocked here by design — same posture as the logout tests above, which
+      // have always executed this leg for real); no-op so the test stays
+      // hermetic from the store's internals while the CALL is pinned.
+      const resetLanes = jest
+        .spyOn(useConnectionSecurityStore.getState(), 'resetLanes')
+        .mockImplementation(() => {});
+      useAuthStore.setState({ user: mockUser, isAuthenticated: true });
+
+      authInvalidatedHandler?.();
+
+      expect(mockedSyncPlay.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockedNotifications.cancelAll).toHaveBeenCalledTimes(1);
+      expect(resetLanes).toHaveBeenCalledTimes(1);
+      expect(mockedResetScoped).toHaveBeenCalledTimes(1);
+      // The M3 store-drop law stays intact; it runs FIRST so a throwing sweep
+      // leg can never gate the honest signed-out view.
+      expect(useAuthStore.getState().user).toBeNull();
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useAuthStore.getState().isLoading).toBe(false);
+      expect(useAuthStore.getState().error).toBe(
+        'Your session expired. Please sign in again.'
+      );
+      // No server-side revoke leg on this path: the client wiped the vault and
+      // the session is proven dead (finding scope is the LOCAL dismissal).
+      expect(mockedAuthManager.logout).not.toHaveBeenCalled();
+      resetLanes.mockRestore();
+    });
+
+    // The equivalence the finding demands, made executable: leg-for-leg, the
+    // rail stacks up exactly the counts logout does.
+    it('tears down exactly what logout tears down (leg-for-leg)', async () => {
+      expect(authInvalidatedHandler).not.toBeNull();
+      mockedAuthManager.logout.mockResolvedValue(undefined);
+      const resetLanes = jest
+        .spyOn(useConnectionSecurityStore.getState(), 'resetLanes')
+        .mockImplementation(() => {});
+
+      await useAuthStore.getState().logout();
+      const logoutLegs = {
+        disconnect: mockedSyncPlay.disconnect.mock.calls.length,
+        cancelAll: mockedNotifications.cancelAll.mock.calls.length,
+        resetLanes: resetLanes.mock.calls.length,
+        scopedSweep: mockedResetScoped.mock.calls.length,
+      };
+      mockedSyncPlay.disconnect.mockClear();
+      mockedNotifications.cancelAll.mockClear();
+      resetLanes.mockClear();
+      mockedResetScoped.mockClear();
+
+      authInvalidatedHandler?.();
+      const railLegs = {
+        disconnect: mockedSyncPlay.disconnect.mock.calls.length,
+        cancelAll: mockedNotifications.cancelAll.mock.calls.length,
+        resetLanes: resetLanes.mock.calls.length,
+        scopedSweep: mockedResetScoped.mock.calls.length,
+      };
+      resetLanes.mockRestore();
+
+      expect(logoutLegs).toEqual({
+        disconnect: 1,
+        cancelAll: 1,
+        resetLanes: 1,
+        scopedSweep: 1,
+      });
+      expect(railLegs).toEqual(logoutLegs);
     });
   });
 
