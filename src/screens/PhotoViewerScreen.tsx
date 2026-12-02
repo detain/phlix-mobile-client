@@ -17,7 +17,8 @@ import {
   useWindowDimensions,
   type FlatListProps,
 } from 'react-native';
-import { useRoute, RouteProp } from '@react-navigation/native';
+import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { photoManager } from '../api/PhotoManager';
 import type { RootStackParamList } from '../types/navigation';
@@ -26,6 +27,7 @@ import { formatExifSummary } from '../types/photo';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { ErrorView } from '../components/ui/ErrorView';
 import { EmptyState } from '../components/ui/EmptyState';
+import CloseGlyph from '../components/ui/CloseGlyph'; // MW-103 / ui-002
 import { clampIndex, nextSlideIndex } from './photos/photoScreenHelpers';
 
 type PhotoViewerRouteProp = RouteProp<RootStackParamList, 'PhotoViewer'>;
@@ -39,6 +41,8 @@ const SLIDESHOW_DEFAULT_INTERVAL = 5;
 
 const PhotoViewerScreen: React.FC = () => {
   const route = useRoute<PhotoViewerRouteProp>();
+  const navigation =
+    useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { albumId, libraryId, startIndex } = route.params;
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -54,12 +58,21 @@ const PhotoViewerScreen: React.FC = () => {
 
   const listRef = useRef<FlatList<Photo>>(null);
   const slideTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  // ui-024: the slideshow start gate is a REF, not the state closure. Two
+  // quick ON taps used to both read the stale `slideshowOn === false` and
+  // each installed an interval — the first id was overwritten without a
+  // clear, leaking a stop-immune auto-advance. Arming synchronously before
+  // the settings await admits exactly one starter; the post-await re-check
+  // honors a stop (or unmount) that landed while the fetch was in flight.
+  const slideshowArmed = useRef(false);
+  const mountedRef = useRef(true);
   // Keep refs of mutable values the interval reads, so the interval callback
   // never goes stale and we don't churn the timer.
   const indexRef = useRef(0);
   const lenRef = useRef(0);
 
   const stopSlideshow = useCallback(() => {
+    slideshowArmed.current = false;
     if (slideTimer.current) {
       clearInterval(slideTimer.current);
       slideTimer.current = null;
@@ -89,16 +102,19 @@ const PhotoViewerScreen: React.FC = () => {
     loadAlbum();
   }, [loadAlbum]);
 
-  // Tear down the slideshow timer on unmount.
-  useEffect(
-    () => () => {
+  // Tear down the slideshow timer on unmount (and mark the screen dead so a
+  // settings fetch still in flight cannot start a timer into a gone tree).
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      slideshowArmed.current = false;
       if (slideTimer.current) {
         clearInterval(slideTimer.current);
         slideTimer.current = null;
       }
-    },
-    []
-  );
+    };
+  }, []);
 
   // Lazily fetch full EXIF for the focused photo whenever the info overlay is
   // open and the current photo changes.
@@ -141,10 +157,13 @@ const PhotoViewerScreen: React.FC = () => {
   );
 
   const handleToggleSlideshow = useCallback(async () => {
-    if (slideshowOn) {
+    if (slideshowArmed.current) {
+      // Covers both "running → stop" and "start still awaiting settings →
+      // cancel the pending start".
       stopSlideshow();
       return;
     }
+    slideshowArmed.current = true;
     let interval = SLIDESHOW_DEFAULT_INTERVAL;
     try {
       const res = await photoManager.getSlideshow(libraryId, {
@@ -157,15 +176,24 @@ const PhotoViewerScreen: React.FC = () => {
     } catch {
       // Fall back to the default interval; the album photos already loaded.
     }
-    if (lenRef.current <= 1) {
+    if (!mountedRef.current || !slideshowArmed.current) {
+      // Unmounted, or the user toggled off while the fetch was in flight.
       return;
+    }
+    if (lenRef.current <= 1) {
+      stopSlideshow();
+      return;
+    }
+    if (slideTimer.current) {
+      clearInterval(slideTimer.current);
+      slideTimer.current = null;
     }
     setSlideshowOn(true);
     slideTimer.current = setInterval(() => {
       const next = nextSlideIndex(indexRef.current, lenRef.current);
       scrollToIndex(next);
     }, interval * 1000);
-  }, [slideshowOn, stopSlideshow, libraryId, albumId, scrollToIndex]);
+  }, [stopSlideshow, libraryId, albumId, scrollToIndex]);
 
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
@@ -247,11 +275,16 @@ const PhotoViewerScreen: React.FC = () => {
         showsHorizontalScrollIndicator={false}
         getItemLayout={getItemLayout}
         initialScrollIndex={clampIndex(startIndex ?? 0, photos.length)}
-        onScrollToIndexFailed={() => {
-          // Retry on the next frame if layout wasn't ready.
+        onScrollToIndexFailed={(info) => {
+          // ui-047: retry the FAILED index (the RN-documented remedy) — a
+          // failed swipe-to-next mid-album used to snap the user back to the
+          // first-opened photo because the retry re-read the route's mount
+          // index. getItemLayout is wired, so the retry lands once layout
+          // exists.
+          const failedIndex = info.index;
           setTimeout(() => {
             listRef.current?.scrollToIndex({
-              index: clampIndex(startIndex ?? 0, photos.length),
+              index: clampIndex(failedIndex, lenRef.current),
               animated: false,
             });
           }, 50);
@@ -268,7 +301,7 @@ const PhotoViewerScreen: React.FC = () => {
         maxToRenderPerBatch={1}
       />
 
-      {/* Top bar: counter + slideshow toggle */}
+      {/* Top bar: counter + slideshow toggle + explicit close (ui-002) */}
       <View
         style={[styles.topBar, { paddingTop: insets.top }]}
         pointerEvents="box-none"
@@ -277,14 +310,20 @@ const PhotoViewerScreen: React.FC = () => {
           <Text style={styles.counter}>
             {currentIndex + 1} / {photos.length}
           </Text>
-          <TouchableOpacity
-            style={styles.slideshowBtn}
-            onPress={handleToggleSlideshow}
-          >
-            <Text style={styles.slideshowBtnText}>
-              {slideshowOn ? '⏸ Stop' : '▶ Slideshow'}
-            </Text>
-          </TouchableOpacity>
+          <View style={styles.topBarActions} pointerEvents="box-none">
+            <TouchableOpacity
+              style={styles.slideshowBtn}
+              onPress={handleToggleSlideshow}
+            >
+              <Text style={styles.slideshowBtnText}>
+                {slideshowOn ? '⏸ Stop' : '▶ Slideshow'}
+              </Text>
+            </TouchableOpacity>
+            <CloseGlyph
+              onPress={() => navigation.goBack()}
+              accessibilityLabel="Close photo viewer"
+            />
+          </View>
         </View>
       </View>
 
@@ -334,6 +373,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 10,
+  },
+  topBarActions: {
+    // ui-002: slideshow toggle + close share the trailing slot; the glyph
+    // keeps its own 44pt hitSlop region (MW-103), so the gap only spaces ink.
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
   },
   counter: {
     color: '#fff',

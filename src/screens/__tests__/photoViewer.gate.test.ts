@@ -97,3 +97,128 @@ describe('PhotoViewerScreen pager window caps (M-MOBILE-75 / MOB-S5)', () => {
     expect(pagers[0]).toMatch(/\binitialScrollIndex=/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// S-ui-02 — the three PhotoViewer review legs, pinned in the same fs-gate
+// idiom (renderer-free doctrine):
+//   ui-002 (critical): fullScreenModal + no header = an inescapable trap on
+//     iOS (no edge-swipe, no control). The escape hatch is the repo's
+//     canonical dismiss — a CloseGlyph wired to navigation.goBack().
+//   ui-024 (medium): the async slideshow toggle read `slideshowOn` from the
+//     closure; two quick ON taps both passed the gate and the first interval
+//     id was overwritten without a clear — a stop-immune timer leak.
+//   ui-047 (low): onScrollToIndexFailed retried the mount-era route index
+//     instead of the failed one, snapping a mid-album swipe back to photo 1.
+// ---------------------------------------------------------------------------
+
+const rootNav = fs.readFileSync(
+  path.resolve(__dirname, '../../navigation/RootNavigator.tsx'),
+  'utf8'
+);
+
+describe('PhotoViewerScreen escape control (phlix-mobile-ui-002)', () => {
+  it('the screen takes its navigation handle from the typed root stack', () => {
+    expect(viewer).toContain('useNavigation');
+    expect(viewer).toContain('NativeStackNavigationProp<RootStackParamList>');
+  });
+
+  it('the canonical CloseGlyph is present exactly once', () => {
+    expect(viewer).toContain('import CloseGlyph from');
+    const glyphs = elementSource(viewer, 'CloseGlyph');
+    expect(glyphs).toHaveLength(1);
+  });
+
+  it('the close control carries its accessible name and routes to goBack', () => {
+    const glyph = elementSource(viewer, 'CloseGlyph')[0];
+    expect(glyph).toContain('accessibilityLabel="Close photo viewer"');
+    expect(glyph).toContain('navigation.goBack()');
+  });
+
+  it('no hand-rolled close glyph survives in the screen (MW-103 law)', () => {
+    expect(viewer).not.toContain('✕');
+  });
+
+  it('RootNavigator keeps fullScreenModal but records the goBack escape law', () => {
+    const block = rootNav.slice(rootNav.indexOf('name="PhotoViewer"'));
+    const screenBlock = block.slice(0, block.indexOf('/>') + 2);
+    expect(screenBlock).toContain('fullScreenModal');
+    expect(screenBlock).toContain('ui-002');
+    expect(screenBlock).toContain('goBack');
+  });
+});
+
+describe('PhotoViewerScreen slideshow start guard (phlix-mobile-ui-024)', () => {
+  const handlerStart = viewer.indexOf('const handleToggleSlideshow');
+  const handler = viewer.slice(
+    handlerStart,
+    viewer.indexOf(']);', handlerStart) + 3
+  );
+
+  it('gates the toggle on the ref, never the stale state closure', () => {
+    expect(handler).toContain('slideshowArmed.current');
+    expect(handler).not.toMatch(/if \(slideshowOn\)/);
+  });
+
+  it('arms synchronously BEFORE the settings await (no double-starter window)', () => {
+    const arm = handler.indexOf('slideshowArmed.current = true');
+    const awaitAt = handler.indexOf('await photoManager.getSlideshow');
+    expect(arm).toBeGreaterThan(-1);
+    expect(awaitAt).toBeGreaterThan(arm);
+  });
+
+  it('re-checks the arm and mount AFTER the await before starting the timer', () => {
+    const awaitAt = handler.indexOf('await photoManager.getSlideshow');
+    const recheck = handler.indexOf('!slideshowArmed.current', awaitAt);
+    const assign = handler.indexOf('slideTimer.current = setInterval', awaitAt);
+    expect(recheck).toBeGreaterThan(awaitAt);
+    expect(recheck).toBeLessThan(assign);
+    expect(handler).toContain('!mountedRef.current');
+  });
+
+  it('clears any live interval id before assigning a new one', () => {
+    const assign = handler.indexOf('slideTimer.current = setInterval');
+    const clear = handler.lastIndexOf(
+      'clearInterval(slideTimer.current)',
+      assign
+    );
+    expect(clear).toBeGreaterThan(-1);
+    expect(clear).toBeLessThan(assign);
+  });
+
+  it('the stop path disarms the ref, and unmount clears arm + timer', () => {
+    const stopStart = viewer.indexOf('const stopSlideshow');
+    const stop = viewer.slice(stopStart, viewer.indexOf('}, []', stopStart));
+    expect(stop).toContain('slideshowArmed.current = false');
+    const unmountStart = viewer.indexOf('mountedRef.current = false');
+    expect(unmountStart).toBeGreaterThan(-1);
+    const unmountLeg = viewer.slice(
+      unmountStart,
+      viewer.indexOf('};', unmountStart)
+    );
+    expect(unmountLeg).toContain('slideshowArmed.current = false');
+    expect(unmountLeg).toContain('clearInterval(slideTimer.current)');
+  });
+});
+
+describe('PhotoViewerScreen scroll-retry index (phlix-mobile-ui-047)', () => {
+  const m = viewer.match(/onScrollToIndexFailed=\{([\s\S]*?)\}\}\n/);
+
+  it('the failed-handler exists and retries info.index, not the route param', () => {
+    expect(m).not.toBeNull();
+    const handler = (m as RegExpMatchArray)[1];
+    expect(handler).toContain('info.index');
+    expect(handler).not.toContain('startIndex');
+    const retryArg = handler.match(
+      /scrollToIndex\(\{\s*index: clampIndex\((\w+)/
+    );
+    expect(retryArg).not.toBeNull();
+    expect((retryArg as RegExpMatchArray)[1]).toBe('failedIndex');
+  });
+
+  it('initialScrollIndex still honors the mount startIndex (unchanged leg)', () => {
+    const pagers = elementSource(viewer, 'FlatList');
+    expect(pagers[0]).toMatch(
+      /initialScrollIndex=\{clampIndex\(startIndex \?\? 0/
+    );
+  });
+});

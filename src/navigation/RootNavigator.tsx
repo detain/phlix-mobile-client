@@ -548,6 +548,11 @@ const RootNavigator = () => {
               name="PhotoViewer"
               getComponent={() => require('../screens/PhotoViewerScreen').default}
               options={{
+                // ui-002: fullScreenModal stays — the pager owns horizontal
+                // swipes, so an iOS edge-swipe-back would collide with the
+                // photo gesture, and Android hardware back already pops this
+                // screen. The escape hatch is explicit inside the screen:
+                // a CloseGlyph (MW-103 law) wired to navigation.goBack().
                 headerShown: false,
                 presentation: 'fullScreenModal',
                 animation: 'fade',
