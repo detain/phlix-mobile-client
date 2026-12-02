@@ -6,7 +6,7 @@
  */
 
 // src/components/cast/CastButton.tsx
-import React, { useCallback } from 'react';
+import React, { useCallback, useRef } from 'react';
 import { TouchableOpacity, Text, StyleSheet, Alert } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
@@ -52,10 +52,17 @@ const CAST_UNREACHABLE_MESSAGE = 'Could not reach the server to start casting.';
  * Build the cast navigation handler: use the given URL, else mint one at
  * press time; a mint that fails degrades to a one-line Alert, never a dead
  * tap. Shared by the button and by any row that hosts its own glyph.
+ *
+ * S-mobile-once-16 fix (review r1 #3): the mint arm is async, so a double
+ * tap while getStreamUrl is in flight used to push two Cast screens. The
+ * mint branch carries an in-flight ref — presses arriving mid-mint are
+ * ignored, cleared on settle. The sync arms (live URL / no-source Alert)
+ * stay press-for-press identical to the original pill.
  */
 export function useCastLauncher(props: CastButtonProps): () => void {
   const navigation = useNavigation<CastNavigationProp>();
   const { mediaItemId, streamUrl, resolveStreamUrl, title, thumbnail, durationSecs } = props;
+  const mintInFlight = useRef(false);
 
   return useCallback(() => {
     const go = (url: string) => {
@@ -75,6 +82,10 @@ export function useCastLauncher(props: CastButtonProps): () => void {
       Alert.alert(CAST_UNREACHABLE_TITLE, CAST_UNREACHABLE_MESSAGE);
       return;
     }
+    if (mintInFlight.current) {
+      return;
+    }
+    mintInFlight.current = true;
     resolveStreamUrl()
       .then((url) => {
         if (url) {
@@ -85,6 +96,9 @@ export function useCastLauncher(props: CastButtonProps): () => void {
       })
       .catch(() => {
         Alert.alert(CAST_UNREACHABLE_TITLE, CAST_UNREACHABLE_MESSAGE);
+      })
+      .finally(() => {
+        mintInFlight.current = false;
       });
   }, [navigation, mediaItemId, streamUrl, resolveStreamUrl, title, thumbnail, durationSecs]);
 }

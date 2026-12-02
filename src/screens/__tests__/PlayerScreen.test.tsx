@@ -37,6 +37,7 @@ import { SubtitleTrackList } from '../../components/player/SubtitleTrackList';
 import { AudioTrackList } from '../../components/player/AudioTrackList';
 import { SleepTimerMenu, SleepTimerDisplay } from '../../components/player/SleepTimer';
 import { SyncPlayOverlay } from '../../components/syncplay';
+import { CastButton } from '../../components/cast/CastButton';
 import { ErrorView } from '../../components/ui/ErrorView';
 
 // ── controlled hook host ──────────────────────────────────────────────────
@@ -1424,10 +1425,15 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
   }
 
   // Max crowded ONLINE state: ladder (quality pill) + subtitle rail (CC) +
-  // audio rail (🎧) + group (SyncPlayOverlay pill) + running sleep timer
-  // (countdown badge) + PiP = the full six-child right cluster. The offline
-  // badge is EXCLUSIVE with the ladder by load path (a local file never
-  // transcodes), so seven-simultaneous is unreachable — six is the worst set.
+  // audio rail (🎧) + running sleep timer (countdown badge) + cast glyph +
+  // PiP = SIX simultaneous inline children in a grouped boot (the in-group
+  // SyncPlay pill rides its always-on layer since MW-117, not this row).
+  // The offline badge is EXCLUSIVE with the ladder by load path (a local
+  // file never transcodes). S-mobile-once-16 joined the cluster (renders
+  // whenever itemId is set — this fixture carries 'm-1'): UNGROUPED, the 👥
+  // entry replaces the pill's old seat, so seven-simultaneous inline is now
+  // REACHABLE (quality + CC + audio + 👥 + sleep + PiP + cast) — the
+  // grouped boot this harness drives is the worst INLINE set it enumerates.
   async function bootMaxCrowding() {
     mockMarkerManager.getPlaybackInfo.mockResolvedValue(GOLDEN_PLAYBACK_INFO);
     mockSyncplayStore.currentGroup = {
@@ -1482,15 +1488,18 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
 
   // MW-117 (review mobile__gameux #2) rotated this pin: the in-group pill
   // LEFT the cluster — it now rides an always-on layer (the chrome fade used
-  // to erase it, which was the finding). The crowded group row keeps its
-  // five INLINE targets, and the pill's pressable footprint is asserted at
-  // its new home instead of this one. Nothing about the non-shrink law or
-  // the press-handler law changed.
-  it('the crowded cluster renders five inline targets (pill on its layer, MW-117), each pressable 44pt+', async () => {
+  // to erase it, which was the finding). The crowded group row kept its
+  // five INLINE targets then; S-mobile-once-16 adds the cast glyph (renders
+  // whenever itemId is set — this fixture supplies 'm-1'), so the crowded
+  // group row carries SIX inline members at tip. The pill's pressable
+  // footprint stays asserted at its new home; nothing about the non-shrink
+  // law or the press-handler law changed.
+  it('the crowded cluster renders six inline targets (pill on its layer, MW-117; cast joins S-mobile-once-16), each pressable 44pt+', async () => {
     const h = await bootMaxCrowding();
     const { close, cluster } = barParts(h.host.tree);
 
-    // All five inline members present (component-reference identity).
+    // All six inline members present (accessibility labels for the inline
+    // JSX controls; component-reference identity for the row-mounted ones).
     const kids = (Array.isArray(cluster.props.children) ? cluster.props.children : [])
       .filter(isEl);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Video quality')).toBe(true);
@@ -1498,6 +1507,14 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     expect(kids.some((k) => k.props.accessibilityLabel === 'Audio tracks')).toBe(true);
     expect(kids.some((k) => k.type === SleepTimerDisplay)).toBe(true);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Picture in picture')).toBe(true);
+    // S-mobile-once-16: the cast entry is a cluster member. The row holds the
+    // CastButton ELEMENT (its 'Cast' accessibilityLabel lives inside the
+    // component — pinned mutation-toothed in
+    // src/components/cast/__tests__/castButtonLauncher.test.ts), and the
+    // length equality locks the full enumeration so a future row change can
+    // not silently skip this census again.
+    expect(kids.some((k) => k.type === CastButton)).toBe(true);
+    expect(kids.length).toBe(6);
     // The pill is NOT in the row any more — and the entry glyph must not
     // appear while in a room either (exactly one SyncPlay surface per state).
     expect(kids.some((k) => k.type === SyncPlayOverlay)).toBe(false);
@@ -1547,10 +1564,10 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
 
     // ZERO-Glyph structural minimum of one row (TEXT WIDTHS DELIBERATELY
     // EXCLUDED — the premise must not depend on font metrics):
-    // 4 inline 44 circles + overlay minWidth + sleep badge paddingH only.
+    // 5 inline 44 circles + overlay minWidth + sleep badge paddingH only.
     const oneRowMin =
       kids.length * (right.gap as number) - (right.gap as number) +
-      44 * 4 + // CC, audio, PiP, quality (quality: minWidth 44)
+      44 * 5 + // CC, audio, PiP, quality (minWidth 44), cast (S-mobile-once-16)
       80 + // SyncPlayOverlay minWidth
       10 * 2; // SleepTimerDisplay paddingHorizontal, no text
     const clusterBudgetAt = (w: number) => w - structural;
@@ -1587,6 +1604,23 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     (quality.props.onPress as () => void)();
     h.rerender();
     expect(findQualityMenu(h.host.tree)!.props.visible).toBe(true);
+  });
+
+  // S-mobile-once-16 review fix: the row's cast entry is GATED on itemId
+  // (the Cast handoff is item-level). The crowded-cluster census above
+  // proves the ON arm (route fixture carries 'm-1'); this pins the OFF arm.
+  it('cast entry renders only when the route carries an itemId', async () => {
+    const withItem = await bootDirectPlay();
+    expect(findEl(withItem.host.tree, (el) => el.type === CastButton)).not.toBeNull();
+
+    const saved = mockReporterRouteParams.itemId;
+    delete mockReporterRouteParams.itemId;
+    try {
+      const h = await bootDirectPlay();
+      expect(findEl(h.host.tree, (el) => el.type === CastButton)).toBeNull();
+    } finally {
+      mockReporterRouteParams.itemId = saved;
+    }
   });
 
   it('SyncPlayOverlay: long room name truncates under its cap, full title stays announced, pill never squishes', () => {
