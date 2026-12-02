@@ -55,10 +55,15 @@ export const colors = {
   textMuted: '#444',
   /** Placeholder ink for text inputs — S-ui-17 (phlix-mobile-ui-054). The
    * MW-104 promotion stopped one shade short: #888 carries a field's hint
-   * at 3.77 on the input fill (clears only the 3.5 advisory floor). #999
-   * lifts the SAME role to 4.69 on cardSurface (#2d2d44) and 6.11 on the
-   * field ground (#1a1a1a) — WCAG AA 4.5 outright, pinned against
-   * contrastRatio() in __tests__/screens/wmin61UiPins.test.ts. #999 is not
+   * at 3.77 on the #2d2d44 input fill (PC modal-sheet inputs/tagInput —
+   * clears only the 3.5 advisory floor). #999 lifts the SAME role to 4.69
+   * on that #2d2d44 ground and 5.99 on Login's #1a1a2e input fill (its
+   * styles.input backgroundColor) — WCAG AA 4.5 outright on both, pinned
+   * against contrastRatio() in __tests__/screens/wmin61UiPins.test.ts (plus
+   * a defensive #1a1a1a inputBackground arm at 6.11). The sub-AA CURE is
+   * the #2d2d44-sheet sites; on Login's real #1a1a2e ground the retired
+   * #888 already measured 4.81 (AA), so the token move there is
+   * unification, not a rescue. #999 is not
    * a convicted value (nothing in the census owns it) and it already has
    * app precedent (ProfileSelectScreen's copy grays). Meta copy stays on
    * textSecondary; this token's duty is placeholders ONLY. */

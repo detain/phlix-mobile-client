@@ -126,8 +126,10 @@ describe('M4/C1 — SyncPlayModal gated-join surface', () => {
 // Selected/toggled state used to live ONLY in style props (highlighted tab,
 // colored day-chip, active-row border + ✓) — a screen reader heard static
 // elements with no state. Separately, PC still rendered the convicted #666
-// placeholder ink (2.33:1 on the input fill) and Login's placeholders sat at
-// 3.77:1 — advisory-floor, not AA. The cure: an accessibilityState
+// placeholder ink (2.33:1 on the #2d2d44 ground) and #888 hints sat at 3.77:1
+// there — advisory-floor, not AA. (Login's #1a1a2e input fill already
+// measured 4.81 on #888; the token move there is unification, not a rescue.)
+// The cure: an accessibilityState
 // annotation on every selectable/toggleable control in the named surfaces,
 // and one colors.placeholderText token (#999) whose contrast the app's own
 // WCAG math convicts at ≥4.5 on the darkest input grounds.
@@ -179,13 +181,20 @@ describe('S-ui-17 — selected/toggled states announced to screen readers (phlix
 
 describe('S-ui-17 — placeholder ink meets AA contrast (phlix-mobile-ui-054)', () => {
   it('the token is pinned and clears the AA meta floor on its real grounds', () => {
-    // Inputs sit on cardSurface #2d2d44 (PC modal sheets) or the darker
-    // inputBackground #1a1a1a (Login fields) — both measured, fill first:
-    // 4.69 and 6.11. The retired #888 sat at 3.77 on the fill (advisory
-    // floor only) and #666 at a convicted 2.33.
+    // The grounds placeholders ACTUALLY sit on, mirroring the MW-104 anchor
+    // math (textScalePolicy.test.ts: '#888 vs #1a1a2e' the sheet, '#888 vs
+    // #2d2d44' the fill): #2d2d44 behind the PC modal-sheet inputs and the
+    // tagInput, and #1a1a2e — LoginScreen's styles.input backgroundColor, a
+    // sheet-local literal, NOT the inputBackground (#1a1a1a) token. #999
+    // measures 4.69 on the #2d2d44 ground and 5.99 on the #1a1a2e ground —
+    // AA outright on both; the #1a1a1a arm stays as a defensive token
+    // ground (6.11). The retired #888 sat at a sub-AA 3.77 on #2d2d44
+    // (advisory floor only) while on Login's real ground it measured 4.81 —
+    // already AA — and #666 stays convicted at 2.33.
     expect(colors.placeholderText).toBe('#999');
-    expect(contrastRatio(colors.placeholderText, '#2d2d44')).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(colors.placeholderText, '#1a1a1a')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.placeholderText, '#2d2d44')).toBeGreaterThanOrEqual(4.5); // placeholder on the PC input ground
+    expect(contrastRatio(colors.placeholderText, '#1a1a2e')).toBeGreaterThanOrEqual(4.5); // placeholder on the Login ground
+    expect(contrastRatio(colors.placeholderText, '#1a1a1a')).toBeGreaterThanOrEqual(4.5); // inputBackground token ground (defensive)
   });
 
   it('ParentalControls placeholders left the convicted #666 for the token', () => {
