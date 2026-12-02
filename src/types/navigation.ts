@@ -64,6 +64,10 @@ export type RootStackParamList = {
   Passkeys: undefined;
   // P5-S5 (Parental Controls). Access schedules, tag blocking, stream limits.
   ParentalControls: undefined;
+  // S-mobile-once-44 (phlix-mobile-once-044). Minimal About screen reached
+  // from Settings: version (derived from package.json, never a second
+  // literal) + user-doc links. Param-free.
+  About: undefined;
   Cast: {
     mediaItemId: string;
     streamUrl: string;

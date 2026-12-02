@@ -723,6 +723,25 @@ const SettingsScreen: React.FC = () => {
           </View>
         )}
 
+        {/* S-mobile-once-44 (phlix-mobile-once-044): About row — version +
+            user-doc links. The version footer below stays the versionSync
+            single-source literal; the About screen derives its copy from
+            package.json instead of repeating it. */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle} accessibilityRole="header">About</Text>
+          <View style={styles.card}>
+            <TouchableOpacity
+              style={styles.settingRow}
+              onPress={() => navigation.navigate('About')}
+              accessibilityRole="button"
+              accessibilityLabel="About Phlix Mobile"
+            >
+              <Text style={styles.settingLabel}>About Phlix Mobile</Text>
+              <Text style={styles.chevron}>›</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {/* Logout Button */}
         <View style={styles.section}>
           <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>

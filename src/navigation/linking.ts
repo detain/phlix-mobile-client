@@ -114,6 +114,11 @@ export const PHLIX_LINKING_CONFIG = {
     // and src/__tests__/navigation/registeredRoutesGuard.test.ts now keeps
     // the whole table honest.
     ParentalControls: 'parental-controls',
+    // S-mobile-once-44 (phlix-mobile-once-044): the Settings→About row.
+    // Param-free, so a path addresses it honestly — same class as
+    // Passkeys/Profiles/ParentalControls above; registeredRoutesGuard keeps
+    // the whole table honest.
+    About: 'about',
   },
 };
 

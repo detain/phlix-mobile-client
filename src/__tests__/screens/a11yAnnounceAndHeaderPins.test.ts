@@ -171,7 +171,11 @@ describe('S-ui-16 / ui-053 — section titles are exposed as headers', () => {
       });
       seen += total;
     }
-    expect(seen).toBe(24);
+    // S-mobile-once-44: the About section title landed in the swept Settings
+    // screen carrying the header role (unmapped arm stayed 0), so the
+    // anti-rot count rotates 24 to 25 in the adding commit — measured-red
+    // attribution, not a silent widening.
+    expect(seen).toBe(25);
   });
 
   it('the MusicScreen artist header and MediaDetailScreen chapter label expose the header role', () => {

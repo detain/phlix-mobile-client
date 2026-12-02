@@ -628,6 +628,20 @@ const RootNavigator = () => {
                 headerTintColor: '#fff',
               }}
             />
+            {/* S-mobile-once-44 (phlix-mobile-once-044): Settings→About.
+                Lazy registration per the MOB-17 law; the Settings row, the
+                linking table, and registeredRoutesGuard all reference the
+                same name. */}
+            <Stack.Screen
+              name="About"
+              getComponent={() => require('../screens/AboutScreen').default}
+              options={{
+                headerShown: true,
+                title: 'About',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
             <Stack.Screen
               name="Cast"
               getComponent={() => require('../screens/CastScreen').default}
