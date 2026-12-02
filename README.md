@@ -28,7 +28,17 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 
 ### User Features
 
-- **User Authentication**: Secure login with token-based authentication and automatic token refresh
+- **User Authentication**: Secure login with token-based authentication and automatic
+  token refresh. The Server URL field is optional — leave it blank for the built-in
+  `api.phlix.app` default, and a scheme-less address dials HTTPS. Tap **New to
+  Phlix? Create an account** to sign up instead of signing in: the form gains a
+  required Email, and a note spells out who decides — *"Whether accounts can be
+  created here is decided by your server — some require a server administrator to
+  approve new accounts first."* A server that admits you right away returns a
+  session and you're in; a server that gates new accounts answers `pending` and the
+  app shows the server's approval notice (falling back to "Account created —
+  awaiting approval.") with no session. Disabled or failed signups surface the
+  server's contract error as a readable sentence.<!-- S-mobile-once-32 -->
 - **Media Library**: Browse movies, series, music, and photos organized by library
 - **Media Playback**: Full-screen video player with a draggable seek bar plus
   ±15-second jump buttons, subtitle and audio track selection, quality
@@ -54,7 +64,19 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   sorting, an **A–Z jump rail** appears down the right edge so you can leap
   straight to titles starting with any letter (letters with no matches are
   greyed out). Results page in as you scroll.
-- **User Preferences**: Customizable playback settings and app preferences
+- **User Preferences**: Settings is a scroll of section cards — Account, Profiles,
+  Library, Security, Parental controls, Hub, Playback, Downloads, Notifications,
+  Server and About (an Admin card appears only for server administrators) — with
+  real switches inside them. **Playback**: **Start playing automatically** and
+  **Auto-play next episode**, plus a **Default video quality** row that opens a
+  picker — **Auto**, 2160p (4K), 1080p (Full HD), 720p (HD), 480p (SD) — whose
+  choice seeds every player session. **Downloads**: **Download over Wi-Fi only**
+  genuinely holds queued downloads while you're on cellular. **Notifications**:
+  the **Notifications** switch gates the app's *local* notifications only (e.g.
+  a finished download — there are no push notifications), asking the OS for
+  permission and sticking only if the OS grants it; the **Biometric
+  authentication** switch arms the real OS vault gate first and mirrors the
+  device's answer, flipping back on a refusal.<!-- S-mobile-once-32 -->
 - **App Language**: the interface is **English-only today** — every UI string
   ships in English and there is no in-app language switcher. Media *track*
   languages are a separate thing: subtitle and audio tracks come from your
@@ -63,6 +85,15 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   project (the console client's `Lang` catalogs are the estate precedent),
   not a setting available in this app today.<!-- S-mobile-once-39 -->
 - **Continue Watching**: Resume playback from where you left off
+- **Watch History & Recommendations**: **Settings → Library → Watch History** shows
+  your recently watched titles in a poster grid, backed by your server account —
+  it refreshes on focus, so what you watched on the TV or another device shows
+  up here too. Tap a poster for its detail page; **hold an item** to remove just
+  that entry (with confirm), or use **Clear All**. The **For You** screen (from
+  Home) pulls personalized recommendations from your server as a horizontal
+  rail; tapping a card opens its detail page (series keep their episode
+  chooser), and the rail re-pulls as the server recomputes from what you've
+  watched.<!-- S-mobile-once-32 -->
 - **SyncPlay rooms**: The player carries a SyncPlay control for
   synchronized co-watching: create a room (optionally **public**, with an
   optional password), or join one by room ID from the modal's browse/join
@@ -74,8 +105,26 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   WebSocket (`:8097`) and the hub-relay route (`:8804/syncplay/{server_id}`)
   when the session came through a hub — and BOTH carry the credential in the
   `Sec-WebSocket-Protocol: bearer, <jwt>` subprotocol, never in the URL.
-- **Downloads**: Download media for offline playback
+- **Downloads**: Download movies and shows from their detail screen and watch them
+  offline later. Every task lives through a visible lifecycle — **Queued**,
+  then a percentage with a progress bar and a pause button, **Paused —
+  (downloaded / total)** with a resume control, **Failed: (reason)** with a
+  retry, and on success **"— Ready offline"**, whose whole row (or its ▶️)
+  plays straight from local storage; cancel (✕, with confirm) is available
+  until completion. The Downloads tab lists active tasks first under a
+  **Storage Used** capacity bar, and deleting a finished download names the
+  bytes it frees. Tasks persist across app restarts, and the *Download over
+  Wi-Fi only* setting holds queued work until you're back on Wi-Fi.<!-- S-mobile-once-32 -->
 - **Multi-user Profiles**: Manage per-user profiles (name, max content rating, optional PIN gate) and switch the active profile from Settings → Profiles
+- **Parental Controls**: **Settings → Parental controls → Schedules, Tags & Limits**
+  opens a screen scoped to the **active profile** (with none selected it tells
+  you so). **Schedules**: named access windows — start/end times (HH:MM:SS) plus
+  day-of-week chips, pausable with an Active switch; rows show the 12-hour
+  range, the days ("Every day" when all seven are set, "No days set" when none),
+  and an Inactive badge when paused. **Blocked Tags**: type a tag to block it —
+  tagged content stops appearing in search and recommendations for that
+  profile. **Stream Limits**: cap the profile's Max Concurrent Streams and Max
+  Total Bandwidth (0 or unset = Unlimited).<!-- S-mobile-once-32 -->
 - **Cast**: A Cast button on the media detail screen opens a discovery picker that finds **Chromecast, Roku, AirPlay, and DLNA** devices on your network, sends the item to the chosen device, and shows a live transport view (status badge polled every 2.5s, Play/Pause, Stop, and a seek bar). Capability-gated controls reflect what each backend supports (DLNA has no resume; Roku has no stop/seek; AirPlay has no seek). Leaving the screen keeps the device playing — only **Stop** halts it.
 - **Music**: Tapping a music library opens a dedicated Music screen with a segmented **Artists | Albums | Tracks** view. Artists list their albums in-screen; albums open an ordered track list (sorted by disc then track number); the Tracks tab pages through every track. Tapping any track plays it through the standard player (a track id is a media-item id — there is no separate audio player). Music aggregates across all music libraries server-side, so the per-library entry is informational.
 - **Photos**: Tapping a photo library opens a dedicated Photos screen that groups your pictures into **date-based albums** (a 2-column grid with cover thumbnails and per-album counts; a library picker appears when you have more than one photo library). Opening an album shows a 3-column thumbnail grid, and tapping a photo launches a full-screen, swipeable viewer. In the viewer, a tap toggles an **EXIF info overlay** (camera, lens, dimensions, date, GPS) and a **Slideshow** button auto-advances the album at the server's configured interval. All images load over signed URLs, so no extra authentication is needed.
