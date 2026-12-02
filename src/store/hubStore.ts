@@ -522,8 +522,14 @@ export const useHubStore = create<HubState>((set, get) => {
         // first and the blob LAST, so a vault pair with no marker is only ever
         // crash residue from an interrupted save (or the pre-S-data-11
         // sign-out order, inverted in this commit): the boot read now clears
-        // it. Hydration is awaited at bootstrap before any hub UI exists, so
-        // no in-flight persistSession can race this sweep.
+        // it. No await guards the boot order — MW-099 deliberately fires
+        // hydration without awaiting it (source-pinned in App.tsx) — and the
+        // race against a concurrent sign-in is degenerate by construction:
+        // the store session cannot be read before this memo resolves, the
+        // Settings-screen belt shares this same once-per-process promise,
+        // and persistSession trails its marker — so the only losing
+        // interleaving strands the harmless marker-present/pair-empty shape,
+        // which the no-credentials arm above sweeps on the next boot.
         await secureStorage.clearHubTokens();
       }
     } catch {

@@ -255,7 +255,15 @@ class AuthManager {
   // (its live production victim: checkAuth's snapshot arm caught it as an
   // auth failure), and any well-formed JSON shape masqueraded as a User.
   // Both now read as null: absent, corrupt, or non-User are the same honest
-  // answer to a cold-start reader.
+  // answer to a cold-start reader, and the never-throw law pinned by
+  // AuthManager.test.ts governs every MARKER-PRESENT read. The one named
+  // exception is the S-data-11 orphan sweep on the absent-marker arm below:
+  // if that clearTokens rejects, this read REJECTS with it — deliberately NOT
+  // best-effort, because answering null without proof the residue is gone
+  // would lie about the vault. A rejection routes to the caller's
+  // vault-untrusted handling (checkAuth's S-data-26 catch lands an honest
+  // signed-out + error slot); a caller needing the soft contract must pass
+  // through the same handling, not a silent null.
   async getCurrentUser(): Promise<User | null> {
     const userData = await AsyncStorage.getItem('user');
     if (userData === null) {
@@ -263,7 +271,8 @@ class AuthManager {
       // blob is the commit marker for the vault pair (saveCredentials writes
       // vault-first, marker-last). A pair with no marker is only ever crash
       // residue from an interrupted save — this boot read is where the server
-      // lane can tell residue from a live session, so it sweeps. A PRESENT
+      // lane can tell residue from a live session, so it sweeps (and the
+      // sweep's rejection is the docblock's named exception). A PRESENT
       // but unreadable marker deliberately does NOT sweep: S-data-26's law
       // keeps valid tokens alive across a corrupt snapshot (refreshMe
       // rewrites it from GET /auth/me).
@@ -273,7 +282,9 @@ class AuthManager {
     try {
       return userSnapshot(JSON.parse(userData) as unknown);
     } catch {
-      return null; // corrupt snapshot — indistinguishable from absent here
+      // corrupt snapshot — answers null like the absent arm, but WITHOUT the
+      // sweep: marker-present keeps S-data-26's token-retention law.
+      return null;
     }
   }
 }
