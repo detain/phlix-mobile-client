@@ -8,12 +8,15 @@
 // src/screens/DownloadsScreen.tsx
 import React, { useEffect, useCallback } from 'react';
 import { View, FlatList, StyleSheet, Text, TouchableOpacity, Alert } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeContainer } from '../components/layout';
 import { EmptyState } from '../components/ui/EmptyState';
 import { downloadService } from '../services/DownloadService';
 import { useDownloadStore, DownloadTask, DownloadStatus } from '../store/downloadStore';
 import { formatFileSize } from '../utils/formatters';
 import { mediaTypeLabel } from '../utils/mediaType';
+import type { RootStackParamList } from '../types/navigation';
 
 function getStatusColor(status: DownloadStatus): string {
   switch (status) {
@@ -33,7 +36,8 @@ const DownloadItemRow: React.FC<{
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onDelete: (id: string) => void;
-}> = ({ task, onPause, onResume, onCancel, onRetry, onDelete }) => {
+  onPlay: (task: DownloadTask) => void;
+}> = ({ task, onPause, onResume, onCancel, onRetry, onDelete, onPlay }) => {
   const isDownloading = task.status === 'downloading';
   const isPaused = task.status === 'paused';
   const isCompleted = task.status === 'completed';
@@ -54,46 +58,80 @@ const DownloadItemRow: React.FC<{
     ]);
   }, [task.id, task.item.name, task.totalBytes, onDelete]);
 
+  // phlix-mobile-ui-008 (review mobile__ui High): a completed download was a
+  // DEAD ROW — the whole list rendered every task inside a plain View with no
+  // onPress, and the completed row's only action was 🗑 delete, while the
+  // screen's own EmptyState copy promised "watch offline". The Player already
+  // resolves the local file for a downloaded item (S-ui-18's offline-first
+  // loadPlaybackInfo), so navigating to Player with the itemId is the complete
+  // cure. A finished row now opens playback from either its info block (the
+  // natural tap target) or an explicit ▶ action; the delete button stays a
+  // separate nested touchable so tapping 🗑 never starts playback.
+  const playAction = isCompleted ? (
+    <TouchableOpacity
+      style={styles.actionBtn}
+      onPress={() => onPlay(task)}
+      accessibilityLabel="Play offline download"
+    >
+      <Text style={styles.actionBtnText}>▶️</Text>
+    </TouchableOpacity>
+  ) : null;
+
+  const infoBlock = (
+    <View style={styles.downloadInfo}>
+      <Text style={styles.downloadName} numberOfLines={1}>{task.item.name}</Text>
+      <Text style={styles.downloadMeta}>
+        {mediaTypeLabel(task.item.type)}
+        {task.item.year ? ` • ${task.item.year}` : ''}
+        {' • '}{formatFileSize(task.totalBytes)}
+      </Text>
+      <View style={styles.statusRow}>
+        {(isDownloading || isQueued) && (
+          <>
+            <Text style={styles.progressText}>
+              {isQueued ? 'Queued' : `${Math.round(task.progress * 100)}%`}
+            </Text>
+            <View style={styles.progressBar}>
+              <View style={[styles.progressFill, { width: `${task.progress * 100}%`, backgroundColor: getStatusColor(task.status) }]} />
+            </View>
+          </>
+        )}
+        {isPaused && (
+          <Text style={[styles.statusText, { color: getStatusColor('paused') }]}>
+            Paused — {formatFileSize(task.downloadedBytes)} / {formatFileSize(task.totalBytes)}
+          </Text>
+        )}
+        {isCompleted && (
+          <Text style={[styles.statusText, { color: getStatusColor('completed') }]}>
+            {formatFileSize(task.totalBytes)} — Ready offline
+          </Text>
+        )}
+        {isFailed && (
+          <Text style={[styles.statusText, { color: getStatusColor('failed') }]}>
+            Failed{task.error ? `: ${task.error}` : ''}
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+
   return (
     <View style={styles.downloadItem}>
       <View style={styles.thumbnail}>
         <Text style={styles.thumbnailText}>🎬</Text>
       </View>
-      <View style={styles.downloadInfo}>
-        <Text style={styles.downloadName} numberOfLines={1}>{task.item.name}</Text>
-        <Text style={styles.downloadMeta}>
-          {mediaTypeLabel(task.item.type)}
-          {task.item.year ? ` • ${task.item.year}` : ''}
-          {' • '}{formatFileSize(task.totalBytes)}
-        </Text>
-        <View style={styles.statusRow}>
-          {(isDownloading || isQueued) && (
-            <>
-              <Text style={styles.progressText}>
-                {isQueued ? 'Queued' : `${Math.round(task.progress * 100)}%`}
-              </Text>
-              <View style={styles.progressBar}>
-                <View style={[styles.progressFill, { width: `${task.progress * 100}%`, backgroundColor: getStatusColor(task.status) }]} />
-              </View>
-            </>
-          )}
-          {isPaused && (
-            <Text style={[styles.statusText, { color: getStatusColor('paused') }]}>
-              Paused — {formatFileSize(task.downloadedBytes)} / {formatFileSize(task.totalBytes)}
-            </Text>
-          )}
-          {isCompleted && (
-            <Text style={[styles.statusText, { color: getStatusColor('completed') }]}>
-              {formatFileSize(task.totalBytes)} — Ready offline
-            </Text>
-          )}
-          {isFailed && (
-            <Text style={[styles.statusText, { color: getStatusColor('failed') }]}>
-              Failed{task.error ? `: ${task.error}` : ''}
-            </Text>
-          )}
-        </View>
-      </View>
+      {isCompleted ? (
+        <TouchableOpacity
+          style={styles.playRowWrap}
+          onPress={() => onPlay(task)}
+          accessibilityRole="button"
+          accessibilityLabel={`Play ${task.item.name} offline`}
+        >
+          {infoBlock}
+        </TouchableOpacity>
+      ) : (
+        infoBlock
+      )}
       <View style={styles.actions}>
         {isPaused && (
           <TouchableOpacity
@@ -131,6 +169,7 @@ const DownloadItemRow: React.FC<{
             <Text style={styles.actionBtnText}>✕</Text>
           </TouchableOpacity>
         )}
+        {playAction}
         {isCompleted && (
           <TouchableOpacity
             style={styles.actionBtn}
@@ -162,6 +201,10 @@ const StorageHeader: React.FC<{ used: number; available: number }> = ({ used, av
 };
 
 const DownloadsScreen: React.FC = () => {
+  // phlix-mobile-ui-008: a finished download now opens playback. The screen
+  // mounts as a root tab (RootNavigator.tsx:198), so navigating by the root
+  // stack's `Player` name is the parent-stack hop react-navigation resolves.
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const tasks = useDownloadStore((state) => state.tasks);
   const totalStorageUsed = useDownloadStore((state) => state.totalStorageUsed);
   const availableStorage = useDownloadStore((state) => state.availableStorage);
@@ -193,15 +236,29 @@ const DownloadsScreen: React.FC = () => {
   const handleCancel = useCallback((id: string) => downloadService.cancelDownload(id), []);
   const handleRetry = useCallback((id: string) => downloadService.retryDownload(id), []);
   const handleDelete = useCallback(async (id: string) => { await downloadService.deleteDownload(id); }, []);
+  const handlePlay = useCallback(
+    (task: DownloadTask) => {
+      navigation.navigate('Player', { itemId: task.itemId });
+    },
+    [navigation],
+  );
 
   const renderItem = useCallback(({ item }: { item: DownloadTask }) => (
-    <DownloadItemRow task={item} onPause={handlePause} onResume={handleResume} onCancel={handleCancel} onRetry={handleRetry} onDelete={handleDelete} />
-  ), [handlePause, handleResume, handleCancel, handleRetry, handleDelete]);
+    <DownloadItemRow task={item} onPause={handlePause} onResume={handleResume} onCancel={handleCancel} onRetry={handleRetry} onDelete={handleDelete} onPlay={handlePlay} />
+  ), [handlePause, handleResume, handleCancel, handleRetry, handleDelete, handlePlay]);
 
   if (downloads.length === 0) {
     return (
       <SafeContainer>
-        <EmptyState icon="⬇️" title="No Downloads" message="Download movies and shows to watch offline" />
+        <EmptyState
+          icon="⬇️"
+          title="No Downloads"
+          // phlix-mobile-ui-008: the old copy promised offline watching the
+          // screen could not deliver (completed rows were dead). Finished
+          // downloads now play from this tab, so the copy both promises the
+          // loop and teaches the gesture.
+          message="Download movies and shows — tap a finished download to watch it offline"
+        />
       </SafeContainer>
     );
   }
@@ -231,6 +288,9 @@ const styles = StyleSheet.create({
   thumbnail: { width: 48, height: 64, borderRadius: 6, backgroundColor: '#2d2d44', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   thumbnailText: { fontSize: 20 },
   downloadInfo: { flex: 1, marginRight: 8 },
+  // phlix-mobile-ui-008: flex container for the completed-row play wrapper so
+  // the info block keeps the same layout whether or not it is tappable.
+  playRowWrap: { flex: 1 },
   downloadName: { color: '#fff', fontSize: 15, fontWeight: '600', marginBottom: 2 },
   downloadMeta: { color: '#888', fontSize: 12, marginBottom: 6 },
   statusRow: { flexDirection: 'row', alignItems: 'center', minHeight: 20 },

@@ -1,0 +1,676 @@
+/**
+ * Phlix Mobile client.
+ *
+ * @copyright 2026 Joe Huss <detain@interserver.net>
+ * @license   MIT
+ */
+
+// src/screens/__tests__/MediaDetailScreen.test.tsx
+//
+// S-ui-08 (findings phlix-mobile-ui-070 / phlix-mobile-ui-043).
+//
+// Render-driven behavioral mounts for MediaDetailScreen — the first tests in
+// the repo that MOUNT this screen (ui-043: zero behavioral legs meant whole
+// feature arms had no teeth):
+//   * ui-070 (RED-FIRST leg): tapping the 'Downloaded ✓' button used to
+//     delete the local file on the FIRST press with no confirmation, while
+//     the Downloads tab gates the exact same destructive action behind a
+//     confirm. At the pre-fix parent this file fails: the assert that
+//     `deleteDownload` has ZERO calls right after the press, and that
+//     `Alert.alert` was called, both invert. After the fix the dialog is
+//     byte-identical to the Downloads tab copy and deletion only runs from
+//     the destructive arm.
+//   * the full download-status switch of the button (labels + arms per
+//     state, driven through the real subscribe/sync wiring).
+//   * favorite toggle optimism + revert-on-error through the real handler.
+//   * star rating set/clear through the real handler.
+//   * Resume vs Play: a continue-watching rail row with position_ticks
+//     switches the primary button to Resume (ticks → seconds at navigate)
+//     and arms long-press "start over" — via the REAL screen wiring.
+//
+// The repo has NO React renderer in its test deps (react-test-renderer / RNTL
+// are intentionally absent — see PlayerScreen.test.tsx's header), so this
+// drives the screen through the same purpose-built slot-backed "hook host"
+// the Player suite uses: mock React's hooks, invoke the component function to
+// get its element tree, run committed effects, re-invoke to observe state.
+
+import { Alert as RNAlert } from 'react-native';
+import { formatFileSize } from '../../utils/formatters';
+
+// ── controlled hook host (mirrors PlayerScreen.test.tsx verbatim) ──────────
+interface EffectSlot {
+  deps?: unknown[];
+  cleanup?: void | (() => void);
+}
+
+class HookHost {
+  private slots: unknown[] = [];
+  private cursor = 0;
+  private pending: Array<() => void> = [];
+  private renderFn: (() => unknown) | null = null;
+  tree: unknown = null;
+
+  useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
+    const i = this.cursor++;
+    if (this.slots[i] === undefined) {
+      const value = typeof init === 'function' ? (init as () => T)() : init;
+      this.slots[i] = { value };
+    }
+    const slot = this.slots[i] as { value: T };
+    const setter = (v: T | ((p: T) => T)) => {
+      slot.value = typeof v === 'function' ? (v as (p: T) => T)(slot.value) : v;
+    };
+    return [slot.value, setter];
+  }
+
+  useRef<T>(init: T): { current: T } {
+    const i = this.cursor++;
+    if (this.slots[i] === undefined) this.slots[i] = { ref: { current: init } };
+    return (this.slots[i] as { ref: { current: T } }).ref;
+  }
+
+  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
+    const i = this.cursor++;
+    const prev = this.slots[i] as EffectSlot | undefined;
+    const changed =
+      !prev ||
+      !deps ||
+      !prev.deps ||
+      deps.length !== prev.deps.length ||
+      deps.some((d, j) => !Object.is(d, (prev.deps as unknown[])[j]));
+    if (!prev) this.slots[i] = { deps, cleanup: undefined };
+    else prev.deps = deps;
+    if (changed) {
+      const slot = this.slots[i] as EffectSlot;
+      this.pending.push(() => {
+        if (typeof slot.cleanup === 'function') slot.cleanup();
+        const c = fn();
+        slot.cleanup = typeof c === 'function' ? c : undefined;
+      });
+    }
+  }
+
+  render(fn: () => unknown): unknown {
+    this.renderFn = fn;
+    return this.commit();
+  }
+
+  rerender(): unknown {
+    return this.commit();
+  }
+
+  unmount(): void {
+    for (const slot of this.slots) {
+      const cleanup = (slot as EffectSlot | undefined)?.cleanup;
+      if (typeof cleanup === 'function') cleanup();
+    }
+    this.slots = [];
+    this.renderFn = null;
+  }
+
+  private commit(): unknown {
+    this.cursor = 0;
+    this.pending = [];
+    mockHost.current = this;
+    try {
+      this.tree = this.renderFn!();
+    } finally {
+      mockHost.current = null;
+    }
+    const effects = this.pending;
+    this.pending = [];
+    for (const run of effects) run();
+    return this.tree;
+  }
+}
+
+// `mock`-prefixed so the jest.mock factory below may reference it (jest lint rule).
+const mockHost: { current: HookHost | null } = { current: null };
+let mountedHost: HookHost | null = null;
+
+jest.mock('react', () => {
+  const actual = jest.requireActual('react');
+  return {
+    ...actual,
+    useState: (init: unknown) => mockHost.current!.useState(init as never),
+    useRef: (init: unknown) => mockHost.current!.useRef(init),
+    useCallback: (fn: unknown) => fn,
+    useMemo: (fn: () => unknown) => fn(),
+    useEffect: (fn: () => void | (() => void), deps?: unknown[]) =>
+      mockHost.current!.useEffect(fn, deps),
+  };
+});
+
+// ── collaborator mocks ──────────────────────────────────────────────────────
+// Singletons bind at import time, so every factory constructs its stubs
+// EAGERLY; the test grabs handles back via jest.requireMock below.
+const mockNavigation = { navigate: jest.fn(), goBack: jest.fn() };
+const mockRouteParams: Record<string, unknown> = { itemId: 'm-1' };
+const mockRoute = { key: 'media-detail', name: 'MediaDetail', params: mockRouteParams };
+
+jest.mock('@react-navigation/native', () => {
+  const actual = jest.requireActual('@react-navigation/native');
+  return {
+    ...actual,
+    __navigation: mockNavigation,
+    __routeParams: mockRouteParams,
+    useNavigation: () => mockNavigation,
+    useRoute: () => mockRoute,
+  };
+});
+
+jest.mock('react-native-linear-gradient', () => ({
+  __esModule: true,
+  default: 'LinearGradient',
+}));
+
+jest.mock('../../utils/useFocusRefetch', () => ({
+  useFocusRefetch: jest.fn(),
+}));
+
+jest.mock('../../components/cast', () => ({ CastButton: 'CastButton' }));
+jest.mock('../../components/syncplay', () => ({ SyncPlayModal: 'SyncPlayModal' }));
+jest.mock('../../components/collections/AddToCollectionSheet', () => ({
+  __esModule: true,
+  default: 'AddToCollectionSheet',
+}));
+
+const mockMedia: { item: unknown; rail: unknown[] } = {
+  item: null,
+  rail: [],
+};
+
+jest.mock('../../api/LibraryManager', () => ({
+  libraryManager: {
+    getMediaItem: jest.fn(async () => mockMedia.item),
+    getSeasons: jest.fn(async () => []),
+    getEpisodes: jest.fn(async () => []),
+  },
+}));
+
+jest.mock('../../api/UserManager', () => ({
+  userManager: {
+    getContinueWatching: jest.fn(async () => mockMedia.rail),
+  },
+}));
+
+jest.mock('../../api/FavoritesManager', () => {
+  const favoritesManager = {
+    getMediaRatings: jest.fn(async () => null),
+    setFavorite: jest.fn(async () => undefined),
+    removeFavorite: jest.fn(async () => undefined),
+    setRating: jest.fn(async () => undefined),
+    clearRating: jest.fn(async () => undefined),
+  };
+  return { favoritesManager, __mediaFavorites: favoritesManager };
+});
+
+jest.mock('../../api/MarkerManager', () => ({
+  markerManager: {
+    getPlaybackInfo: jest.fn(async () => ({ markers: [], chapters: [] })),
+  },
+}));
+
+jest.mock('../../api/client', () => ({
+  apiErrorMessage: (error: { message?: string }, fallback: string) =>
+    error?.message ?? fallback,
+}));
+
+// Stubs built EAGERLY inside the factory (the hoisted screen import evaluates
+// it before test-file consts initialize); handle grabbed back after.
+jest.mock('../../services/DownloadService', () => ({
+  downloadService: {
+    getAllDownloads: jest.fn((): unknown[] => []),
+    subscribe: jest.fn((): (() => void) => () => undefined),
+    startDownload: jest.fn(async () => undefined),
+    deleteDownload: jest.fn(async () => undefined),
+    retryDownload: jest.fn(),
+  },
+}));
+const mockDownloadService = (
+  jest.requireMock('../../services/DownloadService') as {
+    downloadService: {
+      getAllDownloads: jest.Mock;
+      subscribe: jest.Mock;
+      startDownload: jest.Mock;
+      deleteDownload: jest.Mock;
+      retryDownload: jest.Mock;
+    };
+  }
+).downloadService;
+
+import MediaDetailScreen from '../../screens/MediaDetailScreen';
+
+// ── element-tree helpers ────────────────────────────────────────────────────
+type El = { type: unknown; props: Record<string, unknown> };
+const isEl = (n: unknown): n is El =>
+  !!n && typeof n === 'object' && 'props' in (n as Record<string, unknown>);
+
+function findEl(node: unknown, pred: (el: El) => boolean): El | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findEl(child, pred);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (!isEl(node)) return null;
+  if (pred(node)) return node;
+  return findEl(node.props.children, pred);
+}
+
+const findButton = (tree: unknown, label: string): El | null =>
+  findEl(tree, (el) => el.props.accessibilityLabel === label);
+
+const textOf = (node: unknown): string => {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string') return node;
+  if (typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (isEl(node)) return textOf(node.props.children);
+  return '';
+};
+
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+const MOVIE = {
+  id: 'm-1',
+  type: 'movie',
+  name: 'Ghost Movie',
+  runtime: 120,
+  duration: 7200,
+  year: 2024,
+  genres: [],
+  backdrop_url: undefined,
+  poster_url: undefined,
+  stream_url: undefined,
+  user_data: { favorite: false, rating: null, like_level: 0, watched: false },
+};
+
+function makeTask(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'dl-1',
+    itemId: 'm-1',
+    item: MOVIE,
+    status: 'completed',
+    progress: 1,
+    downloadedBytes: 1048576,
+    totalBytes: 1048576,
+    localPath: '/tmp/dl-1.mp4',
+    quality: 'high',
+    createdAt: 1700000000000,
+    ...overrides,
+  };
+}
+
+const COMPLETED_TASK = makeTask({ completedAt: 1700000001000 });
+
+// The exact dialog the Downloads tab shows (DownloadsScreen handleDelete).
+// Byte-identity is the finding: one action, one confirmation, everywhere.
+const confirmCopy = (task: Record<string, unknown>) => ({
+  title: 'Delete download',
+  message: `Remove "${(task.item as { name: string }).name}" from downloads? This will free ${formatFileSize(
+    task.totalBytes as number,
+  )}.`,
+});
+
+type AlertButton = { text: string; style?: string; onPress?: () => void };
+
+function lastAlert(): { title: string; message: string | undefined; buttons: AlertButton[] | undefined } {
+  const calls = (RNAlert.alert as jest.Mock).mock.calls;
+  const call = calls[calls.length - 1];
+  return {
+    title: call[0] as string,
+    message: call[1] as string | undefined,
+    buttons: call[2] as AlertButton[] | undefined,
+  };
+}
+
+// Boot the screen: mount, run effects, wait for the async loads, re-render so
+// the tree reflects the settled state.
+async function boot(): Promise<{ h: HookHost; tree: unknown }> {
+  const h = new HookHost();
+  mountedHost = h;
+  h.render(() => (MediaDetailScreen as unknown as () => unknown)());
+  await flush();
+  return { h, tree: h.rerender() };
+}
+
+describe('MediaDetailScreen — completed download delete is confirm-gated (phlix-mobile-ui-070)', () => {
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([COMPLETED_TASK]);
+    mockDownloadService.deleteDownload.mockClear();
+    mockDownloadService.retryDownload.mockClear();
+    mockDownloadService.startDownload.mockClear();
+    mockNavigation.navigate.mockClear();
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('shows the Downloads-tab confirmation instead of deleting on first press', async () => {
+    const { tree } = await boot();
+
+    const button = findButton(tree, 'Download');
+    expect(button).not.toBeNull();
+    // State-switch honesty: the completed arm reads as 'Downloaded ✓' with a
+    // trash glyph — the button is a delete affordance, which is exactly why
+    // the press must not delete outright.
+    expect(textOf(button!.props.children)).toContain('Downloaded ✓');
+    expect(textOf(button!.props.children)).toContain('🗑');
+
+    (button!.props.onPress as () => void)();
+
+    // RED-FIRST AT THE PARENT: pre-fix, deleteDownload fires HERE and no
+    // alert is shown. The fix defers deletion to the destructive arm.
+    expect(mockDownloadService.deleteDownload).not.toHaveBeenCalled();
+    const alert = lastAlert();
+    expect(alert.title).toBe(confirmCopy(COMPLETED_TASK).title);
+    expect(alert.message).toBe(confirmCopy(COMPLETED_TASK).message);
+    expect(alert.buttons?.map((b) => b.text)).toEqual(['Cancel', 'Delete']);
+    expect(alert.buttons?.[0].style).toBe('cancel');
+    expect(alert.buttons?.[1].style).toBe('destructive');
+
+    // The destructive arm is the ONLY path that deletes.
+    (alert.buttons?.[1].onPress as () => void)();
+    expect(mockDownloadService.deleteDownload).toHaveBeenCalledWith('dl-1');
+    expect(mockDownloadService.deleteDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it('Cancel keeps the download', async () => {
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    (button!.props.onPress as () => void)();
+    const alert = lastAlert();
+
+    // RN Cancel-arm law: it dismisses (style:'cancel', no onPress handler).
+    // Deletion is proven gated by the positive assertions — no delete call
+    // exists until the destructive arm fires.
+    expect(alert.buttons?.[0].text).toBe('Cancel');
+    expect(alert.buttons?.[0].style).toBe('cancel');
+    expect(mockDownloadService.deleteDownload).not.toHaveBeenCalled();
+
+    (alert.buttons?.[1].onPress as () => void)();
+    expect(mockDownloadService.deleteDownload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MediaDetailScreen — download button states (phlix-mobile-ui-043)', () => {
+  let alertSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    alertSpy = jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockDownloadService.startDownload.mockClear();
+    mockDownloadService.retryDownload.mockClear();
+    mockDownloadService.deleteDownload.mockClear();
+    mockNavigation.navigate.mockClear();
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('idle: no task → "Download" starts one through the service', async () => {
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    expect(textOf(button!.props.children)).toContain('Download');
+    expect(textOf(button!.props.children)).not.toContain('✓');
+
+    (button!.props.onPress as () => void)();
+    expect(mockDownloadService.startDownload).toHaveBeenCalledTimes(1);
+    expect(mockDownloadService.startDownload).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'm-1' }),
+    );
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it('failed: label "Retry download" presses straight through to retryDownload', async () => {
+    mockDownloadService.getAllDownloads.mockReturnValue([
+      makeTask({ status: 'failed', error: 'network', completedAt: undefined }),
+    ]);
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    expect(textOf(button!.props.children)).toContain('Retry download');
+
+    (button!.props.onPress as () => void)();
+    // Non-destructive arm: still NO confirmation friction.
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(mockDownloadService.retryDownload).toHaveBeenCalledWith('dl-1');
+  });
+
+  it('queued: label "Queued…" and the tap explains the Downloads tab', async () => {
+    mockDownloadService.getAllDownloads.mockReturnValue([
+      makeTask({ status: 'queued', progress: 0 }),
+    ]);
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    expect(textOf(button!.props.children)).toContain('Queued…');
+
+    (button!.props.onPress as () => void)();
+    expect(mockDownloadService.retryDownload).not.toHaveBeenCalled();
+    expect(mockDownloadService.deleteDownload).not.toHaveBeenCalled();
+    const alert = lastAlert();
+    expect(alert.title).toBe('Already in the queue');
+    expect(alert.message).toBe(
+      'This download is in progress — manage it from the Downloads tab.',
+    );
+  });
+
+  it('downloading: label shows live percentage (40%)', async () => {
+    mockDownloadService.getAllDownloads.mockReturnValue([
+      makeTask({ status: 'downloading', progress: 0.4 }),
+    ]);
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    expect(textOf(button!.props.children)).toContain('Downloading 40%');
+  });
+
+  it('paused: label "Paused" and its own honest queue message', async () => {
+    mockDownloadService.getAllDownloads.mockReturnValue([
+      makeTask({ status: 'paused', progress: 0.5 }),
+    ]);
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    expect(textOf(button!.props.children)).toContain('Paused');
+
+    (button!.props.onPress as () => void)();
+    expect(lastAlert().message).toBe(
+      'This download is paused — manage it from the Downloads tab.',
+    );
+  });
+
+  it('cancelled tasks never surface on the button', async () => {
+    mockDownloadService.getAllDownloads.mockReturnValue([
+      makeTask({ status: 'cancelled' }),
+    ]);
+    const { tree } = await boot();
+    const button = findButton(tree, 'Download');
+    expect(textOf(button!.props.children)).toContain('Download');
+    expect(textOf(button!.props.children)).not.toContain('✓');
+  });
+});
+
+describe('MediaDetailScreen — favorite + rating round-trips (phlix-mobile-ui-043)', () => {
+  let alertSpy: jest.SpyInstance;
+  const favApi = (jest.requireMock('../../api/FavoritesManager') as {
+    __mediaFavorites: {
+      setFavorite: jest.Mock;
+      removeFavorite: jest.Mock;
+      setRating: jest.Mock;
+      clearRating: jest.Mock;
+    };
+  }).__mediaFavorites;
+
+  beforeEach(() => {
+    alertSpy = jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    favApi.setFavorite.mockClear();
+    favApi.removeFavorite.mockClear();
+    favApi.setRating.mockClear();
+    favApi.clearRating.mockClear();
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('seeds the favorite control from server user_data', async () => {
+    mockMedia.item = { ...MOVIE, user_data: { ...MOVIE.user_data, favorite: true } };
+    const { tree } = await boot();
+    const fav = findButton(tree, 'Remove favorite');
+    expect(fav).not.toBeNull();
+    expect(fav!.props.accessibilityState).toEqual({ selected: true });
+  });
+
+  it('toggling is optimistic, then round-trips through the API', async () => {
+    mockMedia.item = { ...MOVIE };
+    const { h, tree } = await boot();
+    const fav = findButton(tree, 'Add favorite');
+    expect(fav).not.toBeNull();
+
+    (fav!.props.onPress as () => void)();
+    // Optimistic BEFORE the response: rerender without flushing shows ♥.
+    const optimistic = findButton(h.rerender(), 'Remove favorite');
+    expect(optimistic).not.toBeNull();
+    expect(optimistic!.props.accessibilityState).toEqual({ selected: true });
+
+    await flush();
+    expect(favApi.setFavorite).toHaveBeenCalledWith('m-1');
+    expect(favApi.removeFavorite).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it('a failed favorite reverts and reports through Alert', async () => {
+    mockMedia.item = { ...MOVIE };
+    favApi.setFavorite.mockRejectedValueOnce(new Error('server 500'));
+    const { h, tree } = await boot();
+
+    (findButton(tree, 'Add favorite')!.props.onPress as () => void)();
+    await flush();
+    const reverted = findButton(h.rerender(), 'Add favorite');
+    expect(reverted).not.toBeNull();
+    expect(lastAlert().title).toBe('Favorite Failed');
+    expect(lastAlert().message).toBe('server 500');
+  });
+
+  it('tapping a clear favorite round-trips through removeFavorite', async () => {
+    mockMedia.item = { ...MOVIE, user_data: { ...MOVIE.user_data, favorite: true } };
+    const { tree } = await boot();
+    (findButton(tree, 'Remove favorite')!.props.onPress as () => void)();
+    await flush();
+    expect(favApi.removeFavorite).toHaveBeenCalledWith('m-1');
+    expect(favApi.setFavorite).not.toHaveBeenCalled();
+  });
+
+  it('a star press sets N×2 and shows the numeric value', async () => {
+    mockMedia.item = { ...MOVIE };
+    const { h, tree } = await boot();
+    const star = findButton(tree, 'Rate 6 out of 10');
+    expect(star).not.toBeNull();
+
+    (star!.props.onPress as () => void)();
+    await flush();
+    expect(favApi.setRating).toHaveBeenCalledWith('m-1', 6);
+    expect(favApi.clearRating).not.toHaveBeenCalled();
+    expect(textOf(h.rerender())).toContain('6/10');
+  });
+
+  it('re-tapping the current rating clears it (star tap is a toggle)', async () => {
+    mockMedia.item = { ...MOVIE, user_data: { ...MOVIE.user_data, rating: 6 } };
+    const { h, tree } = await boot();
+    expect(textOf(tree)).toContain('6/10');
+
+    (findButton(tree, 'Rate 6 out of 10')!.props.onPress as () => void)();
+    await flush();
+    expect(favApi.clearRating).toHaveBeenCalledWith('m-1');
+    expect(favApi.setRating).not.toHaveBeenCalled();
+    expect(textOf(h.rerender())).not.toContain('6/10');
+  });
+
+  it('a failed rating reverts to the previous stars', async () => {
+    mockMedia.item = { ...MOVIE };
+    favApi.setRating.mockRejectedValueOnce(new Error('nope'));
+    const { h, tree } = await boot();
+
+    (findButton(tree, 'Rate 8 out of 10')!.props.onPress as () => void)();
+    await flush();
+    expect(textOf(h.rerender())).not.toContain('8/10');
+    expect(lastAlert().title).toBe('Rating Failed');
+  });
+});
+
+describe('MediaDetailScreen — resume comes from the continue-watching rail (phlix-mobile-ui-043)', () => {
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('no rail position → plain Play, no long-press handler', async () => {
+    const { tree } = await boot();
+    const play = findButton(tree, 'Play');
+    expect(play).not.toBeNull();
+    expect(play!.props.onLongPress).toBeUndefined();
+
+    (play!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+  });
+
+  it('rail position_ticks → Resume (ticks→seconds) + start-over long-press', async () => {
+    // 150,000,000 ticks (100ns units) = 15 seconds.
+    mockMedia.rail = [{ id: 'm-1', position_ticks: 150_000_000 }];
+    const { tree } = await boot();
+
+    const resume = findButton(tree, 'Resume playback');
+    expect(resume).not.toBeNull();
+    expect(textOf(resume!.props.children)).toContain('Resume');
+    // M-MOBILE-48 law: Resume must keep a path back to the start.
+    expect(typeof resume!.props.onLongPress).toBe('function');
+
+    (resume!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 15,
+    });
+
+    mockNavigation.navigate.mockClear();
+    (resume!.props.onLongPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+  });
+
+  it('a rail row for a DIFFERENT item never lights Resume', async () => {
+    mockMedia.rail = [{ id: 'other-1', position_ticks: 150_000_000 }];
+    const { tree } = await boot();
+    expect(findButton(tree, 'Play')).not.toBeNull();
+    expect(findButton(tree, 'Resume playback')).toBeNull();
+  });
+});

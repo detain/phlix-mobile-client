@@ -62,6 +62,7 @@ import { RatingBadgeFromMediaRatings } from '../components/RatingBadge';
 // rating section — one rating UI per screen (the inline row above).
 import { downloadService } from '../services/DownloadService';
 import type { DownloadTask } from '../store/downloadStore';
+import { formatFileSize } from '../utils/formatters';
 import { isDownloadableType, isPlayableType } from '../utils/mediaType';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import { DetailSkeleton } from '../components/ui/ContentSkeleton';
@@ -335,7 +336,19 @@ const MediaDetailScreen: React.FC = () => {
     }
     switch (downloadTask.status) {
       case 'completed':
-        handleDeleteDownload();
+        // phlix-mobile-ui-070 (review mobile__ui): this arm deleted the local
+        // file on a SINGLE tap — destructive, unrecoverable, while the
+        // Downloads tab gates the exact same action behind a confirm. Same
+        // dialog, byte-identical copy, same destructive button on both
+        // surfaces from here.
+        Alert.alert(
+          'Delete download',
+          `Remove "${downloadTask.item.name}" from downloads? This will free ${formatFileSize(downloadTask.totalBytes)}.`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Delete', style: 'destructive', onPress: () => handleDeleteDownload() },
+          ]
+        );
         break;
       case 'failed':
         handleRetryDownload();
