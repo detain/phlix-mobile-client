@@ -10,6 +10,7 @@ import apiClient, { getApiBaseUrl } from './client';
 import { secureStorage } from '../services/SecureStorage';
 import { buildDirectSyncPlayWsUrl } from '../syncplay/wsEndpoint';
 import { wireMsToSeconds } from '../syncplay/wireUnits';
+import { hashGroupPassword } from '../syncplay/sha256';
 
 /**
  * SyncPlay Room DTOs matching phlix-server API contract.
@@ -182,6 +183,51 @@ function mapPlaybackState(raw: RawSyncPlayGroup): SyncPlayPlaybackState {
 
 class SyncPlayManager {
   /**
+   * S-data-19 — REST legacy-plaintext compat flag (SPEC §4 wire debt).
+   *
+   * phlix-syncplay SPEC §4/§8.2 defines `password_hash` (unsalted SHA-256
+   * hex, canonical lowercase) as the group-gate credential; the WS lane has
+   * always spoken it (see `syncplay/SyncPlayService.ts`). The server's REST
+   * create/join controllers still read ONLY the legacy plaintext `password`
+   * (phlix-server `SyncPlayController::createGroup`/`joinGroup` — the body
+   * never reaches `SyncPlayManager`'s `passwordHash` parameter), so a
+   * hash-only REST body today would create a PASSWORDLESS group and refuse
+   * every gated join. With this flag true (the default) the body carries the
+   * spec digest `password_hash` AND the plaintext arm, so the client is
+   * correct against a spec-complete server and functional against the
+   * current one. Flip it false only once the server-side REST leg lands and
+   * the minimum deployed server version parses `password_hash` on these
+   * routes — with the flag false, no plaintext password ever leaves the
+   * device. The plaintext arm is NEVER sent without the hash.
+   */
+  sendLegacyPlaintextPassword = true;
+
+  /**
+   * Normalize the group gate for the wire. SPEC §4 gate semantics: absent or
+   * empty means "no gate" — mirrors the WS lane's
+   * `password !== undefined && password !== ''` guard (`SyncPlayService`),
+   * and keeps `hashGroupPassword`'s fail-loud empty-string throw off the
+   * happy path.
+   */
+  private gateOrNull(password: string | undefined): string | null {
+    return password === undefined || password === '' ? null : password;
+  }
+
+  /**
+   * Build the gate arms for one create/join body: always the SPEC §4
+   * `password_hash` digest, plus the legacy plaintext `password` only while
+   * {@link sendLegacyPlaintextPassword} is on. `null` gate → no arms.
+   */
+  private gateArms(password: string | undefined): Record<string, string> {
+    const gate = this.gateOrNull(password);
+    if (gate === null) return {};
+    return {
+      password_hash: hashGroupPassword(gate),
+      ...(this.sendLegacyPlaintextPassword && { password: gate }),
+    };
+  }
+
+  /**
    * List all SyncPlay groups.
    * GET /api/v1/syncplay/groups → { groups: [...] }
    */
@@ -197,12 +243,18 @@ class SyncPlayManager {
    * `is_public` is forwarded, but the server's `createGroup()` reads only
    * `name`, `password`, `memberId` and `memberName` — `has_password` is the
    * public/private signal it keeps (same note s280ui carries).
+   *
+   * S-data-19: the group gate goes out as SPEC §4 `password_hash` (unsalted
+   * SHA-256 hex) — parity with the WS `syncplay_group_create` frame — plus
+   * the legacy plaintext `password` only behind
+   * {@link sendLegacyPlaintextPassword} (the current REST controller reads
+   * only that arm; see the flag's docblock).
    */
   async createRoom(params: CreateRoomParams): Promise<CreateRoomResponse> {
     const response = await apiClient.post<SyncPlayGroupResponse>('/syncplay/groups', {
       name: params.name,
       is_public: params.isPublic,
-      ...(params.password !== undefined && { password: params.password }),
+      ...this.gateArms(params.password),
     });
     const group = response.group ?? {};
     const roomId = group.group_id ?? group.id ?? '';
@@ -212,11 +264,18 @@ class SyncPlayManager {
   /**
    * Join an existing SyncPlay group.
    * POST /api/v1/syncplay/groups/{id}/join → { success, group }
+   *
+   * S-data-19: the gate rides as SPEC §4 `password_hash` (parity with the WS
+   * `syncplay_group_join` frame) plus the legacy plaintext arm only behind
+   * {@link sendLegacyPlaintextPassword}. An empty-string password is treated
+   * as "no gate" (the modal passes `password || undefined`, and the server
+   * gate for an empty string is meaningless) — matching the WS lane's guard,
+   * which omits the field entirely.
    */
   async joinRoom(roomId: string, password?: string): Promise<JoinRoomResponse> {
     const response = await apiClient.post<SyncPlayGroupResponse>(
       `/syncplay/groups/${encodeURIComponent(roomId)}/join`,
-      password !== undefined ? { password } : {}
+      this.gateArms(password)
     );
     const group = response.group ?? {};
     const sessionId = group.group_id ?? group.id ?? roomId;

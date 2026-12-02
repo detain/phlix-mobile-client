@@ -30,6 +30,7 @@
 
 import apiClient from '../../api/client';
 import { syncPlayManager } from '../../api/SyncPlayManager';
+import { hashGroupPassword } from '../../syncplay/sha256';
 
 jest.mock('../../api/client', () => ({
   __esModule: true,
@@ -151,5 +152,68 @@ describe('SyncPlayManager.joinRoom — MW-026 epoch conviction (live arm)', () =
 
     expect(members).toHaveLength(3);
     expect(members.map((m) => m.joinedAt)).toEqual([HONEST_ISO, '', '']);
+  });
+});
+
+// S-data-19 — the outbound gate arms of room CREATE (phlix-mobile-data-030).
+// Same law as the join leg above: the gate must ride SPEC §4 `password_hash`
+// (lowercase SHA-256 hex), with the plaintext arm only behind the compat flag.
+describe('SyncPlayManager.createRoom — S-data-19 gate arms (SPEC §4 password_hash)', () => {
+  const DIGEST_OF_SECRET =
+    '2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b';
+
+  const originalCompat = syncPlayManager.sendLegacyPlaintextPassword;
+  afterEach(() => {
+    syncPlayManager.sendLegacyPlaintextPassword = originalCompat;
+    jest.clearAllMocks();
+  });
+
+  function createBody(): Record<string, unknown> {
+    expect(mockPost).toHaveBeenCalledWith('/syncplay/groups', expect.anything());
+    return mockPost.mock.calls[mockPost.mock.calls.length - 1][1] as Record<string, unknown>;
+  }
+
+  it('stamps password_hash (KAT) plus the legacy arm while compat is on; name/is_public survive', async () => {
+    mockPost.mockResolvedValueOnce(envelope({ 'm-1': HONEST_MEMBER }));
+
+    await syncPlayManager.createRoom({ name: 'Movie night', isPublic: false, password: 'secret' });
+
+    const body = createBody();
+    expect(body.name).toBe('Movie night');
+    expect(body.is_public).toBe(false);
+    expect(body.password_hash).toBe(DIGEST_OF_SECRET);
+    expect(body.password_hash).toBe(hashGroupPassword('secret'));
+    expect(body.password).toBe('secret');
+  });
+
+  it('sends the digest with no plaintext when the compat flag is off', async () => {
+    syncPlayManager.sendLegacyPlaintextPassword = false;
+    mockPost.mockResolvedValueOnce(envelope({ 'm-1': HONEST_MEMBER }));
+
+    await syncPlayManager.createRoom({ name: 'Movie night', isPublic: true, password: 'secret' });
+
+    const body = createBody();
+    expect(body.password_hash).toBe(DIGEST_OF_SECRET);
+    expect('password' in body).toBe(false);
+  });
+
+  it('an ungated create (no password) carries neither arm', async () => {
+    mockPost.mockResolvedValueOnce(envelope({ 'm-1': HONEST_MEMBER }));
+
+    await syncPlayManager.createRoom({ name: 'Movie night', isPublic: true, password: undefined });
+
+    const body = createBody();
+    expect('password_hash' in body).toBe(false);
+    expect('password' in body).toBe(false);
+  });
+
+  it('an empty-string create password is treated as ungated (omits both arms)', async () => {
+    mockPost.mockResolvedValueOnce(envelope({ 'm-1': HONEST_MEMBER }));
+
+    await syncPlayManager.createRoom({ name: 'Movie night', isPublic: true, password: '' });
+
+    const body = createBody();
+    expect('password_hash' in body).toBe(false);
+    expect('password' in body).toBe(false);
   });
 });
