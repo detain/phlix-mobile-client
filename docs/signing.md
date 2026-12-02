@@ -375,40 +375,95 @@ android {
 
 The signed AAB is output to: `android/app/build/outputs/bundle/release/app-release.aab`
 
-### CI Signing Configuration (When Ready)
+### Stable-Sideload / Store Release Signing — `KEYSTORE_*` env-driven recipe
 
-When you are ready to wire CI to sign builds automatically:
+**Honest state of the committed build (phlix-mobile-once-022):** the
+`release` block in `android/app/build.gradle:63-79` signs with
+`signingConfigs.debug` — there is **no release-signing machinery in this
+repo's Gradle or CI today** (no workflow reads a keystore secret, no tag
+trigger exists). That is deliberate for the debug-signed sideload artifact
+(an unsigned APK cannot be installed at all), but the runner's debug
+keystore is **per-machine**: consecutive rolling-`latest` APKs built on
+different runners carry different signatures, so sideload upgraders must
+uninstall + reinstall between builds. The cure for both the sideload churn
+and any Play Store build is ONE durable keystore wired through a
+`KEYSTORE_*` environment contract, documented here and (this is the honest
+part) **not yet present in `build.gradle`** — wiring it is a follow-up
+lane, and until then every build you produce is debug-signed.
 
-1. Store the following as **GitHub Actions secrets**:
-   - `KEYSTORE_FILE` — base64-encoded keystore file
+1. Store these as **GitHub Actions secrets** (the `KEYSTORE_*` names are
+   the environment contract Gradle reads):
+   - `KEYSTORE_FILE` — base64-encoded keystore (`.jks` / `.pkcs12`)
    - `KEYSTORE_PASSWORD` — keystore password
-   - `KEY_ALIAS` — signing key alias
-   - `KEY_PASSWORD` — signing key password
+   - `KEYSTORE_ALIAS` — signing key alias
+   - `KEYSTORE_KEY_PASSWORD` — signing key password
 
-2. Add a `Create Keystore` step to `.github/workflows/build-android.yml` before the release build. The recipe below decodes the keystore **and** writes the password-carrying `keystore.properties` under `$RUNNER_TEMP` — the job temp directory, which lives **outside the repository checkout** — and hands Gradle the keystore by absolute path:
+2. Add a `Create Keystore` step to `.github/workflows/build-android.yml`
+   before the release build. It decodes the keystore under `$RUNNER_TEMP`
+   — the job temp directory, which lives **outside the repository
+   checkout** — and hands the absolute path to Gradle through the env
+   contract:
 
 ```yaml
 - name: Create Keystore
   env:
     KEYSTORE_FILE: ${{ secrets.KEYSTORE_FILE }}
+  run: echo "$KEYSTORE_FILE" | base64 -d > "$RUNNER_TEMP/app-signing.jks"
+
+- name: Assemble signed release
+  env:
+    KEYSTORE_FILE: ${{ runner.temp }}/app-signing.jks
     KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-    KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-    KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-  run: |
-    echo "$KEYSTORE_FILE" | base64 -d > "$RUNNER_TEMP/app-signing.jks"
-    {
-      echo "storePassword=$KEYSTORE_PASSWORD"
-      echo "keyPassword=$KEY_PASSWORD"
-      echo "keyAlias=$KEY_ALIAS"
-      echo "storeFile=$RUNNER_TEMP/app-signing.jks"
-    } > "$RUNNER_TEMP/keystore.properties"
+    KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+    KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+  run: cd android && ./gradlew bundleRelease
 ```
 
-3. Read the properties file from `android/app/build.gradle` without copying it into the checkout — `new File(System.getenv("RUNNER_TEMP"), "keystore.properties")` — and wire the four values into `signingConfigs.release`. The `storeFile` entry inside the properties file already carries the **absolute** `$RUNNER_TEMP/app-signing.jks` path (a relative name would re-anchor against the module directory inside the checkout); never hardcode the passwords in the Gradle file itself.
+3. Wire the env contract into `android/app/build.gradle` (`signingConfigs`
+   plus a release-type swap). Fail-loud on a PARTIAL set — a half-wired
+   keystore must not silently fall back to debug signing and publish a
+   "release" artifact with the wrong identity:
 
-> **Plaintext secrets stay out of the working tree (phlix-mobile-once-024)**: an earlier revision of this recipe wrote `app-signing.jks` and `keystore.properties` into the repo root (the step's default working directory), leaving **both signing passwords in plaintext inside the checked-out tree** — where build globs, path-keyed caches, and `actions/upload-artifact` scans can sweep them into logs or published artifacts. `$RUNNER_TEMP` is job-scoped, sits outside the checkout, and is deleted by the runner when the job ends, so confining both files there caps the secrets' lifetime at the build itself. As belt-and-braces for hand-run drift, `.gitignore` carries a `keystore.properties` entry — `git check-ignore keystore.properties` confirms the path — so even a file dropped into the tree by an ad-hoc local run can never be staged.<!-- S-mobile-once-29 -->
+```groovy
+signingConfigs {
+    release {
+        def ksFile = System.getenv('KEYSTORE_FILE')
+        def ksPass = System.getenv('KEYSTORE_PASSWORD')
+        def ksAlias = System.getenv('KEYSTORE_ALIAS')
+        def keyPass = System.getenv('KEYSTORE_KEY_PASSWORD')
+        def present = [ksFile, ksPass, ksAlias, keyPass].count { it }
+        if (present == 1 || present == 2 || present == 3) {
+            throw new GradleException(
+                'KEYSTORE_* signing env is partially set — provide all four ' +
+                '(FILE/PASSWORD/ALIAS/KEY_PASSWORD) or none (debug-signed sideload)')
+        }
+        if (present == 4) {
+            storeFile file(ksFile)          // absolute path from the CI step
+            storePassword ksPass
+            keyAlias ksAlias
+            keyPassword keyPass
+        }
+    }
+}
+buildTypes {
+    release {
+        // All four KEYSTORE_* vars set -> stable release identity;
+        // none set -> the committed debug sign (rolling sideload artifact).
+        signingConfig System.getenv('KEYSTORE_FILE')
+            ? signingConfigs.release
+            : signingConfigs.debug
+        ...
+    }
+}
+```
 
-> **Note**: Never commit a keystore file or raw credentials to version control. The `.jks` file should be generated locally and the CI step decodes it from a secret at runtime.
+`KEYSTORE_FILE` must carry an **absolute** path (a relative name
+re-anchors against the module directory inside the checkout); never
+hardcode a password in the Gradle file itself.
+
+> **Plaintext secrets stay out of the working tree (phlix-mobile-once-024)**: an earlier revision of this recipe wrote `app-signing.jks` and `keystore.properties` into the repo root (the step's default working directory), leaving **both signing passwords in plaintext inside the checked-out tree** — where build globs, path-keyed caches, and `actions/upload-artifact` scans can sweep them into logs or published artifacts. `$RUNNER_TEMP` is job-scoped, sits outside the checkout, and is deleted by the runner when the job ends, so confining the keystore there caps the secrets' lifetime at the build itself. The env contract above carries the two passwords as process environment, never as files in the tree. As belt-and-braces for hand-run drift, `.gitignore` carries a `keystore.properties` entry — `git check-ignore keystore.properties` confirms the path — so even a file dropped into the tree by an ad-hoc local run can never be staged.<!-- S-mobile-once-29 -->
+
+> **Note**: Never commit a keystore file or raw credentials to version control. The `.jks` file should be generated locally (see *Creating a New Signing Key*) and the CI step decodes it from a secret at runtime. Because the signing key IS the sideload upgrade identity, back the keystore up with the same urgency as a production secret — a lost key means every installed app must be uninstalled and reinstalled under a new identity (for Play, only pre-enrolled App Signing can bridge the change).
 
 ### Known Issues
 
@@ -423,3 +478,4 @@ When you are ready to wire CI to sign builds automatically:
 Check the following before cutting each release, in addition to the signing steps above.
 
 - [ ] **Re-verify `relay.phlix.app` ownership.** The hub-relay lane builds its URL as `https://relay.phlix.app/relay/{serverId}` (see `src/store/hubStore.ts`, relay branch); that domain is an estate supply-chain pin. Confirm at each release that the domain is still registered to and controlled by the Phlix project (registrar/WHOIS record and DNS/TLS certificate issuer unchanged) before shipping, since a lapsed or transferred domain would receive relay traffic from every client built from that release.
+- [ ] **Version bump — every published artifact needs a fresh, in-band stamp.** `package.json` "version" is THE single source: `npm version patch|minor|major` moves Android `versionName` and the derived `versionCode` together (`android/app/build.gradle:10-26`) and reddens `src/__tests__/versionSync.test.ts` until the iOS literals and the About-screen string follow. Monotonic-identity law (phlix-mobile-once-022/049): the versionCode packing reserves 3 decimal digits per band, so **minor/patch must stay 0..999** — `1.0.1000` would pack to the same stamp as `1.1.0` and break sideload install-over; the gate now fails loud (and also refuses a derived code past Android's 32-bit ceiling). Prerelease suffixes never move the versionCode (documented policy band: a beta shares its core release's stamp). Re-publishing the rolling-`latest` sideload APK without a bump is exactly the old frozen-`versionCode 1` failure this law exists to prevent. Then run `npx jest src/__tests__/versionSync.test.ts --runInBand` and ship only on green.<!-- S-mobile-once-27 -->
