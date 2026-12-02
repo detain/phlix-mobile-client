@@ -27,13 +27,34 @@
          one change. The absence of all four media permissions is fs-pinned
          by src/__tests__/androidPermissions.gate.test.ts. -->
 
-    <!-- Cleartext HTTP is deliberate: Phlix is a self-hosted client that talks
-         to user-typed LAN servers (http://192.168.x.x:8096), which Android
-         blocks by default since API 28. The server set is arbitrary private
-         addresses, so a domain-specific network_security_config allowlist is
-         not expressible. The RN layer defaults scheme-less input to https
-         (LoginScreen); cleartext stays a LAN-only tradeoff, not the path of
-         first resort. [review M-MOBILE-12] -->
+    <!-- RULING 2026-12-02 [S-native-18, review finding phlix-mobile-native-035
+         (low)]: the app-wide cleartext grant ("true" on the attribute below) is
+         RETAINED by explicit decision — a documented Android/iOS divergence,
+         not oversight. [original grant: review M-MOBILE-12]
+
+         Why it is not scoped to a network_security_config: that file is parsed
+         once at install and can only name static domains, while this app dials
+         user-typed self-hosted servers at arbitrary private-network addresses
+         and ports — a set no domain list enumerates — and Android exposes no
+         in-app API to rewrite the cleartext policy for runtime-resolved hosts.
+         A hand-rolled prefix hack would ship an untestable launch-crash /
+         LAN-breakage risk to guard a Low residual (any persisted or hardcoded
+         http URL to a public host dials in cleartext at the OS layer). iOS is
+         narrower by platform design (ATS NSAllowsLocalNetworking only — see
+         ios/PhlixMobile/Info.plist, MOB-9), and that asymmetry is accepted
+         here rather than papered over.
+
+         The tradeoff is not silent: scheme-less server input defaults to
+         https (LoginScreen, audit M6), and every dial seam (api/client.ts,
+         api/hubAwareClient.ts, hub/HubAuthService.ts, hub/RelayTokenProvider.ts,
+         syncplay/wsEndpoint.ts, syncplay/hubRelay.ts) reports its resolved
+         URL's cleartext verdict into src/stores/useConnectionSecurityStore.ts
+         (M-MOBILE-51) — the per-connection ledger behind
+         InsecureConnectionBanner. That ledger IS the finding's suggested
+         "per-connection cleartext decision" leg, shipped. Any further OS-level
+         tightening (private-range host predicate at the seams, or a
+         certificate-pinning lane for the typed host) is an owner design call;
+         it is not silently taken in this lane. -->
     <application
         android:name=".MainApplication"
         android:label="@string/app_name"
