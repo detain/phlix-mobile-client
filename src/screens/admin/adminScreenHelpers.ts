@@ -414,3 +414,82 @@ export const clampLogLines = (lines: number | undefined): number => {
   }
   return Math.min(2000, Math.floor(lines));
 };
+
+// ── User-facing label maps (phlix-mobile-ui-032 / S-ui-25) ──
+//
+// Wire vocabularies (library kinds, plugin types, activity actions, setting
+// kinds) must never reach user chrome as raw machine tokens. Each lookup below
+// carries human copy for every value the server estate actually emits today and
+// a sentence-cased default for anything unknown (future server enums).
+
+const LIBRARY_TYPE_LABELS: Record<string, string> = {
+  movie: 'Movies',
+  series: 'TV Series',
+  music: 'Music',
+  photo: 'Photos',
+  video: 'Videos',
+  book: 'Books',
+  audiobook: 'Audiobooks',
+};
+
+/** Human label for a library-kind token (`movie` → `Movies`). */
+export const libraryTypeLabel = (type: string | undefined): string => {
+  if (!type) {
+    return 'Unknown type';
+  }
+  return LIBRARY_TYPE_LABELS[type.toLowerCase()] ?? 'Unknown type';
+};
+
+const PLUGIN_TYPE_LABELS: Record<string, string> = {
+  'metadata-provider': 'Metadata',
+  scrobbler: 'Scrobbler',
+  'subtitle-provider': 'Subtitles',
+  'ui-theme': 'Theme',
+  'auth-provider': 'Sign-in',
+};
+
+/** Human label for a plugin type token from plugin.json (`ui-theme` → `Theme`). */
+export const pluginTypeLabel = (type: string | undefined): string => {
+  if (!type) {
+    return 'Unknown type';
+  }
+  return PLUGIN_TYPE_LABELS[type.toLowerCase()] ?? 'Unknown type';
+};
+
+const ACTIVITY_ACTION_LABELS: Record<string, string> = {
+  login: 'Signed in',
+  logout: 'Signed out',
+  search: 'Searched',
+  profile_change: 'Updated profile',
+  register: 'Registered',
+  playback_completed: 'Finished watching',
+  added: 'Added an item',
+  updated: 'Updated an item',
+  removed: 'Removed an item',
+};
+
+/**
+ * Human phrase for an activity-feed action token (auth `activity_type`,
+ * library `change_type`, playback `event_type`). Unknown tokens read as
+ * "Unknown action" rather than leaking the wire value.
+ */
+export const activityActionLabel = (action: string | undefined): string => {
+  if (!action) {
+    return 'Unknown action';
+  }
+  return ACTIVITY_ACTION_LABELS[action.toLowerCase()] ?? 'Unknown action';
+};
+
+const SETTING_KIND_LABELS: Record<SettingFieldKind, string> = {
+  bool: 'Yes/No',
+  number: 'Number',
+  string: 'Text',
+};
+
+/** Human label for a normalized setting-field input kind (`bool` → `Yes/No`). */
+export const settingKindLabel = (kind: string | undefined): string => {
+  if (!kind) {
+    return 'Text';
+  }
+  return SETTING_KIND_LABELS[kind as SettingFieldKind] ?? 'Text';
+};

@@ -19,6 +19,19 @@ import CloseGlyph from '../ui/CloseGlyph'; // MW-103
 import type { SubtitleTrack } from '../../types/playback';
 import { useSheetBottomPad } from '../ui/ModalSheet'; // MOB-11
 
+/**
+ * Human copy for the subtitle-track flag vocabulary (phlix-mobile-ui-032 /
+ * S-ui-25). The wire's only flag today is `hearing_impaired`; unknown keys
+ * fall back to the snake token spelled out with spaces so a future flag the
+ * server adds still reads as words, never as `some_new_flag`.
+ */
+const TRACK_FLAG_LABELS: Record<string, string> = {
+  hearing_impaired: 'Hearing impaired',
+};
+
+const trackFlagLabel = (flag: string): string =>
+  TRACK_FLAG_LABELS[flag] ?? flag.split('_').join(' ');
+
 interface SubtitleTrackListProps {
   visible: boolean;
   /**
@@ -109,7 +122,9 @@ export const SubtitleTrackList: React.FC<SubtitleTrackListProps> = ({
                       <View style={styles.badges}>
                         {track.hearing_impaired && (
                           <View style={styles.badgeHearingImpaired}>
-                            <Text style={styles.badgeText}>HI</Text>
+                            <Text style={styles.badgeText}>
+                              {trackFlagLabel('hearing_impaired')}
+                            </Text>
                           </View>
                         )}
                       </View>

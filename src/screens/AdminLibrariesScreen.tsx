@@ -32,6 +32,7 @@ import type { RootStackParamList } from '../types/navigation';
 import {
   LIBRARY_TYPES,
   type LibraryType,
+  libraryTypeLabel,
   supportsSeriesPerDirectory,
   parsePathsInput,
   pathsToInput,
@@ -339,7 +340,7 @@ const AdminLibrariesScreen: React.FC = () => {
               {item.name}
             </Text>
             <Text style={styles.libMeta} numberOfLines={1}>
-              {item.type}
+              {libraryTypeLabel(item.type)}
               {typeof item.item_count === 'number'
                 ? ` · ${item.item_count} items`
                 : ''}

@@ -26,6 +26,7 @@ import type {
   ActivityEntry,
 } from '../types/admin';
 import { formatFileSize } from '../utils/formatters';
+import { activityActionLabel } from './admin/adminScreenHelpers';
 
 /** Human label for a now-playing session row, tolerant of missing fields. */
 const sessionLabel = (s: NowPlayingSession): string =>
@@ -45,7 +46,9 @@ const storageLabel = (s: StorageStat): string =>
 
 const activityLabel = (a: ActivityEntry): string => {
   const who = a.username || a.user_id || 'Someone';
-  const what = a.action || 'activity';
+  // phlix-mobile-ui-032 / S-ui-25: the wire `action` token (login,
+  // playback_completed, …) is vocabulary, not copy — map it to a phrase.
+  const what = a.action ? activityActionLabel(a.action) : 'activity';
   const item = a.media_title ? ` · ${a.media_title}` : '';
   return `${who} — ${what}${item}`;
 };

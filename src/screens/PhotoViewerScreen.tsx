@@ -301,7 +301,7 @@ const PhotoViewerScreen: React.FC = () => {
               </Text>
             ))
           ) : (
-            <Text style={styles.infoLine}>No EXIF metadata</Text>
+            <Text style={styles.infoLine}>No photo details</Text>
           )}
         </View>
       )}

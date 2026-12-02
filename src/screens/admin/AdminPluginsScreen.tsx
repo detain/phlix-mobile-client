@@ -27,6 +27,7 @@ import { useAdminStore } from '../../stores/useAdminStore';
 import type { Plugin, PluginDetail, CatalogPlugin } from '../../types/admin';
 import {
   pluginSettingFields,
+  pluginTypeLabel,
   validatePluginUrl,
   settingValueToInput,
   coerceSettingValue,
@@ -290,7 +291,7 @@ const AdminPluginsScreen: React.FC = () => {
             {item.signed ? ' ✓' : ''}
           </Text>
           <Text style={styles.sub}>
-            v{item.version} · {item.type}
+            v{item.version} · {pluginTypeLabel(item.type)}
           </Text>
         </View>
         <Switch

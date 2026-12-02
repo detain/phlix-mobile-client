@@ -37,6 +37,27 @@ import { formatTime } from '../utils/formatters';
 const POLL_INTERVAL_MS = 2500;
 const SEEK_STEP_MS = 15000;
 
+/**
+ * Human copy for the cast transport state vocabulary (phlix-mobile-ui-032 /
+ * S-ui-25). Keys are lowercased because the wire is mixed-case by backend:
+ * ChromaCast/DLNA pass through `NO_MEDIA`/`PAUSED_PLAYBACK` style tokens and
+ * some UPnP devices report uppercase `PLAYING`/`TRANSITIONING`. Unknown (or
+ * future) states read as "Unknown" rather than leaking the wire token.
+ */
+const TRANSPORT_STATE_LABELS: Record<string, string> = {
+  playing: 'Playing',
+  paused: 'Paused',
+  paused_playback: 'Paused',
+  buffering: 'Buffering',
+  transitioning: 'Buffering',
+  stopped: 'Stopped',
+  idle: 'Idle',
+  no_media: 'Idle',
+};
+
+const transportStateLabel = (state: string): string =>
+  TRANSPORT_STATE_LABELS[state.toLowerCase()] ?? 'Unknown';
+
 // MW-098 (review mobile__casualgamer #1): this file used to carry a local
 // `errText` helper that echoed `err.message` — raw axios text ("Network
 // Error", "Request failed with status code 404") straight into the user's
@@ -251,8 +272,10 @@ const CastScreen: React.FC = () => {
           <View style={styles.statusBadgeRow}>
             <Text style={styles.statusBadge}>
               {transport?.active === false
-                ? 'Idle'
-                : transport?.state ?? 'Connecting…'}
+                ? transportStateLabel('idle')
+                : transport?.state
+                  ? transportStateLabel(transport.state)
+                  : 'Connecting…'}
             </Text>
           </View>
 

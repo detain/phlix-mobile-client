@@ -31,6 +31,10 @@ import {
   breadcrumbs,
   LOG_LINE_OPTIONS,
   clampLogLines,
+  libraryTypeLabel,
+  pluginTypeLabel,
+  activityActionLabel,
+  settingKindLabel,
 } from '../adminScreenHelpers';
 import type {
   AdminUser,
@@ -452,5 +456,73 @@ describe('clampLogLines / LOG_LINE_OPTIONS', () => {
     expect(clampLogLines(undefined)).toBe(200);
     expect(clampLogLines(NaN)).toBe(200);
     expect(clampLogLines(12.9)).toBe(12);
+  });
+});
+
+// phlix-mobile-ui-032 / S-ui-25: wire vocabularies render as human copy, and
+// unknown (future) tokens must never leak raw into chrome.
+describe('libraryTypeLabel', () => {
+  it('maps every declared library kind to plural human copy', () => {
+    expect(libraryTypeLabel('movie')).toBe('Movies');
+    expect(libraryTypeLabel('series')).toBe('TV Series');
+    expect(libraryTypeLabel('music')).toBe('Music');
+    expect(libraryTypeLabel('photo')).toBe('Photos');
+    expect(libraryTypeLabel('video')).toBe('Videos');
+    expect(libraryTypeLabel('book')).toBe('Books');
+    expect(libraryTypeLabel('audiobook')).toBe('Audiobooks');
+  });
+
+  it('is case-tolerant and defaults unknown/missing kinds', () => {
+    expect(libraryTypeLabel('MOVIE')).toBe('Movies');
+    expect(libraryTypeLabel('podcast')).toBe('Unknown type');
+    expect(libraryTypeLabel('')).toBe('Unknown type');
+    expect(libraryTypeLabel(undefined)).toBe('Unknown type');
+  });
+});
+
+describe('pluginTypeLabel', () => {
+  it('maps the plugin.json type vocabulary the estate emits today', () => {
+    expect(pluginTypeLabel('metadata-provider')).toBe('Metadata');
+    expect(pluginTypeLabel('scrobbler')).toBe('Scrobbler');
+    expect(pluginTypeLabel('subtitle-provider')).toBe('Subtitles');
+    expect(pluginTypeLabel('ui-theme')).toBe('Theme');
+    expect(pluginTypeLabel('auth-provider')).toBe('Sign-in');
+  });
+
+  it('defaults unknown/missing types without leaking the token', () => {
+    expect(pluginTypeLabel('carousel-widget')).toBe('Unknown type');
+    expect(pluginTypeLabel(undefined)).toBe('Unknown type');
+  });
+});
+
+describe('activityActionLabel', () => {
+  it('phrases auth, library and playback wire actions', () => {
+    expect(activityActionLabel('login')).toBe('Signed in');
+    expect(activityActionLabel('logout')).toBe('Signed out');
+    expect(activityActionLabel('search')).toBe('Searched');
+    expect(activityActionLabel('profile_change')).toBe('Updated profile');
+    expect(activityActionLabel('register')).toBe('Registered');
+    expect(activityActionLabel('playback_completed')).toBe('Finished watching');
+    expect(activityActionLabel('added')).toBe('Added an item');
+    expect(activityActionLabel('updated')).toBe('Updated an item');
+    expect(activityActionLabel('removed')).toBe('Removed an item');
+  });
+
+  it('reads unknown/missing actions as a sentence, never the raw token', () => {
+    expect(activityActionLabel('webhook_delivered')).toBe('Unknown action');
+    expect(activityActionLabel(undefined)).toBe('Unknown action');
+  });
+});
+
+describe('settingKindLabel', () => {
+  it('names the three form input kinds in human terms', () => {
+    expect(settingKindLabel('bool')).toBe('Yes/No');
+    expect(settingKindLabel('number')).toBe('Number');
+    expect(settingKindLabel('string')).toBe('Text');
+  });
+
+  it('defaults unknown kinds to plain text', () => {
+    expect(settingKindLabel('json_blob')).toBe('Text');
+    expect(settingKindLabel(undefined)).toBe('Text');
   });
 });

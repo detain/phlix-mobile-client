@@ -25,6 +25,9 @@ import { formatBackupSize, LOG_LINE_OPTIONS, clampLogLines } from './adminScreen
 
 // A sentinel "file" identifying the merged tail-all view in the picker.
 const ALL_LOGS = '__all__';
+/** Human label for the merged tail (phlix-mobile-ui-032 / S-ui-25): the wire
+ *  file-kind is chrome-worthy, "(merged)" is machine parenthetical noise. */
+const ALL_LOGS_LABEL = 'All logs';
 
 const AdminLogsScreen: React.FC = () => {
   const user = useAuthStore((state) => state.user);
@@ -107,7 +110,7 @@ const AdminLogsScreen: React.FC = () => {
             <Text style={styles.backLink}>‹ Logs</Text>
           </TouchableOpacity>
           <Text style={styles.tailTitle} numberOfLines={1}>
-            {selected === ALL_LOGS ? 'All logs (merged)' : selected}
+            {selected === ALL_LOGS ? ALL_LOGS_LABEL : selected}
           </Text>
         </View>
 
@@ -129,7 +132,7 @@ const AdminLogsScreen: React.FC = () => {
             </TouchableOpacity>
           ))}
           {currentTail?.truncated ? (
-            <Text style={styles.truncatedBadge}>truncated</Text>
+            <Text style={styles.truncatedBadge}>Truncated</Text>
           ) : null}
         </View>
 
@@ -228,7 +231,7 @@ const AdminLogsScreen: React.FC = () => {
               style={styles.allLogsRow}
               onPress={() => openTail(ALL_LOGS)}
             >
-              <Text style={styles.allLogsText}>All logs (merged)</Text>
+              <Text style={styles.allLogsText}>{ALL_LOGS_LABEL}</Text>
               <Text style={styles.chevron}>›</Text>
             </TouchableOpacity>
           </View>
