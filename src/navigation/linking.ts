@@ -19,8 +19,8 @@
 // is forbidden. Param-required routes are mapped ONLY where every required
 // param arrives through the path itself: `Cast` is deliberately absent
 // because its `streamUrl` can never come from a URL (it is minted per
-// playback request); `PhotoViewer`/`SeasonDetail` stay in-app for the same
-// reason (session-scoped context); `PhotoAlbum` is absent because
+// playback request); `PhotoViewer` stays in-app for the same reason
+// (session-scoped context); `PhotoAlbum` is absent because
 // `RootStackParamList` requires BOTH `albumId` and `libraryId` while a path
 // of the shape `album/:albumId/photos` carries only one — such a link
 // deterministically renders ErrorView (r1 shipped exactly that mapping and
@@ -107,6 +107,13 @@ export const PHLIX_LINKING_CONFIG = {
     LiveTvRecordings: 'livetv/recordings',
     Profiles: 'profiles',
     Passkeys: 'passkeys',
+    // S-mobile-once-01 (phlix-mobile-once-001 critical): the Settings
+    // "Parental Controls" row. Param-free, so a path addresses it honestly —
+    // same class as Passkeys/Profiles above. The screen was already
+    // registered (routeRegistration gate era); this closes the linking leg,
+    // and src/__tests__/navigation/registeredRoutesGuard.test.ts now keeps
+    // the whole table honest.
+    ParentalControls: 'parental-controls',
   },
 };
 
