@@ -64,7 +64,11 @@ export class ErrorBoundary extends React.Component<
       return (
         <View style={styles.container} testID="errorBoundaryFallback">
           <Text style={styles.title}>Something went wrong</Text>
-          <Text style={styles.body} testID="errorBoundaryMessage">
+          <Text
+            style={styles.body}
+            testID="errorBoundaryMessage"
+            accessibilityLiveRegion="polite"
+          >
             Phlix hit an unexpected error and stopped this screen from
             drawing. Try again — if it keeps happening, restart the app.
           </Text>

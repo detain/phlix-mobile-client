@@ -153,7 +153,7 @@ const AdminDashboardScreen: React.FC = () => {
 
         {/* Now playing */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Now Playing</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Now Playing</Text>
           <View style={styles.card}>
             {nowPlaying.length === 0 ? (
               <Text style={styles.emptyRow}>No active sessions.</Text>
@@ -180,7 +180,7 @@ const AdminDashboardScreen: React.FC = () => {
 
         {/* Top users */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Top Users</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Top Users</Text>
           <View style={styles.card}>
             {topUsers.length === 0 ? (
               <Text style={styles.emptyRow}>No data yet.</Text>
@@ -201,7 +201,7 @@ const AdminDashboardScreen: React.FC = () => {
 
         {/* Top media */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Top Media</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Top Media</Text>
           <View style={styles.card}>
             {topMedia.length === 0 ? (
               <Text style={styles.emptyRow}>No data yet.</Text>
@@ -222,7 +222,7 @@ const AdminDashboardScreen: React.FC = () => {
 
         {/* Storage breakdown */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Storage</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Storage</Text>
           <View style={styles.card}>
             {storage.length === 0 ? (
               <Text style={styles.emptyRow}>No libraries.</Text>
@@ -248,7 +248,7 @@ const AdminDashboardScreen: React.FC = () => {
 
         {/* Recent activity */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Recent Activity</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Recent Activity</Text>
           <View style={styles.card}>
             {activity.length === 0 ? (
               <Text style={styles.emptyRow}>No recent activity.</Text>

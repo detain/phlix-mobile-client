@@ -275,7 +275,11 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
               <Text style={styles.leaveButtonText}>Leave Room</Text>
             </TouchableOpacity>
 
-            {error && <Text style={styles.errorText}>{error}</Text>}
+            {error && (
+              <Text style={styles.errorText} accessibilityLiveRegion="polite">
+                {error}
+              </Text>
+            )}
 
             <View style={styles.timeSyncStatus}>
               <Text style={styles.timeSyncLabel}>Time Sync</Text>
@@ -471,7 +475,11 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
             </View>
           )}
 
-          {error && <Text style={styles.errorText}>{error}</Text>}
+          {error && (
+            <Text style={styles.errorText} accessibilityLiveRegion="polite">
+              {error}
+            </Text>
+          )}
         </View>
         </ModalSheet>
       </TouchableOpacity>

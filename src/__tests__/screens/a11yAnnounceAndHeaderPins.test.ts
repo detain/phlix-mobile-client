@@ -1,0 +1,189 @@
+/**
+ * Phlix Mobile client.
+ *
+ * @copyright 2026 Joe Huss <detain@interserver.net>
+ * @license   MIT
+ */
+
+// src/__tests__/screens/a11yAnnounceAndHeaderPins.test.ts
+//
+// Source-read pins (w04L4StructuralPins.test.ts / wmin61UiPins.test.ts
+// precedent) for the S-ui-16 a11y sweep [phlix-mobile-ui-018, -053]:
+//
+// - ui-018: dynamic inline error copy must be announced. Every error Text
+//   the sweep converted carries accessibilityLiveRegion="polite" so TalkBack
+//   / VoiceOver read the message when it appears or changes — a screen-reader
+//   user retrying a login previously got silent failure.
+// - ui-053: section headers must be exposed. The section-title family
+//   ('Access Schedules' / 'Blocked Tags' / 'Admin' / Settings & Admin
+//   dashboard groups) carries accessibilityRole="header" so the a11y rotor
+//   can navigate the screen by section instead of one flat text stream.
+//
+// The pins are TWO-SIDED: not only must the converted sites keep their
+// attribute, a NEW error/sectionTitle Text without the attribute reddens the
+// law (the count equality), so the census cannot silently rot back.
+
+import fs from 'fs';
+import path from 'path';
+
+const read = (...parts: string[]): string =>
+  fs.readFileSync(path.resolve(__dirname, '..', '..', ...parts), 'utf8');
+
+/** Count `<Text ...STYLE_PATTERN ...>` opening tags satisfying `predicate`. */
+const countTextTags = (
+  source: string,
+  styleRe: RegExp,
+  predicate?: (tag: string) => boolean,
+): { total: number; ok: number } => {
+  const tags = source.match(/<Text\b[^>]*>/g) ?? [];
+  const relevant = tags.filter((t) => styleRe.test(t));
+  const ok = predicate ? relevant.filter(predicate).length : relevant.length;
+  return { total: relevant.length, ok };
+};
+
+const announced = (t: string): boolean =>
+  /accessibilityLiveRegion="polite"/.test(t);
+const headerRole = (t: string): boolean =>
+  /accessibilityRole="header"/.test(t);
+
+describe('S-ui-16 / ui-018 — inline error copy is announced (live regions)', () => {
+  it('the consolidated ErrorView banner announces its message (covers every full-page error site)', () => {
+    const src = read('components', 'ui', 'ErrorView.tsx');
+    const { total, ok } = countTextTags(
+      src,
+      /style=\{styles\.message\}/,
+      announced,
+    );
+    expect(total).toBe(1);
+    expect(ok).toBe(total);
+  });
+
+  it('LoginScreen inline auth error is a live region', () => {
+    const src = read('screens', 'LoginScreen.tsx');
+    const { total, ok } = countTextTags(
+      src,
+      /style=\{styles\.errorText\}/,
+      announced,
+    );
+    expect(total).toBeGreaterThan(0);
+    expect(ok).toBe(total);
+  });
+
+  it('ParentalControlsScreen inline errors (gate + retry helper) are live regions', () => {
+    const src = read('screens', 'ParentalControlsScreen.tsx');
+    const { total, ok } = countTextTags(
+      src,
+      /style=\{styles\.errorText\}/,
+      announced,
+    );
+    expect(total).toBeGreaterThan(0);
+    expect(ok).toBe(total);
+  });
+
+  it('LibraryScreen partial-failure banners are live regions', () => {
+    const src = read('screens', 'LibraryScreen.tsx');
+    const { total, ok } = countTextTags(
+      src,
+      /style=\{styles\.pageErrorText\}/,
+      announced,
+    );
+    expect(total).toBeGreaterThan(0);
+    expect(ok).toBe(total);
+  });
+
+  it('SettingsScreen hub error + AdminLibraries failed-job path + Downloads failed status are live regions', () => {
+    for (const [file, style] of [
+      ['SettingsScreen.tsx', /style=\{styles\.hubErrorText\}/],
+      ['AdminLibrariesScreen.tsx', /style=\{styles\.errorPath\}/],
+      ['DownloadsScreen.tsx', /\[styles\.statusText,\s*\{\s*color:\s*getStatusColor\('failed'\)\s*\}\]/],
+    ] as const) {
+      const src = read('screens', file);
+      const { total, ok } = countTextTags(src, style, announced);
+      expect(total).toBeGreaterThan(0);
+      expect(ok).toBe(total);
+    }
+  });
+
+  it('admin plugin/auth-provider schema + catalog errors and SyncPlay modal errors are live regions', () => {
+    for (const [parts, style] of [
+      [['screens', 'admin', 'AdminPluginsScreen.tsx'], /style=\{styles\.schemaError\}/],
+      [['screens', 'admin', 'AdminPluginsScreen.tsx'], /style=\{styles\.errorRowText\}/],
+      [['screens', 'admin', 'AdminAuthProvidersScreen.tsx'], /style=\{styles\.schemaError\}/],
+      [['components', 'syncplay', 'SyncPlayModal.tsx'], /style=\{styles\.errorText\}/],
+    ] as const) {
+      const src = read(...parts);
+      const { total, ok } = countTextTags(src, style, announced);
+      expect(total).toBeGreaterThan(0);
+      expect(ok).toBe(total);
+    }
+  });
+
+  it('ErrorBoundary fallback message is a live region', () => {
+    const src = read('components', 'ErrorBoundary.tsx');
+    const { total, ok } = countTextTags(
+      src,
+      /testID="errorBoundaryMessage"/,
+      announced,
+    );
+    expect(total).toBe(1);
+    expect(ok).toBe(total);
+  });
+});
+
+describe('S-ui-16 / ui-053 — section titles are exposed as headers', () => {
+  it('the named family: ParentalControls Schedules/Blocked Tags section titles carry the header role', () => {
+    const src = read('screens', 'ParentalControlsScreen.tsx');
+    expect(src).toContain(
+      '<Text style={styles.sectionTitle} accessibilityRole="header">Access Schedules</Text>',
+    );
+    expect(src).toContain(
+      '<Text style={styles.sectionTitle} accessibilityRole="header">Blocked Tags</Text>',
+    );
+  });
+
+  it("the Settings 'Admin' section title carries the header role", () => {
+    const src = read('screens', 'SettingsScreen.tsx');
+    expect(src).toMatch(
+      /<Text style=\{styles\.sectionTitle\} accessibilityRole="header">\s*Admin\s*<\/Text>/,
+    );
+  });
+
+  it('every sectionTitle Text across the swept screens exposes the header role (count equality = anti-rot)', () => {
+    const files = [
+      ['screens', 'AdminDashboardScreen.tsx'],
+      ['screens', 'ParentalControlsScreen.tsx'],
+      ['screens', 'LiveTvRecordingsScreen.tsx'],
+      ['screens', 'SettingsScreen.tsx'],
+      ['screens', 'admin', 'AdminPluginsScreen.tsx'],
+    ];
+    let seen = 0;
+    for (const parts of files) {
+      const src = read(...parts);
+      const { total, ok } = countTextTags(
+        src,
+        /style=\{styles\.sectionTitle\}/,
+        headerRole,
+      );
+      expect(total).toBeGreaterThan(0);
+      expect({ file: parts.join('/'), unmapped: total - ok }).toEqual({
+        file: parts.join('/'),
+        unmapped: 0,
+      });
+      seen += total;
+    }
+    expect(seen).toBe(24);
+  });
+
+  it('the MusicScreen artist header and MediaDetailScreen chapter label expose the header role', () => {
+    const music = read('screens', 'MusicScreen.tsx');
+    const detail = read('screens', 'MediaDetailScreen.tsx');
+    for (const [src, style] of [
+      [music, /style=\{styles\.sectionHeader\}/],
+      [detail, /style=\{styles\.sectionLabel\}/],
+    ] as const) {
+      const { total, ok } = countTextTags(src, style, headerRole);
+      expect(total).toBe(1);
+      expect(ok).toBe(total);
+    }
+  });
+});

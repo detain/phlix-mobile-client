@@ -324,7 +324,7 @@ const SettingsScreen: React.FC = () => {
       <ScrollView style={styles.scrollView}>
         {/* Account Section */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Account</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Account</Text>
           <View style={styles.card}>
             <View style={styles.accountInfo}>
               <View style={styles.avatar}>
@@ -342,7 +342,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Profiles Section */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Profiles</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Profiles</Text>
           <View style={styles.card}>
             <TouchableOpacity
               style={styles.settingRow}
@@ -356,7 +356,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Library Section — user-facing browse extras (E10a) */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Library</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Library</Text>
           <View style={styles.card}>
             <TouchableOpacity
               style={styles.settingRow}
@@ -384,7 +384,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Security Section — passkeys (E10e) */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Security</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Security</Text>
           <View style={styles.card}>
             <TouchableOpacity
               style={styles.settingRow}
@@ -398,7 +398,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Parental Controls Section (P5-S5) */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Parental Controls</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Parental Controls</Text>
           <View style={styles.card}>
             <TouchableOpacity
               style={styles.settingRow}
@@ -413,7 +413,7 @@ const SettingsScreen: React.FC = () => {
         {/* Admin Section — only for server administrators */}
         {user?.is_admin ? (
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Admin</Text>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Admin</Text>
             <View style={styles.card}>
               <TouchableOpacity
                 style={styles.settingRow}
@@ -493,7 +493,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Hub Section */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Hub</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Hub</Text>
           <View style={styles.card}>
             {session && hubUrl ? (
               <>
@@ -624,7 +624,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Playback Section */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Playback</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Playback</Text>
           <View style={styles.card}>
             {renderSettingRow(
               'Start playing automatically',
@@ -658,7 +658,7 @@ const SettingsScreen: React.FC = () => {
             with netinfo in the lock the gate is real — DownloadService holds
             queued tasks on cellular while this switch is on. */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Downloads</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Downloads</Text>
           <View style={styles.card}>
             {renderSettingRow(
               'Download over Wi-Fi only',
@@ -673,7 +673,7 @@ const SettingsScreen: React.FC = () => {
 
         {/* Notifications Section */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Notifications</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Notifications</Text>
           <View style={styles.card}>
             {renderSettingRow(
               // Not "Push": this app has no FCM/APNs registration anywhere.
@@ -701,7 +701,7 @@ const SettingsScreen: React.FC = () => {
         {/* MOB-16: blank address = the built-in default host (never hide the card). */}
         {(
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Server</Text>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Server</Text>
             <View style={styles.card}>
               <View style={styles.serverInfo}>
                 <Text style={styles.serverName}>
@@ -811,7 +811,9 @@ const SettingsScreen: React.FC = () => {
             />
 
             {hubError && (
-              <Text style={styles.hubErrorText}>{hubError}</Text>
+              <Text style={styles.hubErrorText} accessibilityLiveRegion="polite">
+                {hubError}
+              </Text>
             )}
 
             <TouchableOpacity

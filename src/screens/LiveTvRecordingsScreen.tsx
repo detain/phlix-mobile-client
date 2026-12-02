@@ -236,7 +236,7 @@ const LiveTvRecordingsScreen: React.FC = () => {
         ]}
         renderItem={({ item }) => renderRecording(item)}
         renderSectionHeader={({ section }) => (
-          <Text style={styles.sectionTitle}>{section.title}</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">{section.title}</Text>
         )}
         renderSectionFooter={({ section }) =>
           section.data.length === 0 ? (
@@ -262,7 +262,7 @@ const LiveTvRecordingsScreen: React.FC = () => {
         ListFooterComponent={
           <View>
             {/* Series rules (list-only) */}
-            <Text style={styles.sectionTitle}>Series rules</Text>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Series rules</Text>
             {seriesRules.length === 0 ? (
               <Text style={styles.emptyHint}>No series rules.</Text>
             ) : (

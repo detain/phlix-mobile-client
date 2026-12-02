@@ -361,7 +361,9 @@ const LibraryScreen: React.FC = () => {
         ListHeaderComponent={
           refreshNotice && items.length > 0 ? (
             <View style={styles.pageError}>
-              <Text style={styles.pageErrorText}>{refreshNotice}</Text>
+              <Text style={styles.pageErrorText} accessibilityLiveRegion="polite">
+                {refreshNotice}
+              </Text>
               <TouchableOpacity
                 style={styles.pageRetryButton}
                 onPress={handleRefresh}
@@ -378,7 +380,9 @@ const LibraryScreen: React.FC = () => {
             <LoadingSpinner size="small" />
           ) : pageError && items.length > 0 ? (
             <View style={styles.pageError}>
-              <Text style={styles.pageErrorText}>{pageError.message}</Text>
+              <Text style={styles.pageErrorText} accessibilityLiveRegion="polite">
+                {pageError.message}
+              </Text>
               <TouchableOpacity
                 style={styles.pageRetryButton}
                 onPress={handleRetryItems}

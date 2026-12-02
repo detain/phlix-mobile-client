@@ -413,7 +413,7 @@ const AdminPluginsScreen: React.FC = () => {
 
         {catalog?.sources?.length ? (
           <View style={styles.sourcesBox}>
-            <Text style={styles.sectionTitle}>Sources</Text>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Sources</Text>
             {catalog.sources.map((src) => (
               <View key={src} style={styles.sourceRow}>
                 <Text style={styles.sourceUrl} numberOfLines={1}>
@@ -433,7 +433,7 @@ const AdminPluginsScreen: React.FC = () => {
         {catalog?.errors?.length
           ? catalog.errors.map((e) => (
               <View key={e.source} style={styles.errorRow}>
-                <Text style={styles.errorRowText}>
+                <Text style={styles.errorRowText} accessibilityLiveRegion="polite">
                   {e.source}: {e.error}
                 </Text>
               </View>
@@ -442,7 +442,7 @@ const AdminPluginsScreen: React.FC = () => {
 
         {catalog?.catalogs?.map((cat) => (
           <View key={cat.source} style={styles.catalogBox}>
-            <Text style={styles.sectionTitle}>
+            <Text style={styles.sectionTitle} accessibilityRole="header">
               {cat.name || cat.source}
             </Text>
             {cat.plugins.length === 0 ? (
@@ -553,7 +553,9 @@ const AdminPluginsScreen: React.FC = () => {
             {detailLoading ? (
               <LoadingSpinner />
             ) : detailError ? (
-              <Text style={styles.schemaError}>{detailError}</Text>
+              <Text style={styles.schemaError} accessibilityLiveRegion="polite">
+                {detailError}
+              </Text>
             ) : fields.length === 0 ? (
               <Text style={styles.noFields}>
                 This plugin has no configurable settings.

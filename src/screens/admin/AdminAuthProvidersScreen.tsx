@@ -221,7 +221,9 @@ const AdminAuthProvidersScreen: React.FC = () => {
             {schemaLoading ? (
               <LoadingSpinner />
             ) : schemaError ? (
-              <Text style={styles.schemaError}>{schemaError}</Text>
+              <Text style={styles.schemaError} accessibilityLiveRegion="polite">
+                {schemaError}
+              </Text>
             ) : (
               <ScrollView style={styles.schemaScroll}>
                 <Text style={styles.schemaJson}>

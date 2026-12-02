@@ -355,7 +355,11 @@ const AdminLibrariesScreen: React.FC = () => {
           </Text>
         ) : null}
         {job && job.status === 'failed' && job.error_message ? (
-          <Text style={styles.errorPath} numberOfLines={2}>
+          <Text
+            style={styles.errorPath}
+            numberOfLines={2}
+            accessibilityLiveRegion="polite"
+          >
             {job.error_message}
           </Text>
         ) : null}

@@ -18,7 +18,9 @@ export const ErrorView: React.FC<ErrorViewProps> = ({ message, onRetry }) => {
   return (
     <View style={styles.container}>
       <Text style={styles.icon}>⚠️</Text>
-      <Text style={styles.message}>{message}</Text>
+      <Text style={styles.message} accessibilityLiveRegion="polite">
+        {message}
+      </Text>
       {onRetry && (
         <TouchableOpacity style={styles.retryButton} onPress={onRetry}>
           <Text style={styles.retryButtonText}>Retry</Text>

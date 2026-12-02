@@ -107,7 +107,10 @@ const DownloadItemRow: React.FC<{
           </Text>
         )}
         {isFailed && (
-          <Text style={[styles.statusText, { color: getStatusColor('failed') }]}>
+          <Text
+            style={[styles.statusText, { color: getStatusColor('failed') }]}
+            accessibilityLiveRegion="polite"
+          >
             Failed{task.error ? `: ${task.error}` : ''}
           </Text>
         )}

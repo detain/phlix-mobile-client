@@ -722,7 +722,9 @@ const MediaDetailScreen: React.FC = () => {
         {/* P2-S5: Chapter markers - shown for playable items with chapters. */}
         {chapters.length > 0 && !isSeries && (
           <View style={styles.chaptersSection}>
-            <Text style={styles.sectionLabel}>Chapters</Text>
+            <Text style={styles.sectionLabel} accessibilityRole="header">
+              Chapters
+            </Text>
             {chapters.map((chapter, index) => {
               const totalSeconds = Math.floor(chapter.start_seconds);
               const h = Math.floor(totalSeconds / 3600);

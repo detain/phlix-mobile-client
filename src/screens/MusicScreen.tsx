@@ -172,7 +172,9 @@ const MusicScreen: React.FC = () => {
           >
             <Text style={styles.backText}>‹ All artists</Text>
           </TouchableOpacity>
-          <Text style={styles.sectionHeader}>{selectedArtist.name}</Text>
+          <Text style={styles.sectionHeader} accessibilityRole="header">
+            {selectedArtist.name}
+          </Text>
           <FlatList
             data={artistAlbums}
             // M-MOBILE-83 (review mobile__crossfe Minor 19): self-titled releases collide on name

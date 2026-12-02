@@ -249,7 +249,9 @@ const LoginScreen: React.FC = () => {
           <View style={styles.form}>
             {error && (
               <View style={styles.errorContainer}>
-                <Text style={styles.errorText}>{error}</Text>
+                <Text style={styles.errorText} accessibilityLiveRegion="polite">
+                  {error}
+                </Text>
               </View>
             )}
 
