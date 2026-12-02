@@ -85,7 +85,7 @@ Located in `src/components/`, organized by domain:
 - `MediaList`: Horizontal scrolling list of media
 - `ContinueWatching`: Resume playback component
 - `RecommendationCard`: Recommendation rail card
-- `RatingBadge`: Age/content rating chip
+- `RatingBadge`: Aggregate score badge (0-10 scale, 5-star visual)
 - `ServerSwitcher`: Active-server picker for multi-server setups
 
 **Player Components**
@@ -629,7 +629,7 @@ phlix-mobile/
 │   │   ├── syncplay/        # SyncPlayModal, SyncPlayOverlay (group-watch UI)
 │   │   ├── ui/              # General UI components
 │   │   ├── ErrorBoundary.tsx   # Root render-phase error boundary
-│   │   ├── RatingBadge.tsx     # Age/content rating chip
+│   │   ├── RatingBadge.tsx     # Aggregate score badge (0-10, stars)
 │   │   └── ServerSwitcher.tsx  # Active-server picker (multi-server setups)
 │   ├── navigation/
 │   │   ├── RootNavigator.tsx# Main navigation setup
