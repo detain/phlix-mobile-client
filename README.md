@@ -420,8 +420,10 @@ npx react-native run-android
 The root `package.json` `"version"` is **the single source of truth**<!-- reviews M-MOBILE-15 / M-MOBILE-25 -->:
 
 - Bump it with `npm version <patch|minor|major>` — that edits `package.json`
-  alone; Android then follows automatically (next item), while iOS needs four
-  literal pbxproj settings updated in the same commit (third item).
+  and npm rewrites the `package-lock.json` version mirrors automatically; no
+  native build file is touched. Android then follows automatically (next item),
+  while iOS needs four literal pbxproj settings updated in the same commit
+  (third item).
 - **Android**: `android/app/build.gradle` reads `package.json` at configure
   time; `versionName` is the version string and `versionCode` is derived
   semver-int-style (`major*1000000 + minor*1000 + patch`), so every bump
