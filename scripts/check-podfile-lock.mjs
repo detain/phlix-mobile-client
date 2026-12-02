@@ -14,9 +14,13 @@
 // deferred-items range added @react-native-community/netinfo and
 // @react-native-vector-icons/material-icons (both native iOS modules with
 // root podspecs) and the committed Podfile.lock gained ZERO entries — while
-// build-ios.yml runs a BARE `pod install` (non-deployment) that silently
-// re-resolves missing pods from node_modules, so CI can never see the hole
-// and every install floats the caret ranges the lock exists to pin.
+// build-ios.yml then ran a BARE `pod install` (non-deployment) that silently
+// re-resolved missing pods from node_modules, so CI could never see the hole
+// and every install floated the caret ranges the lock exists to pin.
+// CI since installs bundler-pinned — `bundle exec pod install
+// --project-directory=ios` against the repo Gemfile's CocoaPods 1.17.0 —
+// which fixes toolchain drift, NOT this hole: auto-linking still adds any
+// pod missing from the committed lock, so this check stays load-bearing.
 //
 // SOURCE OF TRUTH: `react-native config` — the exact command
 // `use_native_modules!` shells out to inside the Podfile. Its per-dependency
@@ -30,7 +34,8 @@
 // lock's business). A missing entry fails loud with the regeneration
 // command printed verbatim:
 //
-//     cd ios && pod install      # macOS dev box with Xcode
+//     bundle install
+//     bundle exec pod install --project-directory=ios   # repo root, macOS box with Xcode
 //
 // then commit the regenerated ios/Podfile.lock.
 
@@ -112,9 +117,11 @@ if (missing.length > 0) {
     console.error(`  - ${pod}  (from ${dep})`);
   }
   console.error(
-    '\nThe committed lock no longer pins the native graph: every bare `pod install` (build-ios.yml)\n' +
-      'silently re-resolves these from caret ranges — the review Major 1 defect.\n' +
-      'Cure on a macOS box with Xcode:\n    cd ios && pod install\n' +
+    '\nThe committed lock no longer pins the native graph: every `pod install` (build-ios.yml\n' +
+      'runs it bundler-pinned via the repo Gemfile) silently re-resolves these from caret\n' +
+      'ranges — the review Major 1 defect.\n' +
+      'Cure on a macOS box with Xcode, from the repo root:\n' +
+      '    bundle install && bundle exec pod install --project-directory=ios\n' +
       'then commit the regenerated ios/Podfile.lock and re-run: npm run check:podfile-lock',
   );
   process.exit(1);
