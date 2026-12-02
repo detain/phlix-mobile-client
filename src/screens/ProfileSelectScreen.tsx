@@ -368,7 +368,7 @@ const ProfileSelectScreen: React.FC = () => {
               {pinProfile?.name} has a courtesy PIN on this device.
             </Text>
             <Text style={styles.modalNote}>
-              This phone checks the PIN on-device only — it is a courtesy lock.
+              The app checks the PIN on-device only — it is a courtesy lock.
               Selecting the profile does not restrict what your signed-in
               session can load; server-side profile enforcement is not applied
               yet.
