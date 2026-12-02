@@ -1186,6 +1186,10 @@ describe('SyncPlayService - Playback commands', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     MockWebSocket.reset();
+    // The store mock must be in place before disconnect() touches getState()
+    // (phlix-mobile-data-021 isolation fix: this describe previously depended
+    // on an earlier describe's setupMocks call to survive its own beforeEach).
+    setupMocks();
     syncPlayService.disconnect();
   });
 
@@ -1253,6 +1257,117 @@ describe('SyncPlayService - Playback commands', () => {
     expect(msg).toBeDefined();
     expect(msg?.from_position).toBe(10000);
     expect(msg?.to_position).toBe(30000);
+  });
+
+  // phlix-mobile-data-021: the optimistic host-side mirror write is gated on a
+  // CONFIRMED send. A dropped or failed send must leave playback state exactly
+  // where it was — the SEND_FAILED onError is the loud half of that contract.
+  it('phlix-mobile-data-021: sendPlay keeps local state at its pre-command value when the socket is not open', async () => {
+    const updatePlaybackState = jest.fn();
+    const onError = jest.fn();
+    setupMocks({}, { currentGroup: hostGroup, isHost: true, updatePlaybackState });
+    syncPlayService.on('onError', onError as any);
+    syncPlayService.connect('member-123');
+    await pump();
+    // No simulateOpen: readyState stays CONNECTING, so every send is dropped.
+
+    syncPlayService.sendPlay(15000);
+
+    expect(updatePlaybackState).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      'SEND_FAILED',
+      expect.stringContaining('syncplay_playback_play')
+    );
+    syncPlayService.off('onError', onError as any);
+  });
+
+  it('phlix-mobile-data-021: a throwing ws.send blocks the optimistic write for play, pause and seek', async () => {
+    const updatePlaybackState = jest.fn();
+    const onError = jest.fn();
+    setupMocks({}, {
+      currentGroup: { ...hostGroup, playbackState: 'playing' as const },
+      isHost: true,
+      updatePlaybackState,
+    });
+    syncPlayService.on('onError', onError as any);
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    // From now on every ws.send call throws, simulating a broken socket.
+    MockWebSocket.instance!.send.mockImplementation(() => {
+      throw new Error('socket exploded');
+    });
+
+    expect(() => syncPlayService.sendPlay(15000)).not.toThrow();
+    expect(() => syncPlayService.sendPause(20000)).not.toThrow();
+    expect(() => syncPlayService.sendSeek(20000, 30000)).not.toThrow();
+
+    expect(updatePlaybackState).not.toHaveBeenCalled();
+    for (const type of [
+      'syncplay_playback_play',
+      'syncplay_playback_pause',
+      'syncplay_playback_seek',
+    ]) {
+      expect(onError).toHaveBeenCalledWith(
+        'SEND_FAILED',
+        expect.stringContaining(type)
+      );
+    }
+    syncPlayService.off('onError', onError as any);
+  });
+
+  it('phlix-mobile-data-021: commands after the socket died keep local state frozen at the last confirmed value', async () => {
+    const updatePlaybackState = jest.fn();
+    const onError = jest.fn();
+    setupMocks({}, { currentGroup: hostGroup, isHost: true, updatePlaybackState });
+    syncPlayService.on('onError', onError as any);
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+
+    // Baseline: while the socket is alive the confirmed send lands the write.
+    syncPlayService.sendPlay(15000);
+    expect(updatePlaybackState).toHaveBeenLastCalledWith('playing', 15);
+
+    // The socket then dies (onClose nulls the connection).
+    MockWebSocket.simulateClose();
+    updatePlaybackState.mockClear();
+
+    syncPlayService.sendPause(20000);
+    syncPlayService.sendSeek(20000, 30000);
+
+    // Pre-command value stands: no further writes after the death.
+    expect(updatePlaybackState).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      'SEND_FAILED',
+      expect.stringContaining('syncplay_playback_pause')
+    );
+    expect(onError).toHaveBeenCalledWith(
+      'SEND_FAILED',
+      expect.stringContaining('syncplay_playback_seek')
+    );
+    syncPlayService.off('onError', onError as any);
+  });
+
+  it('phlix-mobile-data-021: positive control — a confirmed send still lands the optimistic write', async () => {
+    const updatePlaybackState = jest.fn();
+    setupMocks({}, {
+      currentGroup: { ...hostGroup, playbackState: 'playing' as const },
+      isHost: true,
+      updatePlaybackState,
+    });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+
+    syncPlayService.sendPlay(15000);
+    expect(updatePlaybackState).toHaveBeenLastCalledWith('playing', 15);
+
+    syncPlayService.sendPause(20000);
+    expect(updatePlaybackState).toHaveBeenLastCalledWith('paused', 20);
+
+    syncPlayService.sendSeek(20000, 30000);
+    expect(updatePlaybackState).toHaveBeenLastCalledWith('playing', 30);
   });
 });
 

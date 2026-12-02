@@ -726,7 +726,7 @@ class SyncPlayService {
 
     const serverTime = this.getSynchronizedTime();
 
-    this.send({
+    const sent = this.send({
       type: MSG.PLAYBACK_PLAY,
       protocol_version: PROTOCOL_VERSION,
       group_id: store.currentGroup.id,
@@ -735,6 +735,12 @@ class SyncPlayService {
       server_time: serverTime,
       timestamp: Date.now(),
     });
+
+    // phlix-mobile-data-021: the local mirror moves only on a confirmed send
+    // (the SEND_FAILED onError above is the loud half of that contract).
+    if (!sent) {
+      return;
+    }
 
     // Optimistically update local state — the store keeps SECONDS (S441).
     useSyncplayStore.getState().updatePlaybackState('playing', wireMsToSeconds(position) ?? 0);
@@ -753,7 +759,7 @@ class SyncPlayService {
 
     const serverTime = this.getSynchronizedTime();
 
-    this.send({
+    const sent = this.send({
       type: MSG.PLAYBACK_PAUSE,
       protocol_version: PROTOCOL_VERSION,
       group_id: store.currentGroup.id,
@@ -762,6 +768,11 @@ class SyncPlayService {
       server_time: serverTime,
       timestamp: Date.now(),
     });
+
+    // phlix-mobile-data-021: no local mirror movement without a confirmed send.
+    if (!sent) {
+      return;
+    }
 
     // Optimistically update local state — the store keeps SECONDS (S441).
     useSyncplayStore.getState().updatePlaybackState('paused', wireMsToSeconds(position) ?? 0);
@@ -780,7 +791,7 @@ class SyncPlayService {
 
     const serverTime = this.getSynchronizedTime();
 
-    this.send({
+    const sent = this.send({
       type: MSG.PLAYBACK_SEEK,
       protocol_version: PROTOCOL_VERSION,
       group_id: store.currentGroup.id,
@@ -790,6 +801,11 @@ class SyncPlayService {
       server_time: serverTime,
       timestamp: Date.now(),
     });
+
+    // phlix-mobile-data-021: no local mirror movement without a confirmed send.
+    if (!sent) {
+      return;
+    }
 
     // Optimistically update local state — the store keeps SECONDS (S441).
     useSyncplayStore.getState().updatePlaybackState(
@@ -1087,12 +1103,23 @@ class SyncPlayService {
    * hosts believe their commands had propagated while the socket sat closed.
    * `SEND_FAILED` flows through the same onError channel the UI already
    * surfaces, and the socket-not-open case is logged at the boundary.
+   *
+   * The boolean return is the SEND CONFIRMATION (phlix-mobile-data-021): the
+   * host's playback commands mirror their effect into the store optimistically,
+   * and that mirror may only move when the frame actually went out — a failed
+   * send must leave playback state at its pre-command value instead of letting
+   * the host present a state the group was never told about. The shape chosen
+   * here is the plan's snapshot-and-revert option, tightened to gate-before-
+   * write (write-then-revert would flicker through the false value; nothing
+   * downstream may observe it); echo-convergence — the host applying state
+   * only from the server's rebroadcast — is the rejected alternative, as it
+   * would cost every host action a full round trip for effect.
    */
-  private send(payload: Record<string, unknown>): void {
+  private send(payload: Record<string, unknown>): boolean {
     const detail = String(payload.type ?? 'frame');
     if (this.ws?.readyState !== WebSocket.OPEN) {
       this.events.onError?.('SEND_FAILED', `Socket not open — dropped ${detail}`);
-      return;
+      return false;
     }
     try {
       this.ws.send(JSON.stringify(payload));
@@ -1101,7 +1128,9 @@ class SyncPlayService {
         'SEND_FAILED',
         `Send of ${detail} failed: ${error instanceof Error ? error.message : String(error)}`
       );
+      return false;
     }
+    return true;
   }
 
   private setConnectionState(state: ConnectionState): void {
