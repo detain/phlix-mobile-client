@@ -7,6 +7,13 @@ on:
     branches: [main, master, develop]
   workflow_dispatch:
 
+# Top-level least privilege (review phlix-mobile-once-021): every job in this
+# trio only READS the repository (checkout + artifact uploads). The single
+# writer — release-latest in build-android.yml — keeps its explicit job-level
+# `permissions: contents: write`, which overrides this default for that job.
+permissions:
+  contents: read
+
 # Supersede in-flight runs on the same ref (review M-MOBILE-22); macOS runners
 # are the scarce resource here, and master/main are exempt from cancellation.
 concurrency:
