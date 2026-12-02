@@ -493,6 +493,11 @@ class SyncPlayService {
   private awaitingAutoRejoin = false;
   /** When we last sent a position report (C3 throttle basis). */
   private lastPositionReportAt = 0;
+  /** Wire-ms position carried by the last sent `playback_sync` report; null
+   * once none has been sent since the last disconnect. Basis of the movement
+   * gate in noteLocalPosition (phlix-mobile-data-035) — the doc law that a
+   * paused viewer sends nothing only holds when this delta-checks. */
+  private lastSentPositionMs: number | null = null;
   /** When the outstanding `time_ping` was sent; null = no ping awaiting a
    * pong. Basis of the zombie-socket watchdog (M10). */
   private pongPendingAt: number | null = null;
@@ -569,13 +574,29 @@ class SyncPlayService {
     this.awaitingAutoRejoin = false;
     this.pongPendingAt = null;
     this.lastPositionReportAt = 0;
+    // The group stopped seeing our position when this socket died; the first
+    // note after a re-dial must re-anchor, never be swallowed as "unchanged".
+    this.lastSentPositionMs = null;
     useSyncplayStore.getState().reset();
   }
 
   /**
    * Register event handlers.
+   *
+   * Slots are single-occupancy (successor-wins — the identity-guarded off()
+   * below is built on that law). A SECOND, DIFFERENT handler on the same
+   * event silently stealing the slot was the hazard (phlix-mobile-data-034):
+   * it is now loud. Re-registering the identical function is a harmless
+   * no-op rewrite and stays quiet.
    */
   on<K extends keyof SyncPlayServiceEvents>(event: K, handler: SyncPlayServiceEvents[K]): void {
+    const incumbent = this.events[event];
+    if (incumbent !== undefined && incumbent !== handler) {
+      console.warn(
+        `SyncPlay: on('${event}') replaces an already-registered handler — ` +
+          'event slots are single-occupancy, the previous registrant stops receiving events'
+      );
+    }
     this.events[event] = handler;
   }
 
@@ -792,6 +813,9 @@ class SyncPlayService {
       return;
     }
 
+    // The one true send site: whatever reaches the wire becomes the baseline
+    // the movement gate (phlix-mobile-data-035) compares the next note to.
+    this.lastSentPositionMs = position;
     this.send({
       type: MSG.PLAYBACK_SYNC,
       protocol_version: PROTOCOL_VERSION,
@@ -812,8 +836,11 @@ class SyncPlayService {
    * to the host re-anchor (S291) and the S446 drift policy.
    *
    * Throttle: at most one frame per POSITION_REPORT_INTERVAL_MS, and only
-   * when the position actually moved (a paused viewer sends nothing). `ms`
-   * is the WIRE-milliseconds position (callers convert once, S293 law).
+   * when the position actually moved since the last SEND (phlix-mobile-data-035
+   * — the gate now matches this law: a paused viewer sends nothing). A
+   * movement-skip deliberately does NOT stamp the throttle, so the frame that
+   * answers the first real move leaves on the next tick, not one window later.
+   * `ms` is the WIRE-milliseconds position (callers convert once, S293 law).
    */
   noteLocalPosition(positionMs: number): void {
     if (this.connectionState !== 'connected' || this.ws === null) {
@@ -824,6 +851,11 @@ class SyncPlayService {
     }
     const now = Date.now();
     if (now - this.lastPositionReportAt < POSITION_REPORT_INTERVAL_MS) {
+      return;
+    }
+    // Movement gate (phlix-mobile-data-035): unchanged since the last send =
+    // nothing new for the group to learn; skip (see ordering note above).
+    if (this.lastSentPositionMs === positionMs) {
       return;
     }
     this.lastPositionReportAt = now;

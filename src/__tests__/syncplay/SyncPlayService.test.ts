@@ -2012,6 +2012,84 @@ describe('SyncPlayService - Membership continuity (C1/C3/C4/M9/M10)', () => {
     expect(MockWebSocket.builds).toBe(0);
   });
 
+  it('data-035: movement gate — unchanged position since last send emits nothing, a real move leaves immediately', async () => {
+    jest.useFakeTimers();
+    try {
+      setupMocks({}, { currentGroup: GROUP });
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
+
+      const syncFrames = () =>
+        MockWebSocket.instance?.send.mock.calls
+          .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+          .filter((msg) => msg.type === 'syncplay_playback_sync').length ?? 0;
+
+      syncPlayService.noteLocalPosition(10_000);
+      expect(syncFrames()).toBe(1);
+
+      // Paused viewer: every window tick carries the SAME position — the doc
+      // law now holds, nothing reaches the wire (pre-fix the time-throttle
+      // alone let a frame escape every 2 s while parked).
+      jest.advanceTimersByTime(2001);
+      syncPlayService.noteLocalPosition(10_000);
+      jest.advanceTimersByTime(2001);
+      syncPlayService.noteLocalPosition(10_000);
+      expect(syncFrames()).toBe(1);
+
+      // A skipped note must NOT stamp the throttle: the first real move
+      // leaves on the very next call, not one window later.
+      syncPlayService.noteLocalPosition(10_050);
+      expect(syncFrames()).toBe(2);
+
+      // disconnect() clears the baseline: a redialed member re-anchors with
+      // the group even at the position the old socket last carried (a fresh
+      // socket starts its own send log, so the expected frame is #1 there).
+      syncPlayService.disconnect();
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
+      syncPlayService.noteLocalPosition(10_050);
+      expect(syncFrames()).toBe(1);
+
+      syncPlayService.disconnect();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('data-035 gate: direct reportPosition advances the baseline (next same-position note is silent)', async () => {
+    jest.useFakeTimers();
+    try {
+      setupMocks({}, { currentGroup: GROUP });
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
+
+      const syncFrames = () =>
+        MockWebSocket.instance?.send.mock.calls
+          .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+          .filter((msg) => msg.type === 'syncplay_playback_sync').length ?? 0;
+
+      syncPlayService.reportPosition(20_000);
+      expect(syncFrames()).toBe(1);
+
+      jest.advanceTimersByTime(2001);
+      // The gate compares against the last SEND (reportPosition is a send),
+      // not the last note — a direct frame counts as "already told them".
+      syncPlayService.noteLocalPosition(20_000);
+      expect(syncFrames()).toBe(1);
+
+      jest.advanceTimersByTime(2001);
+      syncPlayService.noteLocalPosition(20_500);
+      expect(syncFrames()).toBe(2);
+
+      syncPlayService.disconnect();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('C4: off(event, handler) is identity-guarded — a stale unmount cannot evict the successor', async () => {
     setupMocks();
     const stale = jest.fn();
@@ -2029,6 +2107,37 @@ describe('SyncPlayService - Membership continuity (C1/C3/C4/M9/M10)', () => {
     expect(stale).not.toHaveBeenCalled();
 
     syncPlayService.off('onConnectionStateChange');
+  });
+
+  it('data-034: a colliding on() is loud, a same-handler re-register is quiet (single-occupancy law)', async () => {
+    setupMocks();
+    syncPlayService.off('onConnectionStateChange'); // cold slot regardless of order
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const stale = jest.fn();
+      const current = jest.fn();
+
+      syncPlayService.on('onConnectionStateChange', stale as any);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      // Second, DIFFERENT handler on the same slot: successor still wins
+      // (the C4 identity-guard law), but the theft is no longer silent.
+      syncPlayService.on('onConnectionStateChange', current as any);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toContain('onConnectionStateChange');
+
+      // Re-registering the SAME function is a harmless no-op rewrite.
+      syncPlayService.on('onConnectionStateChange', current as any);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      syncPlayService.connect('member-123');
+      await pump();
+      expect(current).toHaveBeenCalledWith('connecting');
+      expect(stale).not.toHaveBeenCalled();
+    } finally {
+      syncPlayService.off('onConnectionStateChange');
+      warnSpy.mockRestore();
+    }
   });
 
   it('M9: connection-state rail mirrors into the store', async () => {
