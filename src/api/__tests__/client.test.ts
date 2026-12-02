@@ -9,7 +9,13 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import { setActiveSessionId, absolutizeApiPath, apiErrorMessage } from '../client';
+import {
+  setActiveSessionId,
+  absolutizeApiPath,
+  apiErrorMessage,
+  buildRequestHeaders,
+  refreshAccessToken,
+} from '../client';
 import { secureStorage } from '../../services/SecureStorage';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import {
@@ -169,6 +175,74 @@ describe('ApiClient request interceptor', () => {
     await interceptor(config);
 
     expect(config.headers._store.Authorization).toBeUndefined();
+  });
+});
+
+// S-data-22 (finding phlix-mobile-data-013): the per-origin token-binding law
+// now lives INSIDE buildRequestHeaders — the raw fetch lanes (the LiveTV stream
+// probe) used to ride an UNPINNED bearer straight from the vault, the exact
+// credential-ride the axios interceptor had been pinned against since review
+// mobile__exploiter M1. These legs drive the helper directly (the axios
+// interceptor's own pin tests above now exercise the same shared door).
+describe('buildRequestHeaders (S-data-22 issued-host pin)', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    await AsyncStorage.clear();
+    setActiveSessionId(undefined);
+  });
+
+  it('refuses the bearer when the dial TARGET host did not mint the vault token', async () => {
+    await useSettingsStore.getState().setServerUrl('');
+    await secureStorage.storeTokens('tok-of-A', 'tok-ref', 'https://api.phlix.app');
+
+    const headers = await buildRequestHeaders('https://attacker.example/anything');
+
+    // Vault belongs to api.phlix.app; the raw lane is dialling attacker.example
+    // → NO Authorization (the pin check is on the TARGET URL, not the base).
+    expect(headers.Authorization).toBeUndefined();
+    // Device headers are non-credential and still ride (same law as axios).
+    expect(headers['X-Phlix-Device-Type']).toBeTruthy();
+  });
+
+  it('attaches the bearer when the target host matches the vault pin', async () => {
+    await useSettingsStore.getState().setServerUrl('');
+    await secureStorage.storeTokens('tok-123', 'tok-ref', 'https://api.phlix.app');
+
+    const headers = await buildRequestHeaders('https://api.phlix.app/whatever/path');
+
+    expect(headers.Authorization).toBe('Bearer tok-123');
+  });
+
+  it('defaults the pin target to the resolved base URL (no explicit target)', async () => {
+    await useSettingsStore.getState().setServerUrl('');
+    await secureStorage.storeTokens('tok-default', 'tok-ref', 'https://api.phlix.app');
+
+    const headers = await buildRequestHeaders();
+
+    expect(headers.Authorization).toBe('Bearer tok-default');
+  });
+
+  it('fails CLOSED for legacy-migrated (pre-pin) tokens — no vouched origin, no ride', async () => {
+    await AsyncStorage.setItem('access_token', 'tok-legacy');
+
+    const headers = await buildRequestHeaders('https://api.phlix.app/anything');
+
+    expect(headers.Authorization).toBeUndefined();
+  });
+
+  it('carries the vault token to a runtime-overridden host when the pin matches it', async () => {
+    // The live-LiveTV shape: user pointed the app at their LAN box, that box
+    // minted the pair, so the stream probe bearer is legit.
+    await useSettingsStore.getState().setServerUrl('https://home.lan:8096');
+    await secureStorage.storeTokens('tok-lan', 'tok-ref', 'https://home.lan:8096');
+
+    const headers = await buildRequestHeaders(
+      'https://home.lan:8096/api/v1/admin/livetv/channels/c1/stream',
+    );
+
+    expect(headers.Authorization).toBe('Bearer tok-lan');
   });
 });
 
@@ -670,5 +744,52 @@ describe('401 refresh cleartext gate (S-data-25)', () => {
     expect(confirmer).not.toHaveBeenCalled();
     expect(mockedAxios.post).not.toHaveBeenCalled();
     expect(await secureStorage.getAccessToken()).toBeNull();
+  });
+});
+
+// S-data-22 (finding phlix-mobile-data-008): refreshAccessToken is the raw
+// fetch lanes' door to the SAME single-flight refresh + rail the 401
+// interceptor uses — a lapsed token no longer silently dead-ends in an
+// opaque-redirect fallback. These pins prove the seam rotates the vault
+// through the real refresh leg, and that the per-origin refusal stays a
+// HARD reject (no POST) whose vault wipe remains the interceptor's job —
+// the raw lane's caller gets the error and fails honestly on its own.
+describe('refreshAccessToken seam (S-data-22)', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    __resetCleartextConfirmForTests();
+    await AsyncStorage.clear();
+    setActiveSessionId(undefined);
+  });
+
+  it('rotates through the shared refresh leg and persists the new pair', async () => {
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    await secureStorage.storeTokens('acc-old', 'ref-old', 'https://login.example');
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'acc-rotated', refresh_token: 'ref-rotated' },
+    });
+
+    const token = await refreshAccessToken();
+
+    expect(token).toBe('acc-rotated');
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(await secureStorage.getAccessToken()).toBe('acc-rotated');
+    expect(await secureStorage.getRefreshToken()).toBe('ref-rotated');
+  });
+
+  it('refuses across hosts before any POST — the seam itself never wipes the vault', async () => {
+    await useSettingsStore.getState().setServerUrl('https://attacker.example');
+    await secureStorage.storeTokens('acc-A', 'ref-A', 'https://victim-owned.example');
+
+    await expect(refreshAccessToken()).rejects.toThrow(/host/i);
+
+    // No credential shipped to the foreign host…
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+    // …and no rail side-effects at the seam: the interceptor's death route
+    // (clearTokens + notifyAuthInvalidated) is the caller's response legs,
+    // NOT the raw refresh entry point.
+    expect(await secureStorage.getAccessToken()).toBe('acc-A');
   });
 });

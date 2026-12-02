@@ -7,7 +7,13 @@
 
 // src/api/LiveTvManager.ts
 import axios from 'axios';
-import apiClient, { getApiBaseUrl, buildRequestHeaders } from './client';
+import apiClient, {
+  getApiBaseUrl,
+  buildRequestHeaders,
+  absolutizeApiPath,
+  refreshAccessToken,
+} from './client';
+import { useConnectionSecurityStore } from '../stores/useConnectionSecurityStore';
 import type {
   Channel,
   Program,
@@ -41,8 +47,82 @@ import type {
 
 /** A raw `{ success, location }` shape is NOT used — stream resolve is manual fetch. */
 
-/** How long the manual-redirect stream probe may take before falling back. */
+/** How long the manual-redirect stream probe may take before failing honestly. */
 const STREAM_PROBE_TIMEOUT_MS = 15_000;
+
+/**
+ * What a manual-redirect probe reported: the HTTP status and the raw
+ * `location` header value (null when absent — RN's opaque redirect surfaces
+ * an empty header set, so a 3xx with no readable Location is the norm there).
+ */
+interface StreamProbeReply {
+  status: number;
+  location: string | null;
+}
+
+/**
+ * Issue ONE raw `redirect: 'manual'` probe of the stream endpoint and report
+ * its status + Location header WITHOUT resolving or following it. Throws only
+ * on transport failure (never reached a server) or the stall-abort — the
+ * caller owns the honest-failure mapping of every other outcome.
+ */
+const probeStreamEndpoint = async (
+  endpointUrl: string,
+  headers: Record<string, string>,
+): Promise<StreamProbeReply> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STREAM_PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetch(endpointUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers,
+      signal: controller.signal,
+    });
+    const location =
+      response.headers.get('location') ?? response.headers.get('Location');
+    return { status: response.status, location: location ?? null };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * S-data-22 (finding phlix-mobile-data-008): turn a server-sent redirect
+ * target into a URL the NATIVE player can actually dial. The old lane
+ * returned the raw header verbatim — a bearer-gated endpoint the player
+ * cannot fetch, a scheme-less string it cannot join, or (worst) a
+ * `file://`/`content://` value that hands the player an arbitrary fetch
+ * primitive. Policy:
+ *   - absolute http(s) → pass through VERBATIM, cross-host INCLUDED: phlix-
+ *     server legitimately 302s to tuner URLs on OTHER LAN hosts
+ *     (AdminLiveTvController redirect → LiveTVManager stream_url, often
+ *     `device.getBaseUrl()/watch?channel=…`).
+ *   - protocol-relative `//host/…` → join the server's own scheme.
+ *   - root-/path-relative (RFC 9110 allows both in Location) → join through
+ *     `absolutizeApiPath`, the repo's single server-root choke point.
+ *   - ANY other scheme → honest THROW. (The subtitle lane's S407-m4 demotes
+ *     foreign schemes to a same-root 404 path; that is acceptable theater
+ *     there because a missed caption is invisible, but a stream lane that
+ *     quietly plays a junk URL is a lie — refuse loudly instead.)
+ */
+const toPlayableStreamUrl = (location: string): string => {
+  const value = location.trim();
+  if (value.startsWith('//')) {
+    const scheme = getApiBaseUrl().startsWith('http://') ? 'http:' : 'https:';
+    return scheme + value;
+  }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    return absolutizeApiPath(value);
+  }
+  if (!/^https?:\/\//i.test(value)) {
+    throw new Error(
+      'Live TV stream resolve failed: the server redirected to a refused ' +
+        `scheme '${value.slice(0, 40)}' — only http(s) tuner URLs are playable.`,
+    );
+  }
+  return value;
+};
 
 /**
  * True when an error from a Live TV route means "Live TV is not configured on
@@ -92,11 +172,26 @@ class LiveTvManager {
    * `GET /admin/livetv/channels/{id}/stream` is admin-Bearer-gated and
    * 302-redirects to the tuner's HLS URL (NOT JSON). The native `<video>` player
    * can't carry a Bearer, and axios silently follows redirects, so we issue a
-   * RAW `fetch` with `redirect: 'manual'` and read the `location` header.
+   * RAW `fetch` with `redirect: 'manual'`, read the `location` header, and hand
+   * the player ONLY a sanitized absolute http(s) URL (`toPlayableStreamUrl`).
    *
-   * If `location` is unavailable (React Native often surfaces an opaque
-   * redirect with empty headers), FALL BACK to returning the absolute
-   * stream-endpoint URL itself — the native player will follow the redirect.
+   * S-data-22 (finding phlix-mobile-data-008): three silent failure modes were
+   * replaced with honest ones —
+   *   - the raw Location is sanitized, never relayed verbatim (a relative or
+   *     foreign-scheme redirect used to ship straight to the player);
+   *   - a 401 (lapsed access token) now routes through the SAME refresh door
+   *     the axios interceptor uses (`refreshAccessToken` — single-flight,
+   *     per-origin vault law, cleartext gate included) and the probe is re-
+   *     issued once with fresh headers; a second 401 throws;
+   *   - "no readable redirect" (RN's opaque 3xx, network stall, any
+   *     transport failure) no longer masquerades as "playable": it THROWS.
+   *     The old fallback returned the admin-gated endpoint itself — a URL
+   *     the native player can never fetch with a Bearer, which merely
+   *     converted a failed probe into a failed playback with no error shown.
+   *
+   * The sanitized player URL is marked on the `liveTv` connection-security
+   * lane (M-MOBILE-51 visibility law): a cleartext tuner on the LAN becomes
+   * the visible fact it is, exactly like the REST/WS/hub lanes.
    *
    * CAVEAT (flagged upstream): the resolved tuner URL must be directly playable.
    * If it still requires auth, that is an upstream gap — the server should
@@ -104,36 +199,63 @@ class LiveTvManager {
    */
   async getChannelStreamUrl(id: string): Promise<string> {
     const endpointUrl = `${getApiBaseUrl()}/admin/livetv/channels/${encodeURIComponent(id)}/stream`;
+    // Raw-lane per-origin pin (finding phlix-mobile-data-013): the vault token
+    // rides ONLY to the host that minted it — buildRequestHeaders enforces it,
+    // targeted at THIS endpoint URL (same law the axios interceptor applies
+    // to every apiClient call).
+    const issue = async () =>
+      probeStreamEndpoint(endpointUrl, await buildRequestHeaders(endpointUrl));
+
+    let reply: StreamProbeReply;
     try {
-      const headers = await buildRequestHeaders();
-      // Review mobile__asphp M12: RN's fetch has NO default timeout — a
-      // captive portal or dead LAN server left this await hanging forever
-      // (no error, no resolution), so the documented fallback never fired
-      // and the channel tap was frozen. Bound the probe; a stall takes the
-      // same path as any other failure: hand the player the endpoint itself.
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), STREAM_PROBE_TIMEOUT_MS);
-      let response: Awaited<ReturnType<typeof fetch>>;
-      try {
-        response = await fetch(endpointUrl, {
-          method: 'GET',
-          redirect: 'manual',
-          headers,
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-      const location =
-        response.headers.get('location') ?? response.headers.get('Location');
-      if (location && location.trim() !== '') {
-        return location;
-      }
+      reply = await issue();
     } catch {
-      // Network/opaque-redirect failure: fall through to the endpoint URL so the
-      // native player can attempt the follow itself.
+      throw new Error(
+        'Live TV stream resolve failed: the stream endpoint could not be ' +
+          'reached (network or stall).',
+      );
     }
-    return endpointUrl;
+
+    if (reply.status === 401) {
+      // The probe bypasses the axios interceptor BY DESIGN (it must be raw to
+      // keep the redirect manual) — so the refresh leg has to be taken here
+      // explicitly instead of silently handing the player a URL it cannot
+      // authenticate against.
+      try {
+        await refreshAccessToken();
+      } catch {
+        throw new Error(
+          'Live TV stream resolve failed: the sign-in expired and refreshing ' +
+            'it failed.',
+        );
+      }
+      let retry: StreamProbeReply;
+      try {
+        retry = await issue();
+      } catch {
+        throw new Error(
+          'Live TV stream resolve failed: the stream endpoint could not be ' +
+            'reached after refreshing the sign-in.',
+        );
+      }
+      if (retry.status === 401) {
+        throw new Error(
+          'Live TV stream resolve failed: the server still rejected the ' +
+            'refreshed sign-in (401).',
+        );
+      }
+      reply = retry;
+    }
+
+    if (reply.location === null || reply.location.trim() === '') {
+      throw new Error(
+        'Live TV stream resolve failed: the server answer carried no readable ' +
+          'redirect — the native player cannot follow the admin-gated endpoint itself.',
+      );
+    }
+    const streamUrl = toPlayableStreamUrl(reply.location);
+    useConnectionSecurityStore.getState().mark('liveTv', streamUrl);
+    return streamUrl;
   }
 
   // ── Guide / EPG ─────────────────────────────────────────────────────────────

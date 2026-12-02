@@ -56,8 +56,11 @@ const getBaseUrl = (): string => `${getServerRoot()}${API_PREFIX}`;
  * Public helpers for callers that must issue a RAW (non-axios) request — e.g.
  * the Live TV stream-redirect resolve in `LiveTvManager.getChannelStreamUrl`,
  * which needs `fetch(absoluteUrl, { redirect: 'manual' })` to read the
- * `location` header (axios silently follows redirects). These mirror the URL +
- * header construction the axios interceptor performs on every request.
+ * `location` header (axios silently follows redirects). These ARE the axios
+ * interceptor's laws behind one door (S-data-22): `buildRequestHeaders`
+ * carries the per-origin token pin, `refreshAccessToken` carries the single-
+ * flight refresh with the auth-invalidated rail, `absolutizeApiPath` carries
+ * the signed-path join — raw lanes must not re-implement any of them.
  */
 
 /** Absolute API base URL (server root + `/api/v1`). */
@@ -92,17 +95,40 @@ export const absolutizeApiPath = (pathOrUrl: string): string => {
 };
 
 /**
- * Build the same Phlix device + auth headers the axios interceptor attaches,
- * for a manual `fetch`. Reads the access token from the vault (keychain).
+ * S-data-22 (finding phlix-mobile-data-013): per-origin token binding for the
+ * RAW fetch lanes. The axios request interceptor only let a vault token ride
+ * to the host that minted it (review mobile__exploiter M1); this helper used
+ * to attach `getAccessToken()` UNCONDITIONALLY, so the one raw-fetch caller
+ * (the Live TV stream probe) could carry a host-A bearer to a URL on host B —
+ * exactly the credential-ride the interceptor refuses on every other call.
+ * The pin now lives HERE, so every door — axios interceptor and manual
+ * fetch — shares one law: the bearer attaches ONLY when the vault's minted-
+ * host pin is present and matches the host of `targetUrl` (default: the
+ * resolved API base). A pre-pin (migrated) session has no origin the vault
+ * can vouch for and fails CLOSED: device headers still ride (non-credential),
+ * Authorization does not.
  */
-export const buildRequestHeaders = async (): Promise<Record<string, string>> => {
+export const buildRequestHeaders = async (
+  targetUrl?: string,
+): Promise<Record<string, string>> => {
   const token = await secureStorage.getAccessToken();
+  let ridingToken: string | undefined;
+  if (token) {
+    const issuedHost = await secureStorage.getIssuedHost();
+    if (
+      issuedHost !== null &&
+      issuedHost !== '' &&
+      issuedHost === hostOf(targetUrl ?? getBaseUrl())
+    ) {
+      ridingToken = token;
+    }
+  }
   return buildPhlixHeaders({
     deviceId: getCachedDeviceId(),
     deviceName: getDeviceName(),
     deviceType: DEVICE_TYPE,
     sessionId: activeSessionId,
-    token: token ?? undefined,
+    token: ridingToken,
   });
 };
 
@@ -344,33 +370,15 @@ class ApiClient {
         // Re-resolve base URL so a runtime server change takes effect.
         config.baseURL = getBaseUrl();
 
-        const token = await secureStorage.getAccessToken();
-        // Per-origin token binding (review mobile__exploiter M1): a vault
-        // token may ride ONLY to the host that minted it. The pin is written
-        // by every `storeTokens` (the same one the direct SyncPlay lane
-        // checks), so a stale A-token is never attached to a request aimed
-        // at a typed-in host B. A pre-pin (migrated) session has NO origin
-        // the vault can vouch for and fails CLOSED — the rider dies, the
-        // user re-authenticates once on the server they are dialling (same
-        // law the SyncPlay lane already enforces).
-        let ridingToken: string | undefined;
-        if (token) {
-          const issuedHost = await secureStorage.getIssuedHost();
-          if (
-            issuedHost !== null &&
-            issuedHost !== '' &&
-            issuedHost === hostOf(config.baseURL ?? '')
-          ) {
-            ridingToken = token;
-          }
-        }
-        const deviceHeaders = buildPhlixHeaders({
-          deviceId: getCachedDeviceId(),
-          deviceName: getDeviceName(),
-          deviceType: DEVICE_TYPE,
-          sessionId: activeSessionId,
-          token: ridingToken,
-        });
+        // S-data-22: the per-origin token-binding law (review
+        // mobile__exploiter M1 — a vault token rides ONLY to the host that
+        // minted it; a pre-pin session fails CLOSED) now lives inside
+        // buildRequestHeaders, so this axios door and the raw-fetch door
+        // share one implementation instead of one copy and one bug. MW-106
+        // memo semantics are untouched: the same SecureStorage read-through
+        // facades run per pass, so a session snapshot still costs exactly one
+        // physical keychain decrypt (the MW-106 pins below keep proving it).
+        const deviceHeaders = await buildRequestHeaders(config.baseURL);
         // Merge device + auth headers without clobbering per-call headers
         // (e.g. Content-Type). buildPhlixHeaders sets Authorization when a token
         // is present, so we do not set it separately.
@@ -528,6 +536,27 @@ class ApiClient {
     }
   }
 
+  /**
+   * S-data-22 (finding phlix-mobile-data-008): the raw-fetch lanes' door to
+   * the SAME single-flight token refresh the 401 axios interceptor drives.
+   * `LiveTvManager.getChannelStreamUrl` probes with a bare `fetch` (it needs
+   * `redirect: 'manual'` to read the Location header), which never passes
+   * through the response interceptor — a lapsed bearer meant a silent 401 and
+   * the old endpoint-URL fallback. Raw callers now route their 401 HERE:
+   * vault + cleartext gate + rotated-pair persistence + the auth-invalidated
+   * rail all live in `refreshToken()`, so there is exactly one refresh
+   * protocol in the app and the lanes cannot drift.
+   *
+   * Honest failures only: a revoking 4xx / local security refusal reaches the
+   * audit-M3 rail (vault wiped, store signed out) and rejects; an offline- or
+   * 5xx-class rejection re-surfaces the refresh leg's error untouched, so the
+   * caller can tell "cannot verify" from "server refused" — never a silent
+   * success path.
+   */
+  async refreshAccessToken(): Promise<string> {
+    return this.refreshToken();
+  }
+
   // Generic HTTP methods
   async get<T>(url: string, params?: object): Promise<T> {
     const response = await this.client.get(url, { params });
@@ -562,3 +591,13 @@ class ApiClient {
 
 export const apiClient = new ApiClient();
 export default apiClient;
+
+/**
+ * S-data-22 (finding phlix-mobile-data-008): module-level handle on the raw
+ * lanes' refresh door (see `ApiClient.refreshAccessToken`). The raw-fetch
+ * caller imports plain functions (`getApiBaseUrl`, `buildRequestHeaders`), so
+ * the seam is exported in the same shape — the module, not the class, is the
+ * public surface of this door.
+ */
+export const refreshAccessToken = (): Promise<string> =>
+  apiClient.refreshAccessToken();

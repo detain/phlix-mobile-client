@@ -19,7 +19,13 @@ jest.mock('axios', () => ({
 }));
 
 import { liveTvManager, isNotConfiguredError } from '../LiveTvManager';
-import apiClient, { getApiBaseUrl, buildRequestHeaders } from '../client';
+import apiClient, {
+  getApiBaseUrl,
+  buildRequestHeaders,
+  absolutizeApiPath,
+  refreshAccessToken,
+} from '../client';
+import { useConnectionSecurityStore } from '../../stores/useConnectionSecurityStore';
 import type { Channel, Program, Recording, SeriesRule } from '../../types/livetv';
 
 jest.mock('../client', () => ({
@@ -32,12 +38,25 @@ jest.mock('../client', () => ({
   },
   getApiBaseUrl: jest.fn(() => 'https://srv.example/api/v1'),
   buildRequestHeaders: jest.fn(async () => ({ Authorization: 'Bearer tok' })),
+  // S-data-22: the stream lane joins against the server root through the
+  // shared choke point (mock stands in for getServerRoot()+path) and takes its
+  // 401-refresh door through the shared seam (never re-implements it).
+  absolutizeApiPath: jest.fn((v: string) =>
+    v.startsWith('http') ? v : 'https://srv.example' + v,
+  ),
+  refreshAccessToken: jest.fn(async () => 'fresh-tok'),
 }));
 
 const mockedClient = apiClient as jest.Mocked<typeof apiClient>;
 const mockedGetApiBaseUrl = getApiBaseUrl as jest.MockedFunction<typeof getApiBaseUrl>;
 const mockedBuildHeaders = buildRequestHeaders as jest.MockedFunction<
   typeof buildRequestHeaders
+>;
+const mockedAbsolutize = absolutizeApiPath as jest.MockedFunction<
+  typeof absolutizeApiPath
+>;
+const mockedRefresh = refreshAccessToken as jest.MockedFunction<
+  typeof refreshAccessToken
 >;
 
 const sampleChannel: Channel = {
@@ -82,6 +101,10 @@ describe('LiveTvManager', () => {
     jest.clearAllMocks();
     mockedGetApiBaseUrl.mockReturnValue('https://srv.example/api/v1');
     mockedBuildHeaders.mockResolvedValue({ Authorization: 'Bearer tok' });
+    mockedAbsolutize.mockImplementation((v: string) =>
+      v.startsWith('http') ? v : 'https://srv.example' + v,
+    );
+    mockedRefresh.mockResolvedValue('fresh-tok');
   });
 
   // ── Channels ──
@@ -199,21 +222,35 @@ describe('LiveTvManager', () => {
   });
 
   // ── getChannelStreamUrl (manual fetch redirect resolve) ──
+  // S-data-22 (findings phlix-mobile-data-008/013): the Location is
+  // ABSOLUTIZED + scheme-allow-listed before the player sees it; the probe's
+  // bearer rides through the pinned buildRequestHeaders door (endpoint as pin
+  // target); a 401 goes through the shared refresh seam and retries once —
+  // every other outcome fails HONESTLY instead of relaying the admin-gated
+  // endpoint URL as if it were playable.
   describe('getChannelStreamUrl', () => {
     const endpoint = 'https://srv.example/api/v1/admin/livetv/channels/c1/stream';
+
+    /** Fake fetch replies (RN-style headers: get() answers by lowercase key). */
+    const reply = (init: { status?: number; location?: string | null }) => ({
+      status: init.status ?? 302,
+      headers: {
+        get: (k: string) =>
+          k.toLowerCase() === 'location' ? init.location ?? null : null,
+      },
+    });
+
+    beforeEach(() => {
+      useConnectionSecurityStore.getState().resetLanes();
+    });
 
     afterEach(() => {
       // @ts-expect-error -- cleanup the test-injected global
       delete global.fetch;
     });
 
-    it('resolves the Location header from a manual-redirect fetch', async () => {
-      const headers = new Map<string, string>([
-        ['location', 'https://tuner.local/hls/c1.m3u8'],
-      ]);
-      global.fetch = jest.fn(async () => ({
-        headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null },
-      })) as unknown as typeof fetch;
+    it('resolves an absolute http Location VERBATIM and passes the endpoint as the bearer pin target', async () => {
+      global.fetch = jest.fn(async () => reply({ location: 'https://tuner.local/hls/c1.m3u8' })) as unknown as typeof fetch;
 
       const url = await liveTvManager.getChannelStreamUrl('c1');
 
@@ -221,26 +258,101 @@ describe('LiveTvManager', () => {
         endpoint,
         expect.objectContaining({ method: 'GET', redirect: 'manual' })
       );
-      expect(mockedBuildHeaders).toHaveBeenCalled();
+      // data-013 leg: the raw lane asks for headers BOUND to the endpoint it
+      // is dialling (the pin check lives inside buildRequestHeaders now).
+      expect(mockedBuildHeaders).toHaveBeenCalledWith(endpoint);
       expect(url).toBe('https://tuner.local/hls/c1.m3u8');
     });
 
-    it('falls back to the endpoint URL when Location is missing (opaque redirect)', async () => {
-      global.fetch = jest.fn(async () => ({
-        headers: { get: () => null },
-      })) as unknown as typeof fetch;
+    it('absolutizes a server-relative Location through the shared S407 join', async () => {
+      global.fetch = jest.fn(async () => reply({ location: '/livetv/ch/c1/stream.m3u8' })) as unknown as typeof fetch;
 
       const url = await liveTvManager.getChannelStreamUrl('c1');
-      expect(url).toBe(endpoint);
+
+      expect(mockedAbsolutize).toHaveBeenCalledWith('/livetv/ch/c1/stream.m3u8');
+      expect(url).toBe('https://srv.example/livetv/ch/c1/stream.m3u8');
     });
 
-    it('falls back to the endpoint URL when fetch throws (network error)', async () => {
+    it('joins a protocol-relative Location with the server scheme', async () => {
+      global.fetch = jest.fn(async () => reply({ location: '//tuner.local/x' })) as unknown as typeof fetch;
+
+      const url = await liveTvManager.getChannelStreamUrl('c1');
+
+      expect(url).toBe('https://tuner.local/x');
+    });
+
+    it('refuses a foreign-scheme Location honestly (never demotes to a 404 stream)', async () => {
+      global.fetch = jest.fn(async () =>
+        reply({ location: 'file:///etc/passwd' }),
+      ) as unknown as typeof fetch;
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /refused scheme/,
+      );
+    });
+
+    it('rejects an opaque redirect (no readable Location) — the endpoint URL is NEVER handed to the player', async () => {
+      global.fetch = jest.fn(async () => reply({ location: null })) as unknown as typeof fetch;
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /no readable redirect/,
+      );
+    });
+
+    it('rejects a transport failure (network or stall) honestly', async () => {
       global.fetch = jest.fn(async () => {
         throw new Error('network down');
       }) as unknown as typeof fetch;
 
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /could not be reached/,
+      );
+    });
+
+    it('routes a probe 401 through the refresh seam and resolves on the retry', async () => {
+      const first = jest.fn(async () => reply({ status: 401, location: null }));
+      const second = jest.fn(async () =>
+        reply({ status: 302, location: 'https://tuner.local/hls/c1.m3u8' }),
+      );
+      let dial = 0;
+      global.fetch = jest.fn(async () => (dial++ === 0 ? first() : second())) as unknown as typeof fetch;
+
       const url = await liveTvManager.getChannelStreamUrl('c1');
-      expect(url).toBe(endpoint);
+
+      expect(mockedRefresh).toHaveBeenCalledTimes(1);
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(url).toBe('https://tuner.local/hls/c1.m3u8');
+    });
+
+    it('rejects when the 401 refresh itself fails — endpoint never relayed, no second dial', async () => {
+      global.fetch = jest.fn(async () => reply({ status: 401, location: null })) as unknown as typeof fetch;
+      mockedRefresh.mockRejectedValueOnce(new Error('refresh refused'));
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /refreshing it failed/,
+      );
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects honestly on a SECOND 401 after the refresh (no silent loop, no fallback)', async () => {
+      global.fetch = jest.fn(async () => reply({ status: 401, location: null })) as unknown as typeof fetch;
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /still rejected/,
+      );
+      expect(mockedRefresh).toHaveBeenCalledTimes(1);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('marks the sanitized URL on the liveTv connection-security lane (M-MOBILE-51)', async () => {
+      global.fetch = jest.fn(async () =>
+        reply({ location: 'http://tuner.lan/hls/c1.m3u8' }),
+      ) as unknown as typeof fetch;
+
+      await liveTvManager.getChannelStreamUrl('c1');
+
+      expect(useConnectionSecurityStore.getState().cleartext.liveTv).toBe(true);
     });
   });
 
