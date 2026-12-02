@@ -21,8 +21,15 @@ const PRESET_MINUTES = [15, 30, 45, 60, 90, 120];
 
 interface SleepTimerProps {
   visible: boolean;
-  /** Called when the user picks a duration (minutes > 0) or cancels (minutes = 0). */
+  /** Called when the user picks a duration (minutes > 0). */
   onSelect: (minutes: number) => void;
+  /**
+   * S-ui-09 (phlix-mobile-ui-012): 'Cancel Timer' routes here — a DISTINCT
+   * clear path that disarms the countdown without firing the terminal pause.
+   * It used to travel as `onSelect(0)` into startTimer's fire arm, so the
+   * button labelled "Cancel" paused the media it had just unscheduled.
+   */
+  onCancel: () => void;
   onClose: () => void;
 }
 
@@ -34,6 +41,7 @@ interface SleepTimerProps {
 export const SleepTimerMenu: React.FC<SleepTimerProps> = ({
   visible,
   onSelect,
+  onCancel,
   onClose,
 }) => {
   const sheetBottomPad = useSheetBottomPad(); // MOB-11
@@ -71,7 +79,9 @@ export const SleepTimerMenu: React.FC<SleepTimerProps> = ({
           <TouchableOpacity
             style={styles.cancelButton}
             onPress={() => {
-              onSelect(0);
+              // S-ui-09: distinct clear path. The old `onSelect(0)` landed in
+              // startTimer's fire arm and paused the media it unscheduled.
+              onCancel();
               onClose();
             }}
             accessibilityRole="button"
@@ -132,7 +142,14 @@ export const useSleepTimer = (onFire: () => void) => {
   const startTimer = (minutes: number) => {
     clearTimer();
     if (minutes <= 0) {
-      onFire();
+      // S-ui-09 (phlix-mobile-ui-012): a non-positive duration is a CANCEL,
+      // not an expiry. clearTimer() has already disarmed the interval and
+      // reset the countdown, and the terminal effect's still-armed-handle
+      // guard (MW-015) keeps that transition inert — so cancelling never
+      // dispatches the pause. The old arm called onFire() here, making the
+      // historic 'Cancel Timer' route (onSelect(0) → startTimer(0)) pause
+      // the media it had just unscheduled. Natural expiry fires ONLY from
+      // the transition effect below.
       return;
     }
     const total = minutes * 60;

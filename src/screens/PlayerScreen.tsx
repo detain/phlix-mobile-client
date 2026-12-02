@@ -423,7 +423,7 @@ const PlayerScreen: React.FC = () => {
 
   // ── P3-S4: Sleep Timer state ─────────────────────────────────────────────
   const [showSleepTimer, setShowSleepTimer] = useState(false);
-  const { remainingSeconds, startTimer } = useSleepTimer(() => {
+  const { remainingSeconds, startTimer, clearTimer } = useSleepTimer(() => {
     // Fire: pause playback when timer expires
     dispatchPlayerCommand(playerRef, 'pause');
     setIsPlaying(false);
@@ -1738,12 +1738,16 @@ const PlayerScreen: React.FC = () => {
         onClose={() => setShowQualityMenu(false)}
       />
 
-      {/* P3-S4: Sleep Timer picker */}
+      {/* P3-S4: Sleep Timer picker. S-ui-09 (phlix-mobile-ui-012): 'Cancel
+          Timer' rides the hook's clearTimer — a distinct path that disarms
+          the countdown WITHOUT firing the terminal pause; expiry is the only
+          route through the onFire callback. */}
       <SleepTimerMenu
         visible={showSleepTimer}
         onSelect={(minutes) => {
           startTimer(minutes);
         }}
+        onCancel={clearTimer}
         onClose={() => setShowSleepTimer(false)}
       />
     </View>

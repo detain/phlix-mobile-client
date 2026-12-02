@@ -60,6 +60,11 @@ describe('MW-014 — route params ride the global RootStackParamList', () => {
 });
 
 describe('MW-015 — sleep-timer terminal arm lives outside the state updater', () => {
+  // S-ui-09 (phlix-mobile-ui-066): the FAKE-TIMER BEHAVIORAL law now lives in
+  // src/components/player/__tests__/SleepTimer.test.tsx — cancel clears without
+  // firing, expiry fires once. These source pins stay as structural
+  // defense-in-depth (the regexes cannot see what behavior tests can), but any
+  // future question of "what does the timer DO" is answered by that file.
   const sleep = read('components', 'player', 'SleepTimer.tsx');
 
   // Slice out the interval callback body (from the handle assignment to the
