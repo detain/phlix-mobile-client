@@ -1256,6 +1256,16 @@ class SyncPlayService {
     this.stopSyncInterval();
     this.timeSync.reset();
     this.lastRoster.clear();
+    // Same re-anchor law as disconnect() (phlix-mobile-data-035): the server's
+    // onConnectionClose → removeMember drops our membership record on EVERY
+    // socket death, not just the explicit disconnect() — and auto-reconnect
+    // (network switch, killZombieSocket, background/foreground re-dial) all
+    // route through here. Without this line a paused viewer whose position
+    // equals the last frame sent on the DEAD socket would be swallowed by the
+    // movement gate forever after the re-dial, so the group never re-learns
+    // where this member is. (The time-throttle field needs no change; it
+    // self-expires.)
+    this.lastSentPositionMs = null;
     this.scheduleReconnect();
   }
 

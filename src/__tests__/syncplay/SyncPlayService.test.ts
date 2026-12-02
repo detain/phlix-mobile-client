@@ -2052,6 +2052,31 @@ describe('SyncPlayService - Membership continuity (C1/C3/C4/M9/M10)', () => {
       syncPlayService.noteLocalPosition(10_050);
       expect(syncFrames()).toBe(1);
 
+      // Socket-CLOSE arm (review S-data-18 r1): the auto-reconnect path
+      // (handleClose → scheduleReconnect → open — a network switch, a
+      // killZombieSocket, a background/foreground re-dial) is the OTHER
+      // socket-death route, and the server's onConnectionClose →
+      // removeMember forgets this member's position there too. The
+      // movement-gate baseline must therefore be cleared by handleClose as
+      // well: after the re-dial, the first same-position note must EMIT
+      // (red without `lastSentPositionMs = null` in handleClose()).
+      const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+      try {
+        MockWebSocket.simulateClose(); // dies on its own — no disconnect()
+        jest.advanceTimersByTime(750); // attempt-1 ceiling 1000 · ¾ (ladder law)
+        await pump();
+        expect(MockWebSocket.builds).toBe(3); // the auto-redial constructed a fresh socket
+        MockWebSocket.simulateOpen();
+
+        // Past the 2 s throttle window so the movement gate — not the
+        // time-throttle — is what the assertion exercises.
+        jest.advanceTimersByTime(2001);
+        syncPlayService.noteLocalPosition(10_050);
+        expect(syncFrames()).toBe(1); // same position, yet it re-anchors on the new socket
+      } finally {
+        randomSpy.mockRestore();
+      }
+
       syncPlayService.disconnect();
     } finally {
       jest.useRealTimers();
