@@ -74,7 +74,7 @@ security import cert.p12 -k ~/Library/Keychains/login.keychain
 cp your_profile.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/
 ```
 
-#### 4. Configure Xcode Signing
+#### 4. Archive and Export via the Xcode GUI
 
 1. Open `ios/PhlixMobile.xcworkspace` (created by `pod install` — only the `.xcodeproj` is committed) in Xcode
 2. Select the **PhlixMobile** scheme → **Product** → **Archive**
@@ -419,6 +419,6 @@ When you are ready to wire CI to sign builds automatically:
 
 ## Release Checklist
 
-Run through these rows before cutting each release, in addition to the signing steps above.
+Check the following before cutting each release, in addition to the signing steps above.
 
 - [ ] **Re-verify `relay.phlix.app` ownership.** The hub-relay lane builds its URL as `https://relay.phlix.app/relay/{serverId}` (see `src/store/hubStore.ts`, relay branch); that domain is an estate supply-chain pin. Confirm at each release that the domain is still registered to and controlled by the Phlix project (registrar/WHOIS record and DNS/TLS certificate issuer unchanged) before shipping, since a lapsed or transferred domain would receive relay traffic from every client built from that release.

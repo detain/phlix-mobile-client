@@ -12,7 +12,7 @@
 [![React Native](https://img.shields.io/badge/React%20Native-0.88-61dafb?logo=react&logoColor=white)](https://reactnative.dev/)
 [![Node](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 
-A cross-platform mobile application for media playback, built with React Native. Phlix connects to your Phlix server to provide a seamless experience for watching movies, TV shows, listening to music, and browsing photos.
+A cross-platform mobile application for media playback, built with React Native. Phlix connects to your Phlix server to provide a seamless experience for watching movies and TV shows, listening to music, and browsing photos.
 
 ## Project Overview
 
@@ -37,7 +37,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   is no in-app slider), and there is **no playback-speed control** yet.
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
-> **Background/lock-screen playback is iOS-only today.** The iOS player now activates a
+> **Background/lock-screen playback is iOS-only today.** The iOS player activates a
 > `.playback` `AVAudioSession` and the app declares `UIBackgroundModes =
 > [audio]`, so a "music in pocket" track keeps playing — and Picture in
 > picture is genuinely live there. Android has **no MediaSession /
@@ -47,7 +47,13 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 > The Android side is a feature-scale gap, not a configuration oversight.
 - **Subtitle Support**: Multiple subtitle tracks and audio tracks
 - **Quality Selection**: When a title falls back to on-demand transcoding (the direct file isn't natively playable), a quality menu in the player lets you pick **Auto** — native adaptive bitrate — or pin a specific resolution rung; the menu is hidden entirely for titles that play back directly. Your choice is remembered as your default for next time, and switching mid-playback resumes from where you left off instead of restarting.
-- **Search**: Global text search across all media types, plus an **advanced filter sheet** (filter by genre, content rating, and year range, and choose the sort field — name, year, rating, date added, or runtime — with an ascending/descending toggle). When browsing (no text query) with name sorting, an **A–Z jump rail** appears down the right edge so you can leap straight to titles starting with any letter (letters with no matches are greyed out); results page in as you scroll.
+- **Search**: Global text search across all media types, plus an **advanced
+  filter sheet**: filter by genre, content rating, and year range, and choose
+  the sort field — name, year, rating, date added, or runtime — with an
+  ascending/descending toggle. When browsing (no text query) with name
+  sorting, an **A–Z jump rail** appears down the right edge so you can leap
+  straight to titles starting with any letter (letters with no matches are
+  greyed out). Results page in as you scroll.
 - **User Preferences**: Customizable playback settings and app preferences
 - **App Language**: the interface is **English-only today** — every UI string
   ships in English and there is no in-app language switcher. Media *track*
@@ -83,13 +89,13 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 
 > **Quality selection pins by playlist URL, not by a native resolution cap.** Picking a rung swaps the player to that rung's own signed HLS media playlist (server-side, zero native code); `Auto` plays the full multi-variant master and lets the native player (AVPlayer/Media3 ExoPlayer) run its own adaptive bitrate. A native `maxResolution` prop — capping the resolution native ABR is allowed to pick on the `Auto`/master path — was evaluated and intentionally left out: it needs real iOS/Android track-selection code and is redundant with the pin (which already hard-caps resolution). It's a possible **future native-side enhancement**, not a limitation of the quality picker itself.
 
-> **Profiles are SELF-SERVICE (was: upstream gap, closed).** The server exposes the caller's own profile CRUD on `GET/POST /api/v1/profiles` and `GET/PUT/DELETE /api/v1/profiles/{profileId}` (plus `.../pin` set/unset/verify) behind plain auth — every signed-in account manages its own family profiles, no admin hat needed. Mobile's `ProfileManager` uses exactly these routes<!-- review M-MOBILE-07 -->; the admin-gated `/api/v1/admin/users/{userId}/profiles` route exists for administrative management of OTHER users and mobile does not call it. Activation is a separate `POST /api/v1/profiles/{id}/switch` that issues fresh session tokens — mobile's selection stays local (persisted profile id) until that flow is deliberately adopted.
+> **Profiles are SELF-SERVICE.** The server exposes the caller's own profile CRUD on `GET/POST /api/v1/profiles` and `GET/PUT/DELETE /api/v1/profiles/{profileId}` (plus `.../pin` set/unset/verify) behind plain auth — every signed-in account manages its own family profiles, no admin hat needed. Mobile's `ProfileManager` uses exactly these routes<!-- review M-MOBILE-07 -->; the admin-gated `/api/v1/admin/users/{userId}/profiles` route exists for administrative management of OTHER users and mobile does not call it. Activation is a separate `POST /api/v1/profiles/{id}/switch` that issues fresh session tokens — mobile's selection stays local (persisted profile id) until that flow is deliberately adopted.
 
 ### Admin Features
 
 The features below are available only to server administrator accounts (admin-gated; non-admins see no Admin section).
 
-- **Admin Dashboard**: Server administrators get a Settings → Admin → Dashboard showing now-playing sessions, top users, top media, per-library storage, and recent activity (admin-gated; non-admins see no Admin section).
+- **Admin Dashboard**: Server administrators get a Settings → Admin → Dashboard showing now-playing sessions, top users, top media, per-library storage, and recent activity.
 - **Admin Users**: Settings → Admin → Users lets administrators list accounts (filter by all/pending/active/disabled), approve/reject pending sign-ups, disable accounts, grant/revoke admin, reset a password (the freshly generated password is shown once), create and edit users, and delete accounts (the server's self / last-admin guard message is surfaced).
 - **Admin Libraries**: Settings → Admin → Libraries lets administrators add/edit/delete libraries (name, type, paths — with a **Browse…** server-side folder picker, `series_per_directory` for series), trigger Scan / Rescan / Match-metadata jobs with live progress (polled status, current path, percent), and review per-library scan history.
 - **Admin Plugins**: Settings → Admin → Plugins lets administrators manage server plugins from an **Installed | Catalog** view. Install a plugin from a URL (`https://` or `file://`), enable/disable installed plugins, edit a plugin's settings via a schema-driven form (secret fields are masked), and uninstall with confirmation. The Catalog tab browses configured catalog sources, lets you add or remove a source, and lists each catalog's available plugins.
@@ -98,7 +104,20 @@ The features below are available only to server administrator accounts (admin-ga
 - **Admin Backup**: Settings → Admin → Backup lets administrators list existing backups (label, size, created date), create a new backup (with an optional label), restore a backup (with a clear destructive confirmation — it overwrites the current database/config and may restart the server), delete a backup, and upload a backup to S3. An auto-backup **schedule** card lets you set the backup interval (days) and how many backups to retain.
 - **Admin Logs**: Settings → Admin → Logs is a server log viewer — pick a log file (or **All logs (merged)**) to tail it, choose how many lines to show (200/500/1000), see a "truncated" badge when the file is longer, and pull to refresh. Long lines scroll horizontally in a monospace view so nothing is clipped.
 - **Admin File Browser**: Settings → Admin → File Browser is a server-side directory browser (breadcrumb navigation, up-one-level, tap a folder to descend). It also serves as the **path picker** for libraries — when adding or editing a library, tap **Browse…** on the paths field to pick a folder on the server and have it filled in for you.
-- **Live TV / EPG / DVR (admin-gated)**: Server administrators get **Settings → Admin → Live TV** — a channel list (number/name/type) with a "now playing" current-program label drawn from the EPG, an expandable per-channel guide (programs with time ranges), a one-tap **Refresh guide** action, and tap-a-channel-to-watch (the stream URL is resolved, then the player plays it). A **Recordings** screen lists upcoming + all DVR recordings, schedules a recording from any upcoming program (picker modal), deletes a recording (with confirm), and lists series rules (read-only). Most servers have no tuner — when Live TV is not configured the screens show an Empty State titled "Live TV is not set up" with a setup hint ("This server has no tuner or Live TV configuration. Set up a tuner and EPG source on the server to use Live TV." on the guide screen; "This server has no tuner or DVR configuration." on Recordings) instead of a raw error.
+- **Live TV / EPG / DVR (admin-gated)**: Server administrators get
+  **Settings → Admin → Live TV** — a channel list (number/name/type) with a
+  "now playing" current-program label drawn from the EPG, an expandable
+  per-channel guide (programs with time ranges), a one-tap **Refresh guide**
+  action, and tap-a-channel-to-watch (the stream URL is resolved, then the
+  player plays it). A separate **Recordings** screen lists upcoming and all
+  DVR recordings, schedules a recording from any upcoming program (picker
+  modal), deletes a recording (with confirm), and lists series rules
+  (read-only). Most servers have no tuner: when Live TV is not configured,
+  the screens show an Empty State titled "Live TV is not set up" with a
+  setup hint ("This server has no tuner or Live TV configuration. Set up a
+  tuner and EPG source on the server to use Live TV." on the guide screen;
+  "This server has no tuner or DVR configuration." on Recordings) instead of
+  a raw error.
 
 > **Live TV is ADMIN-gated and a REACH feature.** Every route lives under `/api/v1/admin/livetv/*` (AdminMiddleware), and the server's Live TV route group is wrapped in try/catch ("not configured — silent ignore") and needs a configured tuner + EPG source. Mobile Live TV is therefore gated on `is_admin` (non-admins see "Admin access required") and treats 404/500 from these routes as "not configured". **There is NO user-facing Live TV route on the server** — add one upstream for true multi-user Live TV.
 >
@@ -179,7 +198,7 @@ Before you begin, ensure you have the following installed:
 - **Node.js** (v24 or later — matches `"engines": { "node": ">=24" }` and CI)
 - **npm** (11.5+ — the version bundled with Node 24.x; the `--allow-git=all` install flag below is an npm 11 feature, so older npm rejects the documented install command). The repo ships `package-lock.json` and CI installs
   with npm; **yarn** (v1.22.x or later) also works but installs floating —
-  there is no committed yarn lock to honor. It also ignores npm's
+  there is no committed yarn lock to honor. Yarn also ignores npm's
   **`overrides`** field: the transitive mitigations declared there
   (`glob`, `rimraf`, `compression`, `shell-quote`) silently do NOT apply on
   a plain yarn install, so a yarn install of this tree carries the
@@ -199,10 +218,10 @@ Before you begin, ensure you have the following installed:
   --project-directory=ios` (`ruby/setup-ruby` 3.3 with `bundler-cache`,
   `.github/workflows/build-ios.yml`); run exactly that form locally from
   the repo root. A global CocoaPods (Homebrew or `sudo gem install
-  cocoapods`) is not what the repo is built with — it floats off the pin
-  and drifts. The pin is not taste: `ios/Podfile.lock` was generated by
-  CocoaPods 1.17.0 (`COCOAPODS: 1.17.0` footer), and a pod off that
-  version rewrites that `COCOAPODS:` line, churning the very diff
+  cocoapods`) is not what the repo is built with, and using one is not
+  harmless: `ios/Podfile.lock` was generated by CocoaPods 1.17.0 (its
+  `COCOAPODS: 1.17.0` footer), and a different CocoaPods version rewrites
+  that footer on every `pod install` — spurious diffs in the very file
   `npm run check:podfile-lock` exists to protect.
 - **macOS** (required for iOS development)
 - **Apple Developer Account** (for device deployment)
@@ -319,7 +338,7 @@ The passkey authenticator is a native module on both platforms:
 - **iOS**: `ios/LocalPods/PhlixPlayer/PhlixWebAuthn.swift` + `PhlixWebAuthn.m`, built via the existing `PhlixPlayer` podspec (the podspec's source glob already picks up the new files; it only adds the `AuthenticationServices` framework). Uses `ASAuthorizationPlatformPublicKeyCredentialProvider` (iOS 15+).
 - **Android**: `android/app/src/main/java/com/phlixmobile/webauthn/PhlixWebAuthnModule.kt` + `PhlixWebAuthnPackage.kt` (registered in `MainApplication.kt`). Uses AndroidX Credential Manager, which requires the `androidx.credentials:credentials` and `:credentials-play-services-auth` dependencies (already added to `android/app/build.gradle`) and `compileSdk` 34+.
 
-The TypeScript surface is `src/native/types.ts` (`PhlixWebAuthnInterface`) wrapped by `src/native/PhlixWebAuthn.ts`. The bridge passes the server's WebAuthn options in as a JSON string and returns the authenticator's response as a JSON string; all base64url encoding/decoding happens natively. The wrapper is guarded so JavaScript and Jest run fine without the native module present (passkey UI is simply hidden).
+The TypeScript surface is `src/native/types.ts` (`PhlixWebAuthnInterface`) wrapped by `src/native/PhlixWebAuthn.ts`. The bridge passes the server's WebAuthn options in as a JSON string and returns the authenticator's response as a JSON string; on iOS the base64url encoding/decoding happens natively in Swift, while on Android Credential Manager works directly with the WebAuthn JSON and the bridge performs no base64url conversion. The wrapper is guarded so JavaScript and Jest run fine without the native module present (passkey UI is simply hidden).
 
 ## Building & Running
 
@@ -400,7 +419,9 @@ npx react-native run-android
 
 The root `package.json` `"version"` is **the single source of truth**<!-- reviews M-MOBILE-15 / M-MOBILE-25 -->:
 
-- Bump it with `npm version <patch|minor|major>` — one line changes.
+- Bump it with `npm version <patch|minor|major>` — that edits `package.json`
+  alone; Android then follows automatically (next item), while iOS needs four
+  literal pbxproj settings updated in the same commit (third item).
 - **Android**: `android/app/build.gradle` reads `package.json` at configure
   time; `versionName` is the version string and `versionCode` is derived
   semver-int-style (`major*1000000 + minor*1000 + patch`), so every bump
