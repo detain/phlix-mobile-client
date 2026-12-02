@@ -194,7 +194,11 @@ describe('M-MOBILE-46 family / MW-104 contrast law', () => {
       [
         'screens/AdminLibrariesScreen.tsx',
         'screens/AdminUsersScreen.tsx',
-        'screens/ParentalControlsScreen.tsx',
+        // 'screens/ParentalControlsScreen.tsx' CURED in S-ui-17
+        // (phlix-mobile-ui-054): its six placeholder inks rode the retired
+        // 666-gray (2.33 on the fill); the new colors.placeholderText token
+        // (#999, 4.69 — full AA) replaced them, so the survivor leaves the
+        // list by BEING cured, literal and all.
         // 'screens/PlayerScreen.tsx' CURED in wave w20 L8 (MW-123): its
         // placeholder ink rode the retired 666-gray; MW-104's own promoted
         // token (#888, floor-clearing) replaced it — the survivor left the

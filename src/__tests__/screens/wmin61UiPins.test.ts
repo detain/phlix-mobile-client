@@ -13,6 +13,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { contrastRatio } from '../../utils/textScalePolicy';
+import { colors } from '../../theme/tokens';
 
 const read = (rel: string): string =>
   fs.readFileSync(path.resolve(__dirname, '../../..', rel), 'utf8');
@@ -117,5 +119,84 @@ describe('M4/C1 — SyncPlayModal gated-join surface', () => {
     expect(source).toMatch(/hashGroupPassword\(roomPassword\)/);
     // create-with-gate: same carrier for the post-open WS join
     expect(source).toMatch(/hashGroupPassword\(password\)/);
+  });
+});
+
+// ── S-ui-17 (phlix-mobile-ui-052/054) — states announced, placeholders AA ──
+// Selected/toggled state used to live ONLY in style props (highlighted tab,
+// colored day-chip, active-row border + ✓) — a screen reader heard static
+// elements with no state. Separately, PC still rendered the convicted #666
+// placeholder ink (2.33:1 on the input fill) and Login's placeholders sat at
+// 3.77:1 — advisory-floor, not AA. The cure: an accessibilityState
+// annotation on every selectable/toggleable control in the named surfaces,
+// and one colors.placeholderText token (#999) whose contrast the app's own
+// WCAG math convicts at ≥4.5 on the darkest input grounds.
+describe('S-ui-17 — selected/toggled states announced to screen readers (phlix-mobile-ui-052)', () => {
+  it('ParentalControls tabs declare the tab role and carry selected state', () => {
+    const source = read('src/screens/ParentalControlsScreen.tsx');
+    expect(source).toMatch(/accessibilityRole="tab"/);
+    expect(source).toMatch(
+      /accessibilityState=\{\{ selected: activeTab === tab \}\}/
+    );
+  });
+
+  it('ParentalControls day chips announce membership; the schedule Switch announces checked', () => {
+    const source = read('src/screens/ParentalControlsScreen.tsx');
+    expect(source).toMatch(
+      /accessibilityState=\{\{ selected: scheduleForm\.daysOfWeek\.includes\(day\.value\) \}\}/
+    );
+    expect(source).toMatch(
+      /accessibilityState=\{\{ checked: scheduleForm\.isActive \}\}/
+    );
+  });
+
+  it('ServerSwitcher rows announce the active server (not just the ✓ glyph)', () => {
+    const source = read('src/components/ServerSwitcher.tsx');
+    expect(source).toMatch(/accessibilityState=\{\{ selected: isActive \}\}/);
+  });
+
+  it('Settings connection-mode options announce which mode is selected', () => {
+    const source = read('src/screens/SettingsScreen.tsx');
+    expect(source).toMatch(
+      /accessibilityState=\{\{ selected: connectionMode === 'direct' \}\}/
+    );
+    expect(source).toMatch(
+      /accessibilityState=\{\{ selected: connectionMode === 'relay' \}\}/
+    );
+  });
+
+  it('every named surface carries at least one accessibilityState announcement', () => {
+    for (const rel of [
+      'src/screens/ParentalControlsScreen.tsx',
+      'src/components/ServerSwitcher.tsx',
+      'src/screens/SettingsScreen.tsx',
+    ]) {
+      const lines = read(rel).split('\n').filter((l) => l.includes('accessibilityState'));
+      expect(lines.length).toBeGreaterThanOrEqual(1);
+    }
+  });
+});
+
+describe('S-ui-17 — placeholder ink meets AA contrast (phlix-mobile-ui-054)', () => {
+  it('the token is pinned and clears the AA meta floor on its real grounds', () => {
+    // Inputs sit on cardSurface #2d2d44 (PC modal sheets) or the darker
+    // inputBackground #1a1a1a (Login fields) — both measured, fill first:
+    // 4.69 and 6.11. The retired #888 sat at 3.77 on the fill (advisory
+    // floor only) and #666 at a convicted 2.33.
+    expect(colors.placeholderText).toBe('#999');
+    expect(contrastRatio(colors.placeholderText, '#2d2d44')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.placeholderText, '#1a1a1a')).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('ParentalControls placeholders left the convicted #666 for the token', () => {
+    const source = read('src/screens/ParentalControlsScreen.tsx');
+    expect(source).not.toContain('#666');
+    expect(source).toContain('placeholderTextColor={colors.placeholderText}');
+  });
+
+  it('Login placeholders left the sub-AA #888 for the token', () => {
+    const source = read('src/screens/LoginScreen.tsx');
+    expect(source).not.toMatch(/placeholderTextColor="#888"/);
+    expect(source).toContain('placeholderTextColor={colors.placeholderText}');
   });
 });

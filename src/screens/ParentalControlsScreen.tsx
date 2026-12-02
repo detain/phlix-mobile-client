@@ -24,6 +24,7 @@ import { parentalControlsManager } from '../api';
 import { apiErrorMessage } from '../api/client';
 import { SafeContainer } from '../components/layout';
 import ModalSheet from '../components/ui/ModalSheet'; // M-MOBILE-47
+import { colors } from '../theme/tokens'; // S-ui-17: AA placeholder ink
 // S-contracts-23: wire types come from @phlix/contracts (the former
 // src/types/parental.ts hand-copies are retired). ProfileStreamLimit is the
 // server's snake_case shape; the limit form below stays camelCase UI state,
@@ -339,6 +340,10 @@ const ParentalControlsScreen: React.FC = () => {
       key={tab}
       style={[styles.tab, activeTab === tab && styles.tabActive]}
       onPress={() => setActiveTab(tab)}
+      // S-ui-17 (phlix-mobile-ui-052): the highlight was the ONLY carrier of
+      // "which tab am I on" — screen readers heard a static element.
+      accessibilityRole="tab"
+      accessibilityState={{ selected: activeTab === tab }}
     >
       <Text style={[styles.tabText, activeTab === tab && styles.tabTextActive]}>
         {label}
@@ -455,7 +460,7 @@ const ParentalControlsScreen: React.FC = () => {
               <TextInput
                 style={styles.input}
                 placeholder="Schedule name"
-                placeholderTextColor="#666"
+                placeholderTextColor={colors.placeholderText}
                 value={scheduleForm.name}
                 onChangeText={(text) =>
                   setScheduleForm((prev) => ({ ...prev, name: text }))
@@ -468,7 +473,7 @@ const ParentalControlsScreen: React.FC = () => {
                   <TextInput
                     style={styles.input}
                     placeholder="HH:MM:SS"
-                    placeholderTextColor="#666"
+                    placeholderTextColor={colors.placeholderText}
                     value={scheduleForm.startTime}
                     onChangeText={(text) =>
                       setScheduleForm((prev) => ({ ...prev, startTime: text }))
@@ -480,7 +485,7 @@ const ParentalControlsScreen: React.FC = () => {
                   <TextInput
                     style={styles.input}
                     placeholder="HH:MM:SS"
-                    placeholderTextColor="#666"
+                    placeholderTextColor={colors.placeholderText}
                     value={scheduleForm.endTime}
                     onChangeText={(text) =>
                       setScheduleForm((prev) => ({ ...prev, endTime: text }))
@@ -500,6 +505,9 @@ const ParentalControlsScreen: React.FC = () => {
                         styles.dayButtonSelected,
                     ]}
                     onPress={() => toggleScheduleDay(day.value)}
+                    // S-ui-17: day membership was a fill-color-only cue.
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: scheduleForm.daysOfWeek.includes(day.value) }}
                   >
                     <Text
                       style={[
@@ -522,6 +530,8 @@ const ParentalControlsScreen: React.FC = () => {
                     setScheduleForm((prev) => ({ ...prev, isActive: value }))
                   }
                   trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                  // S-ui-17: explicit state announcement for the schedule toggle.
+                  accessibilityState={{ checked: scheduleForm.isActive }}
                 />
               </View>
 
@@ -571,7 +581,7 @@ const ParentalControlsScreen: React.FC = () => {
           <TextInput
             style={styles.tagInput}
             placeholder="Enter tag to block…"
-            placeholderTextColor="#666"
+            placeholderTextColor={colors.placeholderText}
             value={newTagInput}
             onChangeText={setNewTagInput}
             onSubmitEditing={addTag}
@@ -633,7 +643,7 @@ const ParentalControlsScreen: React.FC = () => {
             <TextInput
               style={styles.input}
               placeholder="1"
-              placeholderTextColor="#666"
+              placeholderTextColor={colors.placeholderText}
               keyboardType="number-pad"
               value={String(limitForm.maxConcurrentStreams)}
               onChangeText={(text) =>
@@ -648,7 +658,7 @@ const ParentalControlsScreen: React.FC = () => {
             <TextInput
               style={styles.input}
               placeholder="0"
-              placeholderTextColor="#666"
+              placeholderTextColor={colors.placeholderText}
               keyboardType="number-pad"
               value={
                 limitForm.maxTotalBandwidthKbps === null

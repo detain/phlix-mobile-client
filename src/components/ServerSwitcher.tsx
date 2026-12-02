@@ -99,6 +99,10 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
       <TouchableOpacity
         style={[styles.serverItem, isActive && styles.serverItemActive]}
         onPress={handleSwitchPress}
+        // S-ui-17 (phlix-mobile-ui-052): active-server state rode only the
+        // border highlight and the ✓ glyph — announce it like the mode rail
+        // (MW-102) does, so the row is heard selected, not just pressed.
+        accessibilityState={{ selected: isActive }}
       >
         <View style={styles.serverInfo}>
           <View

@@ -543,6 +543,11 @@ const SettingsScreen: React.FC = () => {
                         connectionMode === 'direct' && styles.modeOptionActive,
                       ]}
                       onPress={() => setConnectionMode('direct')}
+                      // S-ui-17 (phlix-mobile-ui-052): selected-mode cue was
+                      // color-only; the ServerSwitcher mode-rail idiom (MW-102)
+                      // carries the announcement.
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: connectionMode === 'direct' }}
                     >
                       <Text
                         style={[
@@ -559,6 +564,9 @@ const SettingsScreen: React.FC = () => {
                         connectionMode === 'relay' && styles.modeOptionActive,
                       ]}
                       onPress={() => setConnectionMode('relay')}
+                      // S-ui-17: see the direct option above.
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: connectionMode === 'relay' }}
                     >
                       <Text
                         style={[
