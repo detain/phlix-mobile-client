@@ -94,13 +94,14 @@ Alternatively, configure signing in the Xcode project directly:
 > configurations set `"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer"`
 > (a deprecated generic identity; `project.pbxproj:317,402`) and define **no
 > `DEVELOPMENT_TEAM` and no `CODE_SIGN_STYLE`** anywhere (greps: zero hits).
-> CI never exercises any of it (both `build-ios.yml` invocations pass
-> `CODE_SIGNING_ALLOWED=NO`, `:67,:141` — a compile gate only). So the first
-> real manual archive on your machine must explicitly set your team and your
-> distribution identity — leaving the committed values in place means
-> Xcode/codesign picks an identity that no longer exists on modern Apple
-> programs, which is exactly the "no profiles / identity not found" class
-> below.
+> CI never exercises any of it (all three `build-ios.yml` compile legs —
+> steps 'Build iOS (Debug)', 'Build iOS (Release)', 'Build iOS (Release,
+> device slice, unsigned)' — pass `CODE_SIGNING_ALLOWED=NO`; compile gates
+> only). So the first real manual archive on your machine must explicitly
+> set your team and your distribution identity — leaving the committed values
+> in place means Xcode/codesign picks an identity that no longer exists on
+> modern Apple programs, which is exactly the "no profiles / identity not
+> found" class below.<!-- S-mobile-once-47 -->
 
 #### 5. Build a Signed IPA (Manual)
 
@@ -296,14 +297,14 @@ keytool -genkey -v -storetype JKS \
 > block in `android/app/build.gradle:63-79` sets
 > `signingConfig signingConfigs.debug`, so `assembleRelease` emits an
 > installable, debug-signed **`app-release.apk`**, never an
-> `app-release-unsigned.apk`. What
-> `.github/workflows/build-android.yml:125-133` uploads is precisely the
-> debug-signed `app-release.apk` — an unsigned artifact never exists here.
+> `app-release-unsigned.apk`. What the 'Upload Release APK artifact' step in
+> `.github/workflows/build-android.yml` uploads is precisely the debug-signed
+> `app-release.apk` — an unsigned artifact never exists here.
 > The walkthrough below
 > therefore only applies AFTER you remove (or replace with your own
 > `signingConfigs.release`) that committed `signingConfig` line — otherwise
 > there is no unsigned artifact to sign and the steps operate on a file that
-> never appears.
+> never appears.<!-- S-mobile-once-47 -->
 
 #### 1. Build the Release APK
 
