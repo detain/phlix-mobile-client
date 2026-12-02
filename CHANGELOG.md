@@ -32,6 +32,29 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Added — monotonic version identity gate (fail-loud minor/patch >= 1000) + sideload keystore recipe docs (S-mobile-once-27, phlix-mobile-once-022/049) — 2026-12-06
+
+`src/__tests__/versionSync.test.ts` re-anchored to the monotonic
+version-identity law for sideload upgrades: the versionCode packing
+(`major*1_000_000 + minor*1_000 + patch`) reserves three decimal digits per
+band, so the previously unguarded derivation silently aliased stamps across
+bands — `1.0.1000` and `1.1.0` both packed to `1001000`, making the rolling
+`latest` APK indistinguishable for install-over. The gate now fails loud on
+minor/patch leaving the 0..999 band, on non-numeric or short cores, and on
+any derived code past Android's signed-32-bit versionCode ceiling; pins
+in-band strict ordering; and documents the prerelease policy band (a
+`-prerelease` suffix never moves the versionCode — a beta shares its core
+release's stamp, Android replaces equal codes cleanly, only a lower code is
+refused). `docs/signing.md` gains the truthful `KEYSTORE_*` env-driven
+signingConfig recipe (FILE/PASSWORD/ALIAS/KEY_PASSWORD contract,
+`$RUNNER_TEMP`-confined keystore, fail-loud on a partial set, debug-sign
+fallback) replacing the stale keystore.properties flow, plus a Release
+Checklist version-bump row tying every published artifact to a fresh in-band
+stamp. Honest scope: `android/app/build.gradle` is byte-unchanged (outside
+the step's lock set) — the recipe is documented, not yet wired, and the
+release build remains debug-signed until a follow-up lane lands the gradle
+half (recorded in the commit body as the one-line gradle follow-up).
+
 ### Fixed — retired link hex #0066cc cured to the @phlix/tokens daylight accent; JS/JSON artifacts made load-bearing by a new contract fixture (phlix-tokens-019, phlix-tokens-035) — 2026-11-27
 
 `src/theme/tokens.ts` `colors.link` carried the CON-23-retired hex
