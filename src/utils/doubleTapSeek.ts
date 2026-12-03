@@ -146,3 +146,86 @@ export function createTapController(deps: TapControllerDeps): TapController {
     },
   };
 }
+
+// ── S-mobile-once-55 (finding phlix-mobile-once-056): vertical edge swipes ──
+//
+// YouTube-style slide gestures on the player surface: a vertical drag in the
+// LEFT half adjusts screen brightness, one in the RIGHT half adjusts volume;
+// dragging UP increases, DOWN decreases, and a full-height drag spans the
+// full 0..1 range. The gesture family lives with the tap classifier on
+// purpose: same surface, same law (the classifier is pure so the behaviour
+// is unit-testable without a renderer — PlayerScreen only wires responses).
+//
+// Coexistence with the double-tap classifier above: a swipe is only CLAIMED
+// once the motion is vertical-dominant past VERTICAL_SWIPE_THRESHOLD_PX
+// (|dy| must also beat |dx| by SWIPE_AXIS_RATIO). Until then the gesture
+// surface does not take the responder, so plain taps and horizontal-dominant
+// drags keep their existing meaning (chrome toggle / never a seek fight).
+
+export const VERTICAL_SWIPE_THRESHOLD_PX = 20;
+/** |dy| must exceed |dx| × this factor for the drag to count as vertical. */
+export const SWIPE_AXIS_RATIO = 1.2;
+
+export type SwipeChannel = 'brightness' | 'volume';
+
+export interface VerticalSwipe {
+  channel: SwipeChannel;
+  /** Clamped 0..1 level for the channel at the current drag position. */
+  value: number;
+}
+
+/** Which channel a horizontal position controls: left half brightness, right half volume. */
+export function swipeChannel(startX: number, width: number): SwipeChannel {
+  return width > 0 && startX < width / 2 ? 'brightness' : 'volume';
+}
+
+/**
+ * Map a signed vertical delta onto a 0..1 level: dragging UP (negative dy)
+ * raises the level; a full-height drag spans the whole range. Quantised to
+ * hundredths so a live-prop re-render never churns sub-visible amounts.
+ */
+export function swipeValueFromDelta(
+  startValue: number,
+  dy: number,
+  height: number,
+): number {
+  if (!(height > 0)) {
+    return startValue;
+  }
+  const raw = Math.min(1, Math.max(0, startValue + -dy / height));
+  return Math.round(raw * 100) / 100;
+}
+
+/**
+ * Classify a responder drag against the swipe law. Returns null while the
+ * motion has not clearly gone vertical — the caller must not claim the
+ * responder until it does. `startX`/`startY` are the gesture origin (the
+ * first sample of the drag), `pageX`/`pageY` the current touch position,
+ * `width`/`height` the surface box, and `startValue` the channel's level at
+ * gesture start (0..1).
+ */
+export function classifyVerticalSwipe(args: {
+  startX: number;
+  startY: number;
+  pageX: number;
+  pageY: number;
+  width: number;
+  height: number;
+  startValue: number;
+}): VerticalSwipe | null {
+  const dx = args.pageX - args.startX;
+  const dy = args.pageY - args.startY;
+  if (Math.abs(dy) < VERTICAL_SWIPE_THRESHOLD_PX) {
+    return null;
+  }
+  if (Math.abs(dy) <= Math.abs(dx) * SWIPE_AXIS_RATIO) {
+    return null;
+  }
+  if (!(args.width > 0) || !(args.height > 0)) {
+    return null;
+  }
+  return {
+    channel: swipeChannel(args.startX, args.width),
+    value: swipeValueFromDelta(args.startValue, dy, args.height),
+  };
+}

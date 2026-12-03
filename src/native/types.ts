@@ -54,6 +54,28 @@ export interface PhlixPlayerViewProps {
 }
 
 /**
+ * S-mobile-once-55 (finding phlix-mobile-once-056): how the video fills the
+ * surface. These ARE the wire values for the staged `setVideoGravity`
+ * command — the native arms (S-mobile-once-55b) map them per platform:
+ * iOS AVPlayerLayerVideoGravity resizeAspect / resizeAspectFill / resize;
+ * Android Media3 AspectRatioFrameLayout RESIZE_MODE_FIT / RESIZE_MODE_ZOOM /
+ * RESIZE_MODE_FILL. NOTE(devices): like every other native rendering leg in
+ * this repo the visual result is UNTESTED in CI (no device/simulator build
+ * runs here); the JS wiring, typing, and roster law are what this program
+ * can prove.
+ */
+export type AspectMode = 'fit' | 'fill' | 'stretch';
+
+/** Selector order: the default first, then the two "zoom in" stances. */
+export const ASPECT_MODES: readonly AspectMode[] = ['fit', 'fill', 'stretch'];
+
+export const ASPECT_MODE_LABELS: Record<AspectMode, string> = {
+  fit: 'Fit screen',
+  fill: 'Fill screen',
+  stretch: 'Stretch',
+};
+
+/**
  * S-native-01 (findings mobile-native-001/029/030): the single honest
  * declaration of the player view's COMMAND surface. The retired
  * PhlixPlayerInterface declared NativeModule METHODS (play/pause/…/
@@ -107,6 +129,15 @@ export const PHLIX_PLAYER_COMMANDS = {
   // key the JS rails and both natives share. Out-of-range indices are ignored
   // view-side (a stale selection must never break a working player).
   setAudioTrack: 'setAudioTrack',
+  // S-mobile-once-55 (finding phlix-mobile-once-056) STAGES these two names
+  // ahead of their native arms — see PHLIX_PLAYER_PENDING_COMMANDS. Both take
+  // ONE argument: setBrightness a number 0..1 (screen-level override),
+  // setVideoGravity an AspectMode wire string ('fit' | 'fill' | 'stretch').
+  // S-mobile-once-55b lands the arms (iOS UIScreen.main.brightness +
+  // AVPlayerLayerVideoGravity; Android WindowManager screenBrightness +
+  // AspectRatioFrameLayout.RESIZE_MODE_*) and graduates both in one step.
+  setBrightness: 'setBrightness',
+  setVideoGravity: 'setVideoGravity',
 } as const;
 
 /** Every command name any supported bridge can receive. */
@@ -121,8 +152,15 @@ export type PhlixPlayerCommandName =
  * and its absence from both managers. A pending name graduates by MOVING out
  * of this list into the live expectations (and, once on both platforms, into
  * PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS) in the same step that lands its arms.
+ *
+ * Current roster: setBrightness + setVideoGravity, staged by S-mobile-once-55
+ * (finding phlix-mobile-once-056) with the native legs owned by the named
+ * companion step S-mobile-once-55b.
  */
-export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [];
+export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [
+  'setBrightness',
+  'setVideoGravity',
+];
 
 /**
  * Commands implemented on BOTH bridges (safe to dispatch unconditionally).

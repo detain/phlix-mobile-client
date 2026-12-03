@@ -1438,16 +1438,17 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
   }
 
   // Max crowded ONLINE state: ladder (quality pill) + SPEED pill
-  // (S-mobile-once-12) + subtitle rail (CC) + audio rail (🎧) + running
-  // sleep timer (countdown badge) + cast glyph + PiP = SEVEN simultaneous
-  // inline children in a grouped boot (the in-group SyncPlay pill rides its
-  // always-on layer since MW-117, not this row).
+  // (S-mobile-once-12) + ASPECT pill (S-mobile-once-55) + subtitle rail (CC) +
+  // audio rail (🎧) + running sleep timer (countdown badge) + cast glyph +
+  // PiP = EIGHT simultaneous inline children in a grouped boot (the in-group
+  // SyncPlay pill rides its always-on layer since MW-117, not this row).
   // The offline badge is EXCLUSIVE with the ladder by load path (a local
   // file never transcodes). S-mobile-once-16 joined the cluster (renders
   // whenever itemId is set — this fixture carries 'm-1'): UNGROUPED, the 👥
-  // entry replaces the pill's old seat, so eight-simultaneous inline is now
-  // REACHABLE (quality + speed + CC + audio + 👥 + sleep + PiP + cast) — the
-  // grouped boot this harness drives is the worst INLINE set it enumerates.
+  // entry replaces the pill's old seat, so nine-simultaneous inline is now
+  // REACHABLE (quality + speed + aspect + CC + audio + 👥 + sleep + PiP +
+  // cast) — the grouped boot this harness drives is the worst INLINE set it
+  // enumerates.
   async function bootMaxCrowding() {
     mockMarkerManager.getPlaybackInfo.mockResolvedValue(GOLDEN_PLAYBACK_INFO);
     mockSyncplayStore.currentGroup = {
@@ -1505,20 +1506,23 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
   // to erase it, which was the finding). The crowded group row kept its
   // five INLINE targets then; S-mobile-once-16 adds the cast glyph (renders
   // whenever itemId is set — this fixture supplies 'm-1'); S-mobile-once-12
-  // adds the SPEED pill (unconditional once the native rate arm exists), so
-  // the crowded group row carries SEVEN inline members at tip. The pill's
+  // adds the SPEED pill (unconditional once the native rate arm exists);
+  // S-mobile-once-55 adds the ASPECT pill (unconditional — the selector is
+  // session-state, its native arm graduates at 55b), so the crowded group
+  // row carries EIGHT inline members at tip. The pill's
   // pressable footprint stays asserted at its new home; nothing about the
   // non-shrink law or the press-handler law changed.
-  it('the crowded cluster renders seven inline targets (pill on its layer, MW-117; cast joins S-mobile-once-16; speed joins S-mobile-once-12), each pressable 44pt+', async () => {
+  it('the crowded cluster renders eight inline targets (pill on its layer, MW-117; cast joins S-mobile-once-16; speed joins S-mobile-once-12; aspect joins S-mobile-once-55), each pressable 44pt+', async () => {
     const h = await bootMaxCrowding();
     const { close, cluster } = barParts(h.host.tree);
 
-    // All seven inline members present (accessibility labels for the inline
+    // All eight inline members present (accessibility labels for the inline
     // JSX controls; component-reference identity for the row-mounted ones).
     const kids = (Array.isArray(cluster.props.children) ? cluster.props.children : [])
       .filter(isEl);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Video quality')).toBe(true);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Playback speed')).toBe(true);
+    expect(kids.some((k) => k.props.accessibilityLabel === 'Aspect ratio')).toBe(true);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Subtitles')).toBe(true);
     expect(kids.some((k) => k.props.accessibilityLabel === 'Audio tracks')).toBe(true);
     expect(kids.some((k) => k.type === SleepTimerDisplay)).toBe(true);
@@ -1530,7 +1534,7 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     // length equality locks the full enumeration so a future row change can
     // not silently skip this census again.
     expect(kids.some((k) => k.type === CastButton)).toBe(true);
-    expect(kids.length).toBe(7);
+    expect(kids.length).toBe(8);
     // The pill is NOT in the row any more — and the entry glyph must not
     // appear while in a room either (exactly one SyncPlay surface per state).
     expect(kids.some((k) => k.type === SyncPlayOverlay)).toBe(false);
@@ -1580,10 +1584,10 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
 
     // ZERO-Glyph structural minimum of one row (TEXT WIDTHS DELIBERATELY
     // EXCLUDED — the premise must not depend on font metrics):
-    // 6 inline 44 circles + overlay minWidth + sleep badge paddingH only.
+    // 7 inline 44 circles + overlay minWidth + sleep badge paddingH only.
     const oneRowMin =
       kids.length * (right.gap as number) - (right.gap as number) +
-      44 * 6 + // CC, audio, PiP, quality (minWidth 44), speed (S-mobile-once-12), cast (S-mobile-once-16)
+      44 * 7 + // CC, audio, PiP, quality (minWidth 44), speed (S-mobile-once-12), cast (S-mobile-once-16), aspect (S-mobile-once-55)
       80 + // SyncPlayOverlay minWidth
       10 * 2; // SleepTimerDisplay paddingHorizontal, no text
     const clusterBudgetAt = (w: number) => w - structural;
@@ -2726,5 +2730,193 @@ describe('PlayerScreen — S-mobile-once-12 playback speed sheet', () => {
     h.rerender();
     expect(pillLabel(h.host.tree)).toBe('2×');
     expect(findSheet(h.host.tree)!.props.selectedRate).toBe(2);
+  });
+});
+
+// S-mobile-once-55 (finding phlix-mobile-once-056): slide-gesture + aspect
+// selector JS surface. Same law as the speed-sheet suite above: jest.setup's
+// UIManager stub makes dispatchPlayerCommand a no-op, so NOTHING native is
+// observable here — the bridge truth (and the staged roster the two new
+// commands ride until S-mobile-once-55b graduates them) is pinned by
+// NativeAudioSelectionBoundary.test.ts. This suite owns the responder LAW
+// (what claims the gesture, what the live `volume` PROP does, what the
+// pending arms store + state) and the aspect selector wiring.
+describe('PlayerScreen — S-mobile-once-55 slide gestures + aspect selector', () => {
+  type ResponderEv = {
+    nativeEvent: { pageX: number; pageY: number; identifier: string };
+  };
+  const touch = (pageX: number, pageY: number, identifier = '0'): ResponderEv => ({
+    nativeEvent: { pageX, pageY, identifier },
+  });
+  const layoutEvent = (width: number, height: number) => ({
+    // The tests DRIVE the layout (no Dimensions dependence): the surface
+    // adopts these numbers for every later classification.
+    nativeEvent: { layout: { x: 0, y: 0, width, height } },
+  });
+
+  const surface = (tree: unknown): El | null =>
+    findEl(tree, (el) => el.props.testID === 'edgeGestureSurface');
+  const hudEl = (tree: unknown): El | null =>
+    findEl(tree, (el) => el.props.testID === 'gestureHud');
+  const noteEl = (tree: unknown): El | null =>
+    findEl(tree, (el) => el.props.testID === 'nativeNote');
+
+  const textOf = (node: unknown): string => {
+    if (typeof node === 'string') return node;
+    if (typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    if (isEl(node)) return textOf(node.props.children);
+    return '';
+  };
+
+  // The native element by structural shape (findPlayer's keying is identical);
+  // `.volume` is THE observable of the right-half gesture.
+  const nativeVolume = (tree: unknown): number | null => {
+    const player = findEl(
+      tree,
+      (el) => 'startPosition' in el.props && typeof el.props.onProgress === 'function',
+    );
+    return player ? (player.props.volume as number) : null;
+  };
+
+  // The aspect sheet is inline in PlayerScreen's own module (lock-set law)
+  // and unexported → unique prop shape: {visible, selected, onSelect} minus
+  // the pickers' `tracks` and the quality sheet's `options`.
+  const findAspectSheet = (tree: unknown): El | null =>
+    findEl(
+      tree,
+      (el) =>
+        'selected' in el.props &&
+        'visible' in el.props &&
+        !('tracks' in el.props) &&
+        !('options' in el.props) &&
+        typeof el.props.onSelect === 'function',
+    );
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  it('the gesture surface is a pure responder overlay — never a press handler', async () => {
+    const h = await bootDirectPlay();
+    const s = surface(h.host.tree);
+    expect(s).not.toBeNull();
+    expect(s!.props.onPress).toBeUndefined();
+    expect(s!.props.activeOpacity).toBeUndefined();
+    // Touch-start is NEVER claimed: a plain tap falls through to the chrome
+    // toggle below (the double-tap-seek law is untouched by the overlay).
+    expect((s!.props.onStartShouldSetResponder as () => boolean)()).toBe(false);
+  });
+
+  it('right-half vertical drag adjusts the LIVE volume prop and shows the HUD', async () => {
+    const h = await bootDirectPlay();
+    const s = surface(h.host.tree)!;
+    const claim = s.props.onMoveShouldSetResponder as (e: ResponderEv) => boolean;
+    const grant = s.props.onResponderGrant as (e: ResponderEv) => void;
+    const move = s.props.onResponderMove as (e: ResponderEv) => void;
+    const release = s.props.onResponderRelease as (e: ResponderEv) => void;
+
+    (s.props.onLayout as (e: unknown) => void)(layoutEvent(400, 800));
+    expect(nativeVolume(h.host.tree)).toBe(1); // the hardcoded 1.0 is now the DEFAULT
+
+    // First sample seeds the origin and does NOT claim; 60px down in the
+    // right half is vertical-dominant → the overlay takes the responder.
+    expect(claim(touch(300, 700))).toBe(false);
+    expect(claim(touch(300, 760))).toBe(true);
+
+    // The grant applies the current position: drag DOWN lowers (1 − 60/800
+    // quantised to hundredths = 0.93), and the HUD rides the right side.
+    grant(touch(300, 760));
+    h.rerender();
+    expect(nativeVolume(h.host.tree)).toBe(0.93);
+    expect(textOf(hudEl(h.host.tree))).toContain('🔊');
+    expect(textOf(hudEl(h.host.tree))).toContain('93%');
+
+    move(touch(300, 820)); // dy=120 → 0.85
+    h.rerender();
+    expect(nativeVolume(h.host.tree)).toBe(0.85);
+    expect(textOf(hudEl(h.host.tree))).toContain('85%');
+
+    release(touch(300, 820));
+    h.rerender();
+    expect(nativeVolume(h.host.tree)).toBe(0.85);
+    // Volume rides the LIVE prop — nothing pending, so NO named refusal:
+    expect(noteEl(h.host.tree)).toBeNull();
+  });
+
+  it('left-half vertical drag drives brightness behind the staged guard — named refusal, value remembered', async () => {
+    const h = await bootDirectPlay();
+    const s = surface(h.host.tree)!;
+    const claim = s.props.onMoveShouldSetResponder as (e: ResponderEv) => boolean;
+    const grant = s.props.onResponderGrant as (e: ResponderEv) => void;
+    const release = s.props.onResponderRelease as (e: ResponderEv) => void;
+
+    (s.props.onLayout as (e: unknown) => void)(layoutEvent(400, 800));
+    expect(claim(touch(100, 700))).toBe(false); // seed
+    expect(claim(touch(100, 760))).toBe(true); // left half → brightness channel
+
+    grant(touch(100, 760));
+    h.rerender();
+    // The first drag adopts the mid-range baseline (0.5) — no native read
+    // exists to seed from — so 0.5 − 60/800 = 0.425 → quantised 0.43.
+    expect(textOf(hudEl(h.host.tree))).toContain('🔅');
+    expect(textOf(hudEl(h.host.tree))).toContain('43%');
+    // Brightness is NOT the volume channel: the live prop must stay untouched.
+    expect(nativeVolume(h.host.tree)).toBe(1);
+
+    release(touch(100, 760));
+    h.rerender();
+    // The staged arm refuses while setBrightness is pending (jest can't see
+    // the dispatch either way — the LAW observable here is the honest note
+    // and that the gesture completed without throwing).
+    expect(noteEl(h.host.tree)).not.toBeNull();
+    expect(textOf(noteEl(h.host.tree))).toContain('native brightness arm');
+  });
+
+  it('sub-threshold and horizontal-dominant drags never claim — taps and rails keep their meaning', async () => {
+    const h = await bootDirectPlay();
+    const s = surface(h.host.tree)!;
+    const claim = s.props.onMoveShouldSetResponder as (e: ResponderEv) => boolean;
+
+    (s.props.onLayout as (e: unknown) => void)(layoutEvent(400, 800));
+    expect(claim(touch(300, 700))).toBe(false); // seed
+    expect(claim(touch(305, 715))).toBe(false); // dy=15 < threshold
+    expect(claim(touch(400, 730))).toBe(false); // dx=100 vs dy=30: horizontal
+
+    h.rerender();
+    expect(nativeVolume(h.host.tree)).toBe(1); // nothing was applied
+    expect(hudEl(h.host.tree)).toBeNull();
+  });
+
+  it('the aspect pill opens the sheet; a pick stores the mode, marks the pill, and states the staged refusal', async () => {
+    const h = await bootDirectPlay();
+    const sheet = () => findAspectSheet(h.host.tree)!;
+    const pill = () => findButton(h.host.tree, 'Aspect ratio')!;
+    const activeArm = () => (pill().props.style as unknown[])[1];
+
+    // 'fit' is today's IMPLICIT native behavior → the default session value
+    // cannot disagree with the bridge; the sheet is mounted-but-hidden.
+    expect(sheet().props.visible).toBe(false);
+    expect(sheet().props.selected).toBe('fit');
+    expect(activeArm()).toBe(false); // inactive tint at default
+    expect(noteEl(h.host.tree)).toBeNull();
+
+    (pill().props.onPress as () => void)();
+    h.rerender();
+    expect(sheet().props.visible).toBe(true);
+
+    (sheet().props.onSelect as (m: string) => void)('fill');
+    h.rerender();
+    expect(sheet().props.visible).toBe(false); // a pick dismisses (SpeedMenu law)
+    expect(sheet().props.selected).toBe('fill');
+    expect(activeArm()).not.toBe(false); // active tint marks the non-default stance
+    expect(noteEl(h.host.tree)).not.toBeNull();
+    expect(textOf(noteEl(h.host.tree))).toContain('video-gravity');
+
+    (sheet().props.onSelect as (m: string) => void)('fit');
+    h.rerender();
+    expect(sheet().props.selected).toBe('fit');
+    expect(activeArm()).toBe(false);
   });
 });

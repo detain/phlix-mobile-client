@@ -14,6 +14,9 @@
 // selectMediaOption on the audible AVMediaSelectionGroup
 // (AVAsset select(_:in:)) and Android Media3 setTrackSelectionOverride —
 // so the name is now LIVE on both managers, the pending roster is empty,
+// (S-mobile-once-55 re-staged setBrightness/setVideoGravity ahead of the
+// companion native step S-mobile-once-55b — the roster pins below carry the
+// CURRENT truth, not this 10b-era sentence),
 // the cross-platform set is seven, PlayerScreen dispatches the switch
 // (keyed by the wire's per-type ordinal `index`, never the DB-uuid `id`),
 // and the AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE refusal is retired with it.
@@ -266,12 +269,12 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     // no third category, nothing invented silently.
     expect(declared).toEqual([...new Set([...onBridges, ...pending])].sort());
 
-    // The pending roster graduated empty: every declared name is live on
-    // both bridges. A future command staged AHEAD of its arms must re-enter
-    // PHLIX_PLAYER_PENDING_COMMANDS (and the cross-platform/ios-only rosters
-    // it gates) — reddening this equality is the tripwire for any name that
-    // goes typed-but-unimplemented without the honest roster entry.
-    expect(pending).toEqual([]);
+    // The pending roster is NOT empty at tip: S-mobile-once-55 (finding
+    // phlix-mobile-once-056) RE-STAGED setBrightness + setVideoGravity ahead
+    // of their arms (owned by S-mobile-once-55b). A staged name that
+    // graduates without being retired here reddens the declared-equality
+    // tripwire above; a half-landed name reddens the absence loop below.
+    expect([...pending].sort()).toEqual(['setBrightness', 'setVideoGravity']);
     // ...and a pending name must NOT be half-live: absent from both managers
     // (vacuously true on an empty roster; the mechanism stays pinned).
     for (const command of pending) {
@@ -331,13 +334,32 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     for (const command of dispatched) {
       expect(nativeAccepted.has(command)).toBe(true);
       expect(typedSurface.has(command)).toBe(true);
-      // A typed name that is still PENDING must not ship as a call site —
-      // the roster is empty since graduation; the law stays for future names.
+      // A typed name that is still PENDING must not ship as a raw call site.
+      // The roster now carries the S-mobile-once-55 staged pair
+      // (setBrightness/setVideoGravity); they are dispatched ONLY through
+      // dispatchStagedPlayerCommand with the typed map (never a quoted
+      // literal here), whose roster guard makes a pending send impossible —
+      // pinned structurally below.
       expect(PHLIX_PLAYER_PENDING_COMMANDS).not.toContain(command);
     }
     // Graduated law (inverts the pre-10b zero-audio rule): the ONE
     // audio-selection-ish name JS dispatches is the live setAudioTrack.
     expect(dispatched.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual(['setAudioTrack']);
+    // S-mobile-once-55 structural pins: the staged pair rides ONLY the roster-
+    // guarded helper, referenced through the typed map. A raw quoted-literal
+    // dispatch of a pending name would have been caught by the loop above;
+    // these pins keep the GUARDED route honest too (the helper must consult
+    // the roster before dispatching, and both call-sites must use it).
+    expect(screenSrc).toMatch(
+      /const dispatchStagedPlayerCommand[\s\S]{0,500}PHLIX_PLAYER_PENDING_COMMANDS\.includes\(command\)[\s\S]{0,80}return false/,
+    );
+    expect(screenSrc).toMatch(
+      /dispatchStagedPlayerCommand\(\s*playerRef,\s*PHLIX_PLAYER_COMMANDS\.setBrightness,/,
+    );
+    expect(screenSrc).toMatch(
+      /dispatchStagedPlayerCommand\(\s*playerRef,\s*PHLIX_PLAYER_COMMANDS\.setVideoGravity,/,
+    );
+    expect(screenSrc).not.toMatch(/dispatchPlayerCommand\([^,]+,\s*'set(Brightness|VideoGravity)'/);
     // The switch rides the ORDINAL join key (wire `index` — the value the
     // server's media_a{index}.m3u8 rendition numbering speaks), never the
     // DB-uuid `id` the manifest never contains.
