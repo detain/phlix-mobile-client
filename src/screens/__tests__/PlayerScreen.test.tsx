@@ -33,7 +33,7 @@
 import { AUTO_QUALITY } from '@phlix/contracts';
 import fs from 'node:fs';
 import nodePath from 'node:path';
-import { Alert as RNAlert, Platform as RNPlatform } from 'react-native';
+import { Alert as RNAlert, Animated as RNAnimated, Platform as RNPlatform } from 'react-native';
 import type { AudioTrack, SubtitleTrack } from '../../types/playback';
 import { SubtitleTrackList } from '../../components/player/SubtitleTrackList';
 import { AudioTrackList } from '../../components/player/AudioTrackList';
@@ -2127,6 +2127,88 @@ describe('PlayerScreen — M-MOBILE-44 r2 persistent progress rail', () => {
   });
 });
 
+// ── S-ui-36 / phlix-mobile-ui-057: the auto-hide fade completion race ─────
+// hideControls used to setShowControls(false) unconditionally at fade end.
+// A user tap that re-reveals the chrome WHILE a fade is still in flight was
+// then revoked by that stale completion — the UI yanked back out from under
+// the finger. The cure is the generation token (same idiom as the screen's
+// playbackNotifGenRef): showControlsTemporarily voids in-flight fades, and
+// hideControls' completion acts only while its captured generation is still
+// current. Under jest, RN's Animated is AnimatedMock and timing().start(cb)
+// fires cb synchronously — no physical fade window exists to race against.
+// These arms intercept Animated.timing and hold each completion in a queue,
+// so the native timeline (fade A mid-flight, tap starts overlapping fade B,
+// A completes, tap reveals, stale B completes last) becomes deterministic.
+// RED at parent on the final reveal assertion.
+describe('PlayerScreen — S-ui-36 auto-hide fade completion cannot revoke a reveal', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    delete mockReporterRouteParams.streamUrl;
+    delete mockReporterRouteParams.liveTitle;
+  });
+
+  const AUTO_HIDE_MS = 3000;
+
+  // Same structural finders as the M-MOBILE-44 r2 arms: the video surface is
+  // the only activeOpacity={1} pressable, and its onPress drives toggleControls
+  // through the tap controller.
+  const videoToggle = (tree: unknown) =>
+    findEl(
+      tree,
+      (el) => el.props.activeOpacity === 1 && typeof el.props.onPress === 'function',
+    );
+  const overlayOf = (tree: unknown) =>
+    findEl(tree, (el) => el.props.testID === 'controlsOverlay');
+
+  it('a fade started before a re-reveal must not hide the chrome afterwards (RED at parent)', async () => {
+    const fades: Array<(end?: unknown) => void> = [];
+    jest.spyOn(RNAnimated, 'timing').mockImplementation((() => ({
+      start: (cb?: (end?: unknown) => void) => {
+        if (cb) fades.push(cb);
+      },
+    })) as never);
+
+    const h = await bootDirectPlay();
+    jest.useFakeTimers();
+    pressPlayPause(h.host.tree); // playing: the 3s auto-hide arms
+    h.rerender();
+    const baseline = fades.length; // other chrome animations unaffected/absent
+
+    // t=3000: auto-hide starts fade A; chrome still marked shown — its own
+    // completion is what flips that, and we are holding it.
+    jest.advanceTimersByTime(AUTO_HIDE_MS);
+    expect(fades).toHaveLength(baseline + 1);
+
+    // Tap while A is in flight: state-wise the chrome is still shown, so the
+    // toggle path starts a SECOND fade B on the same value — this overlap is
+    // the race. (Pins the precondition itself, parent and cure alike.)
+    (videoToggle(h.host.tree)!.props.onPress as () => void)();
+    h.rerender();
+    expect(fades).toHaveLength(baseline + 2);
+
+    // A completes: chrome goes down — legitimate, nothing has re-revealed yet.
+    fades[baseline]({ finished: true });
+    h.rerender();
+    expect(overlayOf(h.host.tree)).not.toBeNull();
+    expect(overlayOf(h.host.tree)!.props.pointerEvents).toBe('none');
+
+    // The user taps again: reveal. The cure voids B at this instant.
+    (videoToggle(h.host.tree)!.props.onPress as () => void)();
+    h.rerender();
+    expect(overlayOf(h.host.tree)!.props.pointerEvents).toBe('box-none');
+
+    // B's stale completion now lands — AFTER the reveal it must be inert.
+    // At parent this setShowControls(false): the just-revealed chrome is
+    // revoked (the pre-fix bug), reddening this assertion.
+    fades[baseline + 1]({ finished: true });
+    h.rerender();
+    expect(overlayOf(h.host.tree)!.props.pointerEvents).toBe('box-none');
+  });
+});
+
 // ── M-MOBILE-01 (review mobile__casualgamer #1): the "Autoplay" toggle ────
 // Used to be persisted, rendered, and read by NOTHING while the screen
 // hardcoded autoPlay={true} on the native view — settings theater. The
@@ -2601,6 +2683,56 @@ describe('PlayerScreen — P5-S5 w36L4: denials surface a code-keyed Alert', () 
   it('status gating holds: stream.limit_exceeded under a 403 status fires nothing', async () => {
     await bootWithStreamUrlFailure(403, { error: 'whatever', code: 'stream.limit_exceeded' });
     expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  // ── S-ui-36 / phlix-mobile-ui-051: the Alert must not dismiss into the
+  // bare placeholder. Pre-cure the access arms returned after Alert.alert
+  // with error left null, so once the dialog was accepted the user stood in
+  // the raw 'Video Player (Native module required)' placeholder. The cure
+  // seeds setError(accessError.message) BEFORE the Alert; these arms pin the
+  // rendered outcome (RED at parent: no ErrorView, placeholder present).
+
+  const errorViewEl = (tree: unknown): El | null =>
+    findEl(tree, (el) => el.type === ErrorView);
+
+  // The placeholder Text renders its copy as a JSX children ARRAY
+  // ('Video Player', '\n', …), so match fragments across both shapes.
+  const placeholderEl = (tree: unknown): El | null => {
+    const hunt = (node: unknown): El | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = hunt(child);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (!isEl(node)) return null;
+      const kids: unknown = node.props.children;
+      const flat = Array.isArray(kids) ? kids.filter((k) => typeof k === 'string').join('') : typeof kids === 'string' ? kids : '';
+      if (flat.includes('Video Player')) return node;
+      return hunt(kids);
+    };
+    return hunt(tree);
+  };
+
+  it('S-ui-36: a 403 access denial leaves the ERROR UI on screen, not the placeholder (RED at parent)', async () => {
+    mockPlaybackManager.getStreamUrl.mockRejectedValue(axiosLike(403, SERVER_403_BODY));
+    const h = await bootDirectPlay();
+    await flush();
+    expect(alertSpy).toHaveBeenCalledWith(...ACCESS_ALERT_ARGS);
+    const ev = errorViewEl(h.host.tree);
+    expect(ev).not.toBeNull();
+    expect(ev!.props.message).toBe(ACCESS_ALERT_ARGS[1]);
+    expect(placeholderEl(h.host.tree)).toBeNull();
+  });
+
+  it('S-ui-36: a 429 limit denial on the transcode arm leaves the ERROR UI, not the placeholder (RED at parent)', async () => {
+    const h = await bootWithPrepareFailure(429, SERVER_429_BODY);
+    expect(alertSpy).toHaveBeenCalledWith(...LIMIT_ALERT_ARGS);
+    const ev = errorViewEl(h.host.tree);
+    expect(ev).not.toBeNull();
+    expect(ev!.props.message).toBe(LIMIT_ALERT_ARGS[1]);
+    expect(placeholderEl(h.host.tree)).toBeNull();
   });
 });
 

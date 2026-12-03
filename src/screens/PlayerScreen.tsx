@@ -666,6 +666,9 @@ const PlayerScreen: React.FC = () => {
 
   const controlsOpacity = useRef(new Animated.Value(1)).current;
   const hideControlsTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // S-ui-36 (phlix-mobile-ui-057): generation token for the chrome fade —
+  // see showControlsTemporarily/hideControls for the race this voids.
+  const hideControlsGeneration = useRef(0);
   const playerRef = useRef<any>(null);
 
   // S-mobile-once-12 (finding phlix-mobile-once-012): playback speed.
@@ -1177,6 +1180,10 @@ const PlayerScreen: React.FC = () => {
       // P5-S5: Check for access-schedule / stream-limit errors first.
       const accessError = detectAccessStreamError(err);
       if (accessError) {
+        // S-ui-36 (phlix-mobile-ui-051): land the friendly message in the
+        // error UI too — without this the Alert dismisses into the raw
+        // "Video Player (Native module required)" placeholder behind it.
+        setError(accessError.message);
         Alert.alert('Playback error', accessError.message, [
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);
@@ -1323,6 +1330,9 @@ const PlayerScreen: React.FC = () => {
       // P5-S5: Check for access-schedule / stream-limit errors first.
       const accessError = detectAccessStreamError(err);
       if (accessError) {
+        // S-ui-36 (phlix-mobile-ui-051): same law as the loadPlaybackInfo
+        // arm — the Alert must not dismiss into the bare placeholder.
+        setError(accessError.message);
         Alert.alert('Playback error', accessError.message, [
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);
@@ -1389,16 +1399,30 @@ const PlayerScreen: React.FC = () => {
   });
 
   const showControlsTemporarily = () => {
+    // S-ui-36 (phlix-mobile-ui-057): token the in-flight fade BEFORE touching
+    // the value. stopAnimation() synchronously fires the running timing's
+    // start-callback with {finished:false} (TimingAnimation.stop), so the
+    // generation bump must come first — it makes that stale completion a
+    // no-op instead of an immediate re-hide of the chrome we just revealed.
+    hideControlsGeneration.current += 1; // void any in-flight fade (W-07 idiom)
+    controlsOpacity.stopAnimation();
     setShowControls(true);
     controlsOpacity.setValue(1);
   };
 
   const hideControls = () => {
+    const generation = hideControlsGeneration.current;
     Animated.timing(controlsOpacity, {
       toValue: 0,
       duration: 300,
       useNativeDriver: true,
-    }).start(() => setShowControls(false));
+    }).start(() => {
+      // A re-show bumped the token while this fade was in flight: the tap
+      // owns the outcome, not this stale completion.
+      if (hideControlsGeneration.current === generation) {
+        setShowControls(false);
+      }
+    });
   };
 
   const toggleControls = () => {
