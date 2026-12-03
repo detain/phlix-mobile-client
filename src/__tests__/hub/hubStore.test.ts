@@ -8,6 +8,8 @@
 // src/__tests__/hub/hubStore.test.ts
 import {
   useHubStore,
+  hubSessionAccessLapsed,
+  healLapsedHubSession,
   __resetHubHydrationForTests,
 } from '../../store/hubStore';
 import * as HubAuthService from '../../hub/HubAuthService';
@@ -690,10 +692,42 @@ describe('hubStore', () => {
         expect(useHubStore.getState().session).toBeNull();
       });
 
-      it('discards an expired envelope (expiresAt <= now) instead of restoring it', async () => {
+      it('refreshes an expired envelope first and sweeps only when the refresh proves death', async () => {
+        // S-data-08 (finding phlix-mobile-data-004): MOB-52 is now
+        // refresh-BEFORE-discard. A hub answer that proves the pair is dead
+        // (4xx) keeps the old sweep — nothing is restored, the marker and the
+        // vault are both dropped, and no roster wire is spent.
         arm({ session: { ...mockSession, expiresAt: Math.floor(Date.now() / 1000) - 5 } });
+        mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(
+          Object.assign(new Error('Request failed with status code 401'), {
+            isAxiosError: true,
+            response: { status: 401 },
+          })
+        );
         await useHubStore.getState().loadPersistedState();
+        expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledWith(
+          'https://hub.example.com',
+          mockSession.refreshToken
+        );
         expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+        expect(useHubStore.getState().session).toBeNull();
+        expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+        expect(await secureStorage.getHubAccessToken()).toBeNull();
+      });
+
+      it('sweeps an expired foreign-host blob with NO refresh leg (MOB-8 pin precedes the wire)', async () => {
+        // S-data-08 ordering teeth: the revive posts the refresh token to the
+        // hub, so it may only ever run for a blob that PASSED the pin check.
+        arm({
+          hubUrl: 'https://evil.example.net',
+          session: { ...mockSession, expiresAt: Math.floor(Date.now() / 1000) - 5 },
+        });
+        mockedHubAuthService.hubAuthService.refresh.mockResolvedValue({
+          ...mockSession,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        });
+        await useHubStore.getState().loadPersistedState();
+        expect(mockedHubAuthService.hubAuthService.refresh).not.toHaveBeenCalled();
         expect(useHubStore.getState().session).toBeNull();
         expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
       });
@@ -781,6 +815,9 @@ describe('hubStore', () => {
       const state = useHubStore.getState();
       expect(state.error).toBe('Network error');
       expect(state.isLoading).toBe(false);
+      // S-data-08: only a hub-REJECTED credential (401) earns a heal wire — a
+      // plain transport failure must never spend the refresh token.
+      expect(mockedHubAuthService.hubAuthService.refresh).not.toHaveBeenCalled();
     });
 
     // MW-022 (review mobile__exploiter #5): fetchServers used to surface the
@@ -1836,5 +1873,326 @@ describe('hub/session blob-vault commit-marker sweeps (S-data-11)', () => {
     await expect(authManager.getCurrentUser()).resolves.toBeNull();
 
     expect(await secureStorage.getAccessToken()).toBe('acc-s');
+  });
+});
+
+// ============================================================================
+// S-data-08 (finding phlix-mobile-data-004): the hub access-token refresh path
+// is WIRED. Before this step refreshHubSession had zero production callers and
+// MOB-52 discarded an expired envelope on sight — a device that slept past
+// expiry lost the pair even though the refresh token was still valid. Now:
+//   - boot (loadPersistedState) attempts a refresh BEFORE discarding: a live
+//     revive rewrites vault-then-marker and hydration proceeds; a 4xx-class
+//     death keeps the old sweep; a transport-class blip DEFERS (nothing swept,
+//     nothing committed, next read retries). The MOB-8 pin precedes the wire,
+//     so a foreign-host blob never sees the refresh token.
+//   - roster 401 (fetchServers) heals once and replays.
+//   - the relay lane (HubRelayConsumer) fires the single-flight heal on a null
+//     mint paired with a lapsed store stamp, and re-arms on foreground.
+//   - refreshHubSession is single-flight (concurrent heals ride one leg) and
+//     classifies before disposing (the S-data-20 estate law, twin-shaped).
+// Runs last in the file on purpose — like S-data-11 its vault seeding cannot
+// leak into the law suites above, and its beforeEach pins every input.
+// ============================================================================
+describe('hub access-token refresh wiring (S-data-08)', () => {
+  const keychainMock = jest.requireMock('react-native-keychain') as {
+    __resetKeychainMock: () => void;
+  };
+
+  const pastExpiresAt = () => Math.floor(Date.now() / 1000) - 5;
+  const futureExpiresAt = () => Math.floor(Date.now() / 1000) + 3600;
+
+  // Healthy sanitized marker whose advertised access token has LAPSED.
+  const expiredMarker = () =>
+    JSON.stringify({
+      hubUrl: 'https://hub.example.com',
+      session: { expiresAt: pastExpiresAt(), userId: 'user-123', displayName: 'ada' },
+      activeServerId: 'server-2',
+      connectionMode: 'relay',
+    });
+
+  const warmSession = (expiresAt: number) => ({
+    accessToken: 'hub-access-token',
+    refreshToken: 'hub-refresh-token',
+    expiresAt,
+    userId: 'user-123',
+  });
+
+  // The hub's answer deliberately OMITS displayName — the MW-025 keep-old law
+  // must carry 'ada' (from the marker) across the revive.
+  const revivedSession = (expiresAt: number) => ({
+    accessToken: 'new-access',
+    refreshToken: 'new-refresh',
+    expiresAt,
+    userId: 'user-123',
+  });
+
+  const unauthorized = () =>
+    Object.assign(new Error('Request failed with status code 401'), {
+      isAxiosError: true,
+      response: { status: 401 },
+    });
+
+  const transportBlip = () =>
+    Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' });
+
+  const rosterServer = [
+    {
+      serverId: 'server-2',
+      serverName: 'Other Server',
+      version: '0.9.0',
+      status: 'online' as const,
+      hostname: 'https://192.168.1.101:32400',
+    },
+  ];
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    __resetHubHydrationForTests();
+    useHubStore.setState({
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      connectionMode: 'direct',
+      effectiveServerUrl: '',
+      serverGeneration: 0,
+      isLoading: false,
+      error: null,
+    });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
+    (AsyncStorage.removeItem as jest.Mock).mockResolvedValue(undefined);
+    // Boot resolves the JWT pair vault-first; every case starts from a
+    // pinned, live vault pair under the lapsed marker. Tripwire below keeps
+    // the seeding honest.
+    await secureStorage.storeHubTokens(
+      'hub-access-token',
+      'hub-refresh-token',
+      'https://hub.example.com'
+    );
+    expect(await secureStorage.getHubAccessToken()).toBe('hub-access-token');
+  });
+
+  const markerWrites = () =>
+    (AsyncStorage.setItem as jest.Mock).mock.calls.filter(
+      ([key]) => key === 'phlix_hub_session'
+    );
+
+  it('boot revives an expired envelope whose refresh token is still live', async () => {
+    // MOB-52 refresh-BEFORE-discard, happy path: a valid pair is PRESERVED,
+    // not discarded. Vault is rewritten first, marker last (S-data-11 order).
+    const expiresAt = futureExpiresAt();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(expiredMarker());
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValue(revivedSession(expiresAt));
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    const state = useHubStore.getState();
+    expect(state.session).toEqual({ ...revivedSession(expiresAt), displayName: 'ada' });
+    expect(await secureStorage.getHubAccessToken()).toBe('new-access');
+    expect(await secureStorage.getHubRefreshToken()).toBe('new-refresh');
+    expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith('phlix_hub_session');
+
+    const writes = markerWrites();
+    expect(writes.length).toBeGreaterThanOrEqual(1);
+    const payload = writes[writes.length - 1][1] as string;
+    // The marker stays token-free (S447 hygiene) and carries the NEW expiry.
+    expect(payload).not.toContain('new-access');
+    expect(payload).not.toContain('new-refresh');
+    expect(payload).toContain(String(expiresAt));
+    expect(payload).toContain('"displayName":"ada"');
+
+    expect(mockedHubAuthService.hubAuthService.listServers).toHaveBeenCalledWith(
+      'https://hub.example.com',
+      expect.objectContaining({ accessToken: 'new-access' })
+    );
+  });
+
+  it('boot DEFERS on a transport blip: nothing swept, nothing committed, next read retries', async () => {
+    // A network-class refresh failure proves NOTHING about the credential.
+    // Sweeping would discard a possibly-fine pair; committing a stale stamp
+    // would re-hydrate a lapsed session. The honest answer is a clean retry.
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(expiredMarker());
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(transportBlip());
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(useHubStore.getState().session).toBeNull();
+    expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith('phlix_hub_session');
+    expect(markerWrites()).toHaveLength(0);
+    // The vault pair survived untouched — the retry has something to spend.
+    expect(await secureStorage.getHubAccessToken()).toBe('hub-access-token');
+
+    const expiresAt = futureExpiresAt();
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValue(revivedSession(expiresAt));
+    await useHubStore.getState().loadPersistedState();
+    expect(useHubStore.getState().session?.accessToken).toBe('new-access');
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('boot sweeps on a death-class refresh answer (4xx) — marker and vault both drop', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(expiredMarker());
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(unauthorized());
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledWith(
+      'https://hub.example.com',
+      'hub-refresh-token'
+    );
+    expect(useHubStore.getState().session).toBeNull();
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+    expect(await secureStorage.getHubAccessToken()).toBeNull();
+    // The pair is dead — no roster wire is spent on it.
+    expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+  });
+
+  it('refreshHubSession: concurrent heals ride ONE wire (single-flight memo)', async () => {
+    // Two triggers at the same instant (e.g. a mint failure and a foreground
+    // wake) must NOT double-POST /auth/refresh: token rotation kills the
+    // second leg and a false death would sign the user out of a live pair.
+    const expiresAt = futureExpiresAt();
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(pastExpiresAt()) });
+    let release!: (value: ReturnType<typeof revivedSession>) => void;
+    mockedHubAuthService.hubAuthService.refresh.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      })
+    );
+
+    const first = useHubStore.getState().refreshHubSession();
+    const second = useHubStore.getState().refreshHubSession();
+    release(revivedSession(expiresAt));
+    await Promise.all([first, second]);
+
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledTimes(1);
+    expect(useHubStore.getState().session).toEqual({
+      ...revivedSession(expiresAt),
+      displayName: undefined,
+    });
+  });
+
+  it('refreshHubSession: a transport-class failure KEEPS the session (no sign-out)', async () => {
+    // S-data-20 twin law: blips prove nothing. The session must stand for the
+    // next dial/ladder rung to try through — only the error propagates.
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(transportBlip());
+
+    await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow('Network Error');
+
+    expect(useHubStore.getState().session?.accessToken).toBe('hub-access-token');
+    expect(mockedHubAuthService.hubAuthService.signOut).not.toHaveBeenCalled();
+  });
+
+  it('refreshHubSession: a 4xx answer disposes the pair (death leg unchanged, fail-closed)', async () => {
+    // The pinned plain-Error death legs elsewhere in this file stay green
+    // through the classifier (shapeless throw = fail-closed); this is the
+    // explicit HTTP-shape leg.
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(unauthorized());
+
+    await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow(
+      'Request failed with status code 401'
+    );
+
+    expect(useHubStore.getState().session).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetchServers: a roster 401 heals once and REPLAYS with the revived pair', async () => {
+    // Mid-life expiry between boot and use: the hub rejected the access
+    // token we presented — refresh and retry the SAME roster once.
+    const expiresAt = futureExpiresAt();
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.listServers
+      .mockRejectedValueOnce(unauthorized())
+      .mockResolvedValue(rosterServer);
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValue(revivedSession(expiresAt));
+
+    await useHubStore.getState().fetchServers();
+
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledTimes(1);
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledWith(
+      'https://hub.example.com',
+      'hub-refresh-token'
+    );
+    const rosterCalls = (mockedHubAuthService.hubAuthService.listServers as jest.Mock).mock.calls;
+    expect(rosterCalls).toHaveLength(2);
+    expect(rosterCalls[1][1]).toEqual(expect.objectContaining({ accessToken: 'new-access' }));
+    expect(useHubStore.getState().session?.accessToken).toBe('new-access');
+    expect(useHubStore.getState().servers).toEqual(rosterServer);
+  });
+
+  it('fetchServers: a 401 with a DEAD refresh surfaces the original error and the sign-out', async () => {
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.listServers.mockRejectedValueOnce(unauthorized());
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(unauthorized());
+
+    await expect(useHubStore.getState().fetchServers()).rejects.toThrow(
+      'Request failed with status code 401'
+    );
+
+    // The heal disposed the pair; no replay is attempted on a dead credential.
+    expect(useHubStore.getState().session).toBeNull();
+    expect(useHubStore.getState().error).not.toBeNull();
+    expect(mockedHubAuthService.hubAuthService.listServers).toHaveBeenCalledTimes(1);
+  });
+
+  it('healLapsedHubSession: no session → false, no wire spent', async () => {
+    await expect(healLapsedHubSession()).resolves.toBe(false);
+    expect(hubSessionAccessLapsed()).toBe(false);
+    expect(mockedHubAuthService.hubAuthService.refresh).not.toHaveBeenCalled();
+  });
+
+  it('healLapsedHubSession: fresh session → false (blips are the ladder, not the store)', async () => {
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    await expect(healLapsedHubSession()).resolves.toBe(false);
+    expect(hubSessionAccessLapsed()).toBe(false);
+    expect(mockedHubAuthService.hubAuthService.refresh).not.toHaveBeenCalled();
+  });
+
+  it('healLapsedHubSession: lapsed session + live refresh → true, pair revived', async () => {
+    const expiresAt = futureExpiresAt();
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(pastExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValue(revivedSession(expiresAt));
+
+    await expect(healLapsedHubSession()).resolves.toBe(true);
+    expect(useHubStore.getState().session?.accessToken).toBe('new-access');
+  });
+
+  it('healLapsedHubSession: lapsed session + death-class refresh → false, pair disposed', async () => {
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(pastExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(unauthorized());
+
+    await expect(healLapsedHubSession()).resolves.toBe(false);
+    expect(useHubStore.getState().session).toBeNull();
+  });
+
+  it('source pin: the heal triggers are WIRED in production paths (never dead code again)', () => {
+    // finding phlix-mobile-data-004 was exactly "the refresh path exists but
+    // nothing calls it". Pin the call sites at source level.
+    const consumer = fs.readFileSync(
+      path.resolve(__dirname, '../../syncplay/HubRelayConsumer.ts'),
+      'utf8'
+    );
+    // Two trigger LEGS: the null-mint arm and the foreground re-arm. The mint
+    // leg counts twice because hubRelay's MW-122 sync fast-path contract
+    // forbids deferring a plain-token connect, so the wrapper arms the heal
+    // on BOTH mint shapes (Promise result and plain result).
+    expect(consumer.match(/hubSessionAccessLapsed\(\)/g)).toHaveLength(3);
+    expect(consumer.match(/void healLapsedHubSession\(\);/g)).toHaveLength(3);
+
+    const store = fs.readFileSync(
+      path.resolve(__dirname, '../../store/hubStore.ts'),
+      'utf8'
+    );
+    expect(store).toContain('hubAuthService.refresh(hubUrl, hydrated.refreshToken)');
+    expect(store).toContain('await get().refreshHubSession()');
   });
 });

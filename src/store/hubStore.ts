@@ -117,6 +117,54 @@ function buildSanitizedHubBlob(
   });
 }
 
+/**
+ * S-data-08 (finding phlix-mobile-data-004): refresh-death taxonomy for the
+ * HUB credential pair, a deliberate TWIN of the server lane's private
+ * `refreshProvesDeath` (S-data-20, src/api/client.ts). The two refresh paths
+ * protect different credentials and must never share a catch, so the shape is
+ * duplicated here rather than exported from client.ts. A 4xx answer from
+ * /auth/refresh proves the rotation was refused (expired/revoked refresh
+ * token) — the pair is dead and must be disposed. A transport-class failure
+ * (no HTTP answer at all: down network, timeout) proves NOTHING about the
+ * credential — the pair may still be valid, so it is kept and a later attempt
+ * can succeed. Anything with neither shape (a local throw) fails closed as
+ * death, preserving the pinned legacy behavior.
+ */
+const HUB_TRANSPORT_ERROR_CODES = new Set(['ERR_NETWORK', 'ETIMEDOUT', 'ECONNABORTED']);
+
+function hubRefreshProvesDeath(refreshError: unknown): boolean {
+  const shaped = refreshError as { response?: { status?: number }; code?: string };
+  if (shaped.response) {
+    const status = shaped.response.status;
+    return typeof status === 'number' && status >= 400 && status < 500;
+  }
+  if (typeof shaped.code === 'string' && HUB_TRANSPORT_ERROR_CODES.has(shaped.code)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * S-data-08: the one wire signal that arms the roster heal — the hub answered
+ * 401, i.e. it rejected the access token we presented mid-life.
+ */
+function hubApiProvesUnauthorized(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } }).response?.status;
+  return status === 401;
+}
+
+/**
+ * S-data-08: single-flight memo for `refreshHubSession`. Three heal triggers
+ * (roster 401, relay-mint lapse, foreground re-arm) can fire inside the same
+ * tick, and every uncoalesced heal POSTs /auth/refresh with the SAME rotating
+ * refresh token: a hub that rotates accepts the first leg and refuses the
+ * replayed second — a 4xx, which `hubRefreshProvesDeath` reads as death —
+ * signing the device out although the first heal just succeeded. In-repo
+ * precedents: `ApiClient.refreshPromise` (server lane) and S-data-13
+ * `inFlightMint` (relay lane).
+ */
+let hubRefreshInFlight: Promise<void> | null = null;
+
 export const useHubStore = create<HubState>((set, get) => {
   /**
    * The M-MOBILE-18 switch law in one place: when the active-server identity
@@ -243,33 +291,59 @@ export const useHubStore = create<HubState>((set, get) => {
   },
 
   refreshHubSession: async () => {
-    const { hubUrl, session } = get();
-    if (!hubUrl || !session) {
-      throw new Error('Not signed in to Hub.');
+    // S-data-08: concurrent heals ride ONE leg (see hubRefreshInFlight).
+    const inFlight = hubRefreshInFlight;
+    if (inFlight !== null) {
+      return inFlight;
     }
+    const flight = (async () => {
+      const { hubUrl, session } = get();
+      if (!hubUrl || !session) {
+        throw new Error('Not signed in to Hub.');
+      }
 
+      try {
+        const newSession = await hubAuthService.refresh(hubUrl, session.refreshToken);
+        // MW-025: the current hub answers refresh through the SAME
+        // createAuthResponse leg, so the display name rides along natively. If
+        // an older hub's envelope omits the user row, keep the label the device
+        // already knew — the identity behind these tokens has not moved.
+        const merged: HubSession =
+          newSession.displayName === undefined && session.displayName !== undefined
+            ? { ...newSession, displayName: session.displayName }
+            : newSession;
+        set({ session: merged });
+        // S-data-12: same user → idempotent no-op (rotation must not drop the
+        // cache); a hub answer naming a different user is an identity move.
+        setHubRelayIdentity(merged.userId);
+        await persistSession(hubUrl, merged, get().activeServerId);
+      } catch (err) {
+        // S-data-08 (finding phlix-mobile-data-004): classify BEFORE disposing.
+        // A 4xx (or a shapeless local throw, fail-closed) proves the pair is
+        // dead — sign out. A transport-class failure proves nothing about the
+        // credential: the session STANDS (the next dial may mint through) and
+        // only the error propagates to the trigger that healed.
+        if (hubRefreshProvesDeath(err)) {
+          // Refresh token expired — sign out. S-data-09: the old arm flung
+          // sign-out's promise (the interface lied about `void`, so floating
+          // was invisible). It is awaited now, with the teardown failure
+          // swallowed — the original refresh error must stay the reason the
+          // caller sees.
+          await get().signOutOfHub().catch(() => undefined);
+        }
+        throw err;
+      }
+    })();
+    hubRefreshInFlight = flight;
+    // S-data-08: mirrors the ApiClient.refreshPromise shape — the flight is
+    // awaited (so a rejection is always consumed by a rider, never floating)
+    // and the memo clears in `finally` for every outcome.
     try {
-      const newSession = await hubAuthService.refresh(hubUrl, session.refreshToken);
-      // MW-025: the current hub answers refresh through the SAME
-      // createAuthResponse leg, so the display name rides along natively. If
-      // an older hub's envelope omits the user row, keep the label the device
-      // already knew — the identity behind these tokens has not moved.
-      const merged: HubSession =
-        newSession.displayName === undefined && session.displayName !== undefined
-          ? { ...newSession, displayName: session.displayName }
-          : newSession;
-      set({ session: merged });
-      // S-data-12: same user → idempotent no-op (rotation must not drop the
-      // cache); a hub answer naming a different user is an identity move.
-      setHubRelayIdentity(merged.userId);
-      await persistSession(hubUrl, merged, get().activeServerId);
-    } catch (err) {
-      // Refresh token expired — sign out. S-data-09: the old arm flung
-      // sign-out's promise (the interface lied about `void`, so floating was
-      // invisible). It is awaited now, with the teardown failure swallowed —
-      // the original refresh error must stay the reason the caller sees.
-      await get().signOutOfHub().catch(() => undefined);
-      throw err;
+      return await flight;
+    } finally {
+      if (hubRefreshInFlight === flight) {
+        hubRefreshInFlight = null;
+      }
     }
   },
 
@@ -281,7 +355,28 @@ export const useHubStore = create<HubState>((set, get) => {
 
     set({ isLoading: true, error: null });
     try {
-      const servers = await hubAuthService.listServers(hubUrl, session);
+      let servers: HubServer[];
+      try {
+        servers = await hubAuthService.listServers(hubUrl, session);
+      } catch (err) {
+        // S-data-08 (finding phlix-mobile-data-004): the roster-401 heal
+        // trigger. The hub rejected the access token we presented (mid-life
+        // expiry, revoked session, hub restart) — refresh once and replay the
+        // roster with the revived pair. Any other error falls through to the
+        // display arm unchanged.
+        if (!hubApiProvesUnauthorized(err)) {
+          throw err;
+        }
+        await get().refreshHubSession();
+        const current = get().session;
+        if (current === null) {
+          // The heal disposed the pair (death-class sign-out) — surface the
+          // original 401; the store already reads signed-out and the UI
+          // routes on `session`, not on this error.
+          throw err;
+        }
+        servers = await hubAuthService.listServers(hubUrl, current);
+      }
       set({ servers, isLoading: false });
     } catch (err) {
       set({
@@ -407,13 +502,11 @@ export const useHubStore = create<HubState>((set, get) => {
             userId: envelope.userId,
             displayName: typeof envelope.displayName === 'string' ? envelope.displayName : undefined,
           };
-          // MOB-52: an expired access envelope is DISCARDED, never restored
-          // (it used to hydrate a dead session and ride it to the hub).
-          if (envelope.expiresAt <= Math.floor(Date.now() / 1000)) {
-            await AsyncStorage.removeItem(HUB_STORAGE_KEY);
-            await secureStorage.clearHubTokens();
-            return;
-          }
+          // MOB-52: an expired access envelope used to be DISCARDED here,
+          // sight-unseen (it rode a dead session to the hub). S-data-08 moved
+          // the check BELOW the MOB-8 pin gate: the revive arm under the
+          // `hydrated` construction refreshes before discarding, and the pin
+          // must screen the blob before any refresh token rides to a hub.
           // Resolve the JWT pair: vault first. A pre-vault blob carries
           // them in plaintext inside `session` — migrate on first read
           // (secure-write BEFORE the sanitized blob replaces it, the
@@ -489,7 +582,7 @@ export const useHubStore = create<HubState>((set, get) => {
               return;
             }
           }
-          const hydrated: HubSession = {
+          let hydrated: HubSession = {
             accessToken,
             refreshToken,
             expiresAt: envelope.expiresAt,
@@ -497,6 +590,47 @@ export const useHubStore = create<HubState>((set, get) => {
             ...(typeof envelope.displayName === 'string' &&
               envelope.displayName !== '' && { displayName: envelope.displayName }),
           };
+          // S-data-08 (finding phlix-mobile-data-004): MOB-52 REFRESH-BEFORE-
+          // DISCARD. The old arm above swept an expired envelope on the spot,
+          // so a device that merely slept past `expiresAt` — while its refresh
+          // token stayed valid — had to re-authenticate every cold boot. This
+          // arm runs only after the MOB-8 pin gate above has passed: the pin
+          // precedes the wire, so a foreign-host blob is swept with NO refresh
+          // leg and the pair can only ever ride to the hub that minted it. On
+          // success the vault pair is rewritten FIRST and the sanitized marker
+          // LAST (S-data-11 order law) using the LOCAL `connectionMode` — the
+          // store has not committed yet, so `persistSession()` would stamp it
+          // with the pre-boot mode. Death-class failure keeps the legacy
+          // sweep; transport-class failure DEFERS: nothing swept, nothing
+          // committed, and the memo is re-armed explicitly (the early return
+          // skips the `deferred` tail below — same law as the outer catch) so
+          // the next read retries the revive.
+          if (hydrated.expiresAt <= Math.floor(Date.now() / 1000)) {
+            try {
+              const fresh = await hubAuthService.refresh(hubUrl, hydrated.refreshToken);
+              hydrated =
+                fresh.displayName === undefined && hydrated.displayName !== undefined
+                  ? { ...fresh, displayName: hydrated.displayName }
+                  : fresh;
+              await secureStorage.storeHubTokens(
+                hydrated.accessToken,
+                hydrated.refreshToken,
+                hubUrl
+              );
+              await AsyncStorage.setItem(
+                HUB_STORAGE_KEY,
+                buildSanitizedHubBlob(hubUrl, hydrated, activeServerId, connectionMode)
+              );
+            } catch (reviveError) {
+              if (hubRefreshProvesDeath(reviveError)) {
+                await AsyncStorage.removeItem(HUB_STORAGE_KEY);
+                await secureStorage.clearHubTokens();
+                return;
+              }
+              hubHydration = null;
+              return;
+            }
+          }
           // S-data-10 (finding phlix-mobile-data-020): the roster fetch used
           // to sit inside the outer try BEFORE the only set() — an offline
           // cold boot threw with hubUrl/session/tokens fully validated on
@@ -665,6 +799,41 @@ async function persistSession(
     HUB_STORAGE_KEY,
     buildSanitizedHubBlob(hubUrl, session, activeServerId, connectionMode)
   );
+}
+
+/**
+ * S-data-08 (finding phlix-mobile-data-004): the ONE predicate every
+ * automated heal trigger asks before spending a refresh leg. It exists
+ * because the relay `RelayTokenProvider` is deliberately status-transparent
+ * (it never throws and hides the HTTP status — a null mint is equally a dead
+ * JWT or a transient blip): pairing the null with the store's own expiry stamp
+ * tells them apart for free. Lapsed stamp → the dead-credential case the
+ * dial ladder can never heal on its own; fresh stamp → a blip, and the
+ * capped retry legs already own the recovery.
+ */
+export function hubSessionAccessLapsed(): boolean {
+  const session = useHubStore.getState().session;
+  return session !== null && session.expiresAt <= Math.floor(Date.now() / 1000);
+}
+
+/**
+ * S-data-08: fire-and-forget heal entry point for the non-error callers
+ * (relay-mint lapse, foreground re-arm). NEVER throws: after a death-class
+ * failure the pair is already disposed through `signOutOfHub` and after a
+ * transport blip the session stands for the next dial/ladder rung to retry,
+ * so both read `false` to the trigger — which owns no recovery path of its
+ * own. `true` means a revived pair just committed through the store, and the
+ * hub-store subscriptions (relay re-sync, screens) fire on their own.
+ */
+export function healLapsedHubSession(): Promise<boolean> {
+  if (!hubSessionAccessLapsed()) {
+    return Promise.resolve(false);
+  }
+  return useHubStore
+    .getState()
+    .refreshHubSession()
+    .then(() => true)
+    .catch(() => false);
 }
 
 // Re-export for convenience
