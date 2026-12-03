@@ -19,6 +19,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     private static let kError = "PhlixDownloadError"
     private static let kPaused = "PhlixDownloadPaused"
 
+    // phlix-mobile-native-006: The background-session identifier must be one
+    // stable string — iOS names it in the
+    // application(_:handleEventsForBackgroundURLSession:completionHandler:)
+    // relaunch call, and re-adopting finished tasks after a relaunch means
+    // rebuilding a session with EXACTLY this identifier. Both the lazy
+    // `session` below and the AppDelegate trampoline are bound to this const.
+    static let sessionIdentifier = "com.phlix.mobile.downloader"
+
     // phlix-mobile-native-017: iOS PROGRESS throttle watermark, mirroring
     // Android's PROGRESS_THROTTLE_BYTES (PhlixDownloaderModule.kt:39).
     // didWriteData fires at byte-scale cadence; without this watermark every
@@ -69,8 +77,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     private var tasks: [String: URLSessionDownloadTask] = [:]
     // taskId -> final on-disk destination path. (sessionQueue-owned)
     private var destinations: [String: String] = [:]
-    // taskId -> resume data captured on pause/cancel-with-resume. (sessionQueue-owned)
-    private var resumeData: [String: Data] = [:]
+    // phlix-mobile-native-007: a resume token must carry WHICH request minted
+    // it and how many bytes were actually in hand when Foundation produced the
+    // data. The URL path (the signed query legitimately rotates per mint) plus
+    // the captured byte count are what startDownloadOnQueue audits against
+    // what JS supplies fresh — the check that closes the "replay the embedded,
+    // possibly expired signed URL → 403" vector. (sessionQueue-owned)
+    private struct ResumeToken {
+        let data: Data
+        let urlPath: String
+        let capturedBytes: Int64
+    }
+    private var resumeTokens: [String: ResumeToken] = [:]
     // Reverse lookup: URLSessionTask.taskIdentifier -> our taskId. (sessionQueue-owned)
     private var identifierToTaskId: [Int: String] = [:]
     // taskId -> totalBytesWritten carried by the last emitted PROGRESS event;
@@ -79,7 +97,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(
-            withIdentifier: "com.phlix.mobile.downloader"
+            withIdentifier: PhlixDownloader.sessionIdentifier
         )
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
@@ -103,6 +121,122 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
 
     override func startObserving() { hasListeners = true }
     override func stopObserving() { hasListeners = false }
+
+    // MARK: - Background-session relaunch (phlix-mobile-native-006)
+    //
+    // A background URLSession finishes tasks while the app is suspended or
+    // terminated. iOS then RELAUNCHES the app and calls
+    // application(_:handleEventsForBackgroundURLSession:completionHandler:)
+    // on the app delegate; the completion handler must be stored and fired
+    // only after the delegate has drained the queued events — and the
+    // delegate only sees those events once something rebuilds the session
+    // under the same identifier. None of that was wired here: the handler
+    // was never called, the state maps died with the process, and
+    // didFinishDownloadingTo bailed on unknown task ids, silently dropping
+    // completed files on every relaunch.
+    //
+    // AppDelegate cannot `import PhlixPlayer`: ios/Podfile opts into
+    // `use_frameworks!` only when USE_FRAMEWORKS is set, so the default
+    // release build links this pod as static libraries and no Swift module
+    // exists to import. The link is therefore the ObjC runtime — AppDelegate
+    // looks up this class and the selector below by STRING and invokes
+    // through a C function pointer. That string pair is a cross-file
+    // contract, pinned to byte-equality by
+    // src/__tests__/sNative10BackgroundLaws.gate.test.ts.
+    //
+    // Locking note: this is relaunch HANDOFF state (the retained handler,
+    // the published instance, the deferred adoption). It is written from
+    // AppDelegate's queue and read from the bridge module queue, so it keeps
+    // its own lock; the DOWNLOAD state maps stay sessionQueue-serial under
+    // the phlix-mobile-native-005 law and are untouched by this lock.
+    private static let handlerLock = NSLock()
+    private static var backgroundCompletionHandlers: [String: () -> Void] = [:]
+    private static var instance: PhlixDownloader?
+    private static var pendingAdoption: (() -> Void)?
+
+    @objc(handleBackgroundSessionEventsForIdentifier:completionHandler:)
+    static func handleBackgroundSessionEvents(
+        identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard identifier == sessionIdentifier else {
+            // A session we never built can never deliver here — flush now.
+            // Leaving iOS waiting on a handler that will never fire only
+            // degrades future relaunches.
+            completionHandler()
+            return
+        }
+        // Retain the relaunch completion handler — the stored-handler leg of
+        // the finding. It fires from urlSessionDidFinishEvents below once
+        // Foundation has drained this session's queued delegate callbacks.
+        handlerLock.lock()
+        backgroundCompletionHandlers[identifier] = completionHandler
+        handlerLock.unlock()
+        DispatchQueue.main.async {
+            PhlixDownloader.adoptOrDefer()
+        }
+    }
+
+    /// Adopt the background session now when the module exists; when the RN
+    /// bridge has not created it yet (a relaunch runs AppDelegate before JS
+    /// finishes booting, and bridge modules instantiate lazily), defer the
+    /// request so `init` replays it. The retained handler waits either way —
+    /// it flushes only when Foundation actually delivers the queued events.
+    private static func adoptOrDefer() {
+        handlerLock.lock()
+        let module = instance
+        if module == nil {
+            pendingAdoption = PhlixDownloader.adoptOrDefer
+        }
+        handlerLock.unlock()
+        module?.ensureBackgroundSessionAdopted()
+    }
+
+    /// Publish this module as the process delegate and run any adoption the
+    /// AppDelegate trampoline deferred. RN instantiates legacy bridge modules
+    /// (and their bridgeless interop wrappers) through alloc/init, so this
+    /// override is what runs the moment JS first touches
+    /// NativeModules.PhlixDownloader.
+    override init() {
+        super.init()
+        PhlixDownloader.handlerLock.lock()
+        PhlixDownloader.instance = self
+        let adoption = PhlixDownloader.pendingAdoption
+        PhlixDownloader.pendingAdoption = nil
+        PhlixDownloader.handlerLock.unlock()
+        adoption?()
+    }
+
+    /// Force the lazy session to materialize on the serial queue. Rebuilding
+    /// a URLSession with the same background identifier makes Foundation
+    /// re-adopt every task that completed while the process was dead; their
+    /// delegate callbacks fire on sessionQueue — queued BEHIND this block, so
+    /// the destinations ledger is merged before any of them can run.
+    /// `_ = self.session` is the adoption: touching the lazy var is the
+    /// rebuild.
+    func ensureBackgroundSessionAdopted() {
+        sessionQueue.addOperation { [weak self] in
+            guard let self = self else { return }
+            self.mergePersistedDestinations()
+            _ = self.session
+        }
+    }
+
+    /// URLSessionDelegate's "background session fully drained" marker: fire
+    /// the handler AppDelegate retained so iOS knows it may re-suspend the
+    /// process. The @objc exposure is required — Foundation dispatches this
+    /// lifecycle callback through the ObjC runtime, and a bare Swift method
+    /// would silently never run.
+    @objc(urlSessionDidFinishEventsForBackgroundURLSession:)
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let identifier = session.configuration.identifier ?? ""
+        PhlixDownloader.handlerLock.lock()
+        let handler = PhlixDownloader.backgroundCompletionHandlers.removeValue(forKey: identifier)
+        PhlixDownloader.handlerLock.unlock()
+        DispatchQueue.main.async {
+            handler?()
+        }
+    }
 
     /// Raw search-path Documents root — the exact value `constantsToExport`
     /// publishes to JS as `documentsPath`. Shared by the constant and the
@@ -191,24 +325,48 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             return
         }
         destinations[taskId] = localPath
+        persistDestinations()
+
+        guard let parsed = URL(string: url) else {
+            // The fresh URL is now load-bearing (token audit below), so an
+            // unparseable one is a hard error EVEN when a token exists —
+            // replaying an embedded stale request is exactly what
+            // phlix-mobile-native-007 condemns. Roll the just-made
+            // registration back so no orphan destination lingers in map or
+            // ledger.
+            destinations[taskId] = nil
+            persistDestinations()
+            emit(PhlixDownloader.kError, ["taskId": taskId, "error": "Invalid URL"])
+            return
+        }
 
         let task: URLSessionDownloadTask
-        if let data = resumeData[taskId] {
-            // Resume from previously captured resume data (preferred).
-            // TODO(E4-native, UNTESTED-in-CI): resumeData embeds the ORIGINAL signed
-            // URL, which may have expired after a long pause (-> 403). Android avoids
-            // this by re-fetching the fresh signed URL + a Range header from the
-            // offset. iOS should do the same (discard resumeData, start a ranged
-            // request with `url`) when the embedded URL is stale.
-            task = session.downloadTask(withResumeData: data)
-            resumeData[taskId] = nil
-        } else {
-            guard let parsed = URL(string: url) else {
-                emit(PhlixDownloader.kError, ["taskId": taskId, "error": "Invalid URL"])
-                return
+        // phlix-mobile-native-007: a resume token is a hint, not a right.
+        // Foundation embeds the ORIGINAL request in it — the signed URL from
+        // when the task started, which after a long pause is exactly the
+        // expired URL that earns a 403 (Android dodges this by re-issuing a
+        // fresh signed URL with a Range header, PhlixDownloaderModule.kt:119).
+        // The token is honored ONLY for a continuation of the same request:
+        // same URL path (the signed query legitimately rotates per mint) and
+        // an offset claim that does not exceed the bytes actually captured at
+        // pause. Any mismatch discards the token and re-streams the FRESH
+        // supplied URL from zero — progress then honestly re-accumulates
+        // instead of pretending earlier bytes carried over.
+        if let token = resumeTokens[taskId] {
+            resumeTokens[taskId] = nil
+            if token.urlPath == parsed.path, resumeOffset.int64Value <= token.capturedBytes {
+                task = session.downloadTask(withResumeData: token.data)
+            } else {
+                task = session.downloadTask(with: parsed)
             }
+        } else {
             task = session.downloadTask(with: parsed)
         }
+        // phlix-mobile-native-006: Foundation persists taskDescription for
+        // background-session tasks, so after a relaunch — when the in-memory
+        // reverse map is empty — didFinishDownloadingTo can still resolve the
+        // JS taskId from the task itself instead of dropping the file.
+        task.taskDescription = taskId
 
         tasks[taskId] = task
         identifierToTaskId[task.taskIdentifier] = taskId
@@ -221,8 +379,9 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // segment, and a stale-high seed could freeze PROGRESS emission when
         // the counter restarts per-task (the current every-callback behavior
         // already treats the value as per-task absolute — see the kPaused
-        // echo below). `totalBytesHint`/`resumeOffset` stay ignored (E4-native
-        // TODO above is their owner).
+        // echo below). `totalBytesHint` stays a JS-side advisory;
+        // `resumeOffset` now has its native consumer — the token-consistency
+        // audit above (closing the E4-native TODO phlix-mobile-native-007).
         lastProgressBytes[taskId] = nil
         task.resume()
     }
@@ -231,29 +390,59 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     func pauseDownload(_ taskId: String) {
         sessionQueue.addOperation { [weak self] in
             guard let self = self, let task = self.tasks[taskId] else { return }
+            // phlix-mobile-native-007: read the token provenance BEFORE
+            // cancelling — which URL minted it (path only; the signed query
+            // rotates per mint) and how many bytes were truly in hand.
+            // startDownloadOnQueue audits a later resume against exactly
+            // these two facts.
+            let urlPath = task.originalRequest?.url?.path ?? ""
+            let capturedBytes = task.countOfBytesReceived
             // Foundation delivers this completion handler on the session's
             // delegate queue — `self`'s sessionQueue — before the matching
             // didCompleteWithError callback below.
             task.cancel(byProducingResumeData: { [weak self] data in
                 guard let self = self else { return }
-                if let data = data {
-                    self.resumeData[taskId] = data
+                let teardown = {
+                    self.tasks[taskId] = nil
+                    // phlix-mobile-native-005: the pause completion arm used to
+                    // leave `identifierToTaskId` populated — didCompleteWithError
+                    // early-returns whenever resume data was captured, so the
+                    // reverse-map entry leaked on every pause (and, when resume
+                    // data capture failed, a plain NSURLErrorCancelled reached the
+                    // error arm instead). Dropping the entry here makes the
+                    // delegate lookup the single suppression point for the whole
+                    // pause path.
+                    self.identifierToTaskId[task.taskIdentifier] = nil
+                    self.lastProgressBytes[taskId] = nil
                 }
-                let downloaded = task.countOfBytesReceived
-                self.tasks[taskId] = nil
-                // phlix-mobile-native-005: the pause completion arm used to
-                // leave `identifierToTaskId` populated — didCompleteWithError
-                // early-returns whenever resume data was captured, so the
-                // reverse-map entry leaked on every pause (and, when resume
-                // data capture failed, a plain NSURLErrorCancelled reached the
-                // error arm instead). Dropping the entry here makes the
-                // delegate lookup the single suppression point for the whole
-                // pause path.
-                self.identifierToTaskId[task.taskIdentifier] = nil
-                self.lastProgressBytes[taskId] = nil
+                guard let data = data else {
+                    // phlix-mobile-native-007: no token — the server does not
+                    // accept byte ranges, the task had already finished, or
+                    // Foundation refused to produce one. The old code emitted
+                    // kPaused REGARDLESS, and JS faithfully persisted the lie:
+                    // the store parked the task 'paused' with a resumeOffset
+                    // nothing could consume. There is no resume path without a
+                    // token, so this is not a pause: kPaused is SUPPRESSED and
+                    // the honest arm rides kError, which lands in
+                    // handleNativeError — the task fails visibly and returns to
+                    // processQueue for a fresh start instead of haunting the
+                    // store as permanently resumable.
+                    teardown()
+                    self.emit(PhlixDownloader.kError, [
+                        "taskId": taskId,
+                        "error": "Pause produced no resume data — the download cannot be resumed and has failed; restart it",
+                    ])
+                    return
+                }
+                self.resumeTokens[taskId] = ResumeToken(
+                    data: data,
+                    urlPath: urlPath,
+                    capturedBytes: capturedBytes
+                )
+                teardown()
                 self.emit(PhlixDownloader.kPaused, [
                     "taskId": taskId,
-                    "downloadedBytes": downloaded,
+                    "downloadedBytes": capturedBytes,
                 ])
             })
         }
@@ -263,11 +452,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     func resumeDownload(_ taskId: String) {
         sessionQueue.addOperation { [weak self] in
             guard let self = self else { return }
-            // Resume reuses the captured resume data; the JS layer re-issues
-            // startDownload, but support a direct resume too.
-            guard let data = self.resumeData[taskId] else { return }
-            let task = self.session.downloadTask(withResumeData: data)
-            self.resumeData[taskId] = nil
+            // Resume reuses the captured resume token; the JS layer re-issues
+            // startDownload, but support a direct resume too. This arm has no
+            // URL to audit (unlike the startDownloadOnQueue token-consistency
+            // path — phlix-mobile-native-007): the caller asked to continue
+            // exactly what paused, so the token is honored as-is.
+            guard let token = self.resumeTokens[taskId] else { return }
+            self.resumeTokens[taskId] = nil
+            let task = self.session.downloadTask(withResumeData: token.data)
+            // phlix-mobile-native-006: same taskDescription stamp law as
+            // startDownloadOnQueue — relaunch resolution must work for
+            // resumed tasks too.
+            task.taskDescription = taskId
             self.tasks[taskId] = task
             self.identifierToTaskId[task.taskIdentifier] = taskId
             // phlix-mobile-native-017: same fresh-task watermark seed law as
@@ -286,9 +482,15 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                 self.identifierToTaskId[task.taskIdentifier] = nil
             }
             self.tasks[taskId] = nil
-            self.resumeData[taskId] = nil
+            self.resumeTokens[taskId] = nil
             self.destinations[taskId] = nil
             self.lastProgressBytes[taskId] = nil
+            // phlix-mobile-native-006: rewrite the persisted destinations
+            // ledger without this entry — a cancelled task must never
+            // resurrect from the ledger on a later relaunch and have its
+            // (never-arriving) completion write onto a path JS believes is
+            // free.
+            self.persistDestinations()
         }
     }
 
@@ -355,7 +557,29 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }
+        // phlix-mobile-native-006: after a background relaunch the in-memory
+        // reverse map is empty while Foundation re-delivers the completed task
+        // — the old bare guard dropped the finished file on the floor. Resolve
+        // through the stamped taskDescription (Foundation persists it across
+        // relaunches) and backfill the mapping so cleanup below behaves
+        // exactly like a pre-relaunch completion.
+        let resolvedTaskId = identifierToTaskId[downloadTask.taskIdentifier] ?? downloadTask.taskDescription
+        guard let taskId = resolvedTaskId, !taskId.isEmpty else { return }
+        identifierToTaskId[downloadTask.taskIdentifier] = taskId
+        // phlix-mobile-native-006: the destinations map is process-memory too;
+        // pull the persisted ledger in when this taskId is unknown so a
+        // relaunched process still knows where the file belongs.
+        if destinations[taskId] == nil {
+            mergePersistedDestinations()
+        }
+        guard let dest = destinations[taskId] else {
+            cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
+            emit(PhlixDownloader.kError, [
+                "taskId": taskId,
+                "error": "Download completed but its destination is unknown — nothing was written",
+            ])
+            return
+        }
         // phlix-mobile-native-036: the stored destination is re-contained at
         // the moment of the move (never trusted across the register→write
         // gap); the old `?? location.path` fallback would have written onto
@@ -363,12 +587,46 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // entry is now a clean refusal with bookkeeping torn down. kComplete
         // still echoes JS's original string, preserving the restore-gate
         // equality law (downloadStore.isContainedLocalPath).
-        guard let dest = destinations[taskId],
-              let contained = containedDestination(dest) else {
+        guard let contained = containedDestination(dest) else {
             cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
             emit(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download rejected: path does not resolve under documents root",
+            ])
+            return
+        }
+        // phlix-mobile-native-008: a 403/404 error page "finishes" a download
+        // too — Foundation hands the body to this callback with no error and
+        // the old code moved it onto the final path and reported kComplete
+        // (the player then failed on a HTML page masquerading as media). Only
+        // a 2xx response may pass: 206 is legitimately included because a
+        // resumed task stitches into the same temp file (that is what
+        // resumeData does), which is exactly why the size check below carries
+        // the completeness proof. Any other status — or a response that is not
+        // an HTTPURLResponse at all — is rejected; the temp location is left
+        // for Foundation to discard and only bookkeeping is torn down.
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
+        guard let status = status, (200...299).contains(status) else {
+            cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
+            emit(PhlixDownloader.kError, [
+                "taskId": taskId,
+                "error": "Download rejected: HTTP \(status ?? -1) — the response body was not written",
+            ])
+            return
+        }
+        // phlix-mobile-native-008 (size sanity): the body must be non-empty
+        // and, when the server announced an expected length, exactly that
+        // length — a truncated temp file must not masquerade as a complete
+        // download. expected == 0 (no Content-Length) only relaxes equality,
+        // not the non-empty law.
+        let expected = max(0, downloadTask.countOfBytesExpectedToReceive)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: location.path)
+        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
+        guard size > 0, expected == 0 || size == expected else {
+            cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
+            emit(PhlixDownloader.kError, [
+                "taskId": taskId,
+                "error": "Download rejected: completed file was \(max(0, size)) bytes, expected \(expected)",
             ])
             return
         }
@@ -387,17 +645,25 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
             return
         }
+        // phlix-mobile-native-034: re-downloadable media must not ride into
+        // the user's iCloud backup (Documents ships by default, and these are
+        // gigabyte-scale videos). Set AFTER the move — the resource value
+        // lives on the file, so stamping the pre-move temp URL would be lost.
+        // Best-effort by design: the file is complete and valid; a backup
+        // attribute failure must never turn a success into kError.
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackupKey = true
+        try? URL(fileURLWithPath: contained).setResourceValues(resourceValues)
         // phlix-mobile-native-017: final PROGRESS emit carrying the absolute
         // byte count before kComplete, mirroring Android's unconditional
         // post-loop emit — guarantees JS sees the true total even when the
         // last ≤512KiB stretch was throttled. Read before cleanup tears down
         // the maps; cleanup only drops bookkeeping afterwards.
         let finalBytes = downloadTask.countOfBytesReceived
-        let expectedBytes = max(0, downloadTask.countOfBytesExpectedToReceive)
         emit(PhlixDownloader.kProgress, [
             "taskId": taskId,
             "downloadedBytes": finalBytes,
-            "totalBytes": expectedBytes,
+            "totalBytes": expected,
         ])
         cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
         emit(PhlixDownloader.kComplete, ["taskId": taskId, "localPath": dest])
@@ -412,14 +678,70 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         if let error = error {
             // A user-initiated cancel(byProducingResumeData:) surfaces here
             // too; the pause arm above already dropped the identifier mapping,
-            // so a pause never reaches this lookup. The resumeData check
+            // so a pause never reaches this lookup. The resumeTokens check
             // remains as a belt for any other cancel-with-resume producer.
             let nsError = error as NSError
-            if nsError.code == NSURLErrorCancelled && resumeData[taskId] != nil {
+            if nsError.code == NSURLErrorCancelled && resumeTokens[taskId] != nil {
                 return
             }
             cleanup(taskId: taskId, identifier: task.taskIdentifier)
             emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
+        }
+    }
+
+    // MARK: - Persisted destinations ledger (phlix-mobile-native-006)
+    //
+    // The destinations map is process-memory only; when iOS relaunches the app
+    // to finish a background download, an entry that never gets rebuilt turns
+    // a successfully downloaded file into a dropped one. A tiny JSON ledger
+    // beside the map lets the relaunched process resolve completions. The
+    // ledger stores the SAME raw JS strings the map does — containment is
+    // re-checked by containedDestination on every use, so a tampered ledger
+    // file gains nothing the map did not already allow. All calls run on
+    // `sessionQueue` (register arms, cleanup, cancel, adoption) — never again
+    // from the delegate queue.
+
+    private func ledgerURL() -> URL? {
+        return FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("PhlixPlayer", isDirectory: true)
+            .appendingPathComponent("downloader-destinations.json")
+    }
+
+    /// Mirror the in-memory destinations map to disk. Best-effort by design:
+    /// a write failure only costs relaunch resolution for tasks registered
+    /// after the last successful write — it must never fail a live download.
+    private func persistDestinations() {
+        guard let url = ledgerURL() else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let data = try JSONEncoder().encode(destinations)
+            try data.write(to: url, options: .atomic)
+            // Same law as the downloads themselves (phlix-mobile-native-034):
+            // derived bookkeeping stays out of the iCloud backup.
+            var resourceValues = URLResourceValues()
+            resourceValues.isExcludedFromBackupKey = true
+            try? url.setResourceValues(resourceValues)
+        } catch {
+            return
+        }
+    }
+
+    /// Merge ledger entries the in-memory map does not already know. Called on
+    /// session adoption and as a resolve-miss belt in didFinishDownloadingTo;
+    /// live map entries always win (they are fresher than the last write).
+    private func mergePersistedDestinations() {
+        guard let url = ledgerURL(),
+              let data = try? Data(contentsOf: url),
+              let persisted = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return
+        }
+        for (taskId, path) in persisted where destinations[taskId] == nil {
+            destinations[taskId] = path
         }
     }
 
@@ -428,5 +750,9 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         destinations[taskId] = nil
         identifierToTaskId[identifier] = nil
         lastProgressBytes[taskId] = nil
+        // phlix-mobile-native-006: the ledger mirrors the map — a settled
+        // (completed or rejected) task must leave BOTH, or a relaunch would
+        // re-adopt a destination for a task that no longer exists.
+        persistDestinations()
     }
 }
