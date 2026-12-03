@@ -207,7 +207,67 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             guard let self = self else { return }
             self.mergePersistedDestinations()
             _ = self.session
+            self.rebuildTaskMaps()
         }
+    }
+
+    /// phlix-mobile-native-006 (S-native-10b): re-adopt IN-FLIGHT tasks, not
+    /// just completed ones. The completion-handler re-adoption above makes
+    /// FINISHED downloads deliver their files to a relaunched process, but a
+    /// task still mid-transfer is invisible to the new process: `tasks` is
+    /// empty, so pauseDownload/cancelDownload no-op at their `tasks[taskId]`
+    /// guards and JS believes it controls a download it cannot touch.
+    /// `getAllTasks` is Foundation's authoritative enumeration of a background
+    /// session's live task set — it survives process death via the persisted
+    /// session identifier — so every running/suspended task whose stamped
+    /// taskDescription still anchors in the destinations ledger is republished
+    /// into the maps. The completion handler runs OFF the delegate queue, so
+    /// every map touch hops back onto the serial `sessionQueue`
+    /// (phlix-mobile-005 law). The ledger anchor is load-bearing: a task
+    /// cancelled before the death had its ledger entry pruned by cancel, so it
+    /// can never be resurrected into `tasks`.
+    private func rebuildTaskMaps() {
+        session.getAllTasks { [weak self] foundationTasks in
+            guard let self = self else { return }
+            self.sessionQueue.addOperation {
+                for task in foundationTasks {
+                    guard task.state == .running || task.state == .suspended else { continue }
+                    guard let taskId = task.taskDescription, !taskId.isEmpty else { continue }
+                    guard self.destinations[taskId] != nil else { continue }
+                    guard let downloadTask = task as? URLSessionDownloadTask else { continue }
+                    self.tasks[taskId] = downloadTask
+                    self.identifierToTaskId[task.taskIdentifier] = taskId
+                    // Fresh-task watermark law (phlix-mobile-native-017): the
+                    // counter restarts per adoption segment; the next PROGRESS
+                    // fires once totalBytesWritten (per-task cumulative) clears
+                    // 512KiB — the same anchor startDownloadOnQueue mints.
+                    self.lastProgressBytes[taskId] = nil
+                }
+            }
+        }
+    }
+
+    /// phlix-mobile-native-006 (S-native-10b): the single lookup shared by the
+    /// progress and terminal-failure delegate callbacks. The reverse map is
+    /// authoritative for in-process tasks; on a miss the task's own stamped
+    /// taskDescription resolves the JS taskId — but ONLY while the destinations
+    /// ledger still anchors it. Settled tasks (success cleanup, explicit
+    /// cancel, failed pause) had their ledger entry pruned, so a late or
+    /// relaunched callback for them returns nil here and stays silent exactly
+    /// like the pre-relaunch map-only lookup did. This is the half of the
+    /// relaunch fix that keeps a FAILED after-relaunch task from stranding its
+    /// JS row in 'downloading' forever (the native-006 harm).
+    private func resolveTaskId(for task: URLSessionTask) -> String? {
+        if let taskId = identifierToTaskId[task.taskIdentifier] {
+            return taskId
+        }
+        guard let described = task.taskDescription, !described.isEmpty else { return nil }
+        if destinations[described] == nil {
+            mergePersistedDestinations()
+        }
+        guard destinations[described] != nil else { return nil }
+        identifierToTaskId[task.taskIdentifier] = described
+        return described
     }
 
     /// URLSessionDelegate's "background session fully drained" marker: fire
@@ -416,6 +476,15 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                     // processQueue for a fresh start instead of haunting the
                     // store as permanently resumable.
                     teardown()
+                    // S-native-10b: settle the destination too. The row is
+                    // failing here, so its ledger anchor must die with it —
+                    // otherwise Foundation's follow-up NSURLErrorCancelled
+                    // callback would resolve through the (post-10b)
+                    // ledger-anchored fallback and emit a SECOND kError,
+                    // overwriting this honest message with a bare
+                    // 'cancelled' string in the JS store.
+                    self.destinations[taskId] = nil
+                    self.persistDestinations()
                     self.emit(PhlixDownloader.kError, [
                         "taskId": taskId,
                         "error": "Pause produced no resume data — the download cannot be resumed and has failed; restart it",
@@ -523,7 +592,12 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }
+        // S-native-10b: resolve through the ledger-anchored fallback so a
+        // relaunched (or backfilled) task keeps reporting progress instead of
+        // silently dropping every didWriteData on a reverse-map miss. The
+        // fresh-adoption nil watermark below then re-anchors the 512KiB
+        // throttle on the per-task cumulative byte count.
+        guard let taskId = resolveTaskId(for: downloadTask) else { return }
         // phlix-mobile-native-017: Android-parity watermark — emit only when
         // at least 512KiB have arrived since the last PROGRESS. The final
         // absolute count always reaches JS through the completion emit in
@@ -655,19 +729,28 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        guard let taskId = identifierToTaskId[task.taskIdentifier] else { return }
-        if let error = error {
-            // A user-initiated cancel(byProducingResumeData:) surfaces here
-            // too; the pause arm above already dropped the identifier mapping,
-            // so a pause never reaches this lookup. The resumeTokens check
-            // remains as a belt for any other cancel-with-resume producer.
-            let nsError = error as NSError
-            if nsError.code == NSURLErrorCancelled && resumeTokens[taskId] != nil {
-                return
-            }
-            cleanup(taskId: taskId, identifier: task.taskIdentifier)
-            emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
+        // S-native-10b: success delivery is didFinishDownloadingTo's job — a
+        // nil error here means nothing and must return BEFORE any resolution,
+        // so the post-success path never re-backfills the reverse map that
+        // completion cleanup just pruned. The failure half is the one that
+        // used to strand JS 'downloading' rows after a relaunch (native-006):
+        // the old map-only lookup missed every re-adopted task, so the killed
+        // process's failed download never emitted kError.
+        guard let error = error else { return }
+        guard let taskId = resolveTaskId(for: task) else { return }
+        // A user-initiated cancel(byProducingResumeData:) surfaces here too;
+        // the pause arm above already dropped the identifier mapping AND (with
+        // a token minted) left the ledger anchor, so S-native-10b resolution
+        // now reaches this line where the old map guard used to bail — the
+        // resumeTokens belt is what suppresses that pause-cancel echo. A
+        // deliberate cancel prunes the ledger entry, so resolveTaskId returns
+        // nil for it and stays silent exactly as before.
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled && resumeTokens[taskId] != nil {
+            return
         }
+        cleanup(taskId: taskId, identifier: task.taskIdentifier)
+        emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
     }
 
     // MARK: - Persisted destinations ledger (phlix-mobile-native-006)
