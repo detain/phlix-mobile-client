@@ -938,11 +938,49 @@ describe('DownloadService', () => {
         })
       );
 
-      const { service, native } = loadService({ withNative: true });
-      // An enqueue that lands inside the boot window (restore still in
-      // flight): the old blind set() wiped exactly this shape.
-      const freshId = await service.startDownload(makeItem({ id: 'fresh' }));
-      await flush();
+      // S-data-01 fix1 (MAJOR-1 teeth) — pin the boot window OPEN: the disk
+      // read is gated on a manual release, so the restored rows are provably
+      // still absent when the enqueue kick arrives. A latched pump defers the
+      // kick (nothing starts); an unlatched one pumps the pre-restore,
+      // memory-only store RIGHT THERE — the deterministic conviction point
+      // the plain-order variant could not reach under mock timing.
+      const originalGetItem = AsyncStorage.getItem;
+      // Snapshot the boot disk bytes NOW: the enqueue's persist write rides
+      // the same key, and the gated read must observe the disk as it stood
+      // when boot began — not a mid-window persist overwrite.
+      const diskAtBoot = (await AsyncStorage.getItem(DOWNLOADS_KEY)) as string;
+      let releaseDisk!: () => void;
+      const diskGate = new Promise<void>((resolve) => {
+        releaseDisk = resolve;
+      });
+      AsyncStorage.getItem = ((key: string) =>
+        key === DOWNLOADS_KEY
+          ? diskGate.then(() => diskAtBoot)
+          : originalGetItem.call(AsyncStorage, key)) as typeof AsyncStorage.getItem;
+
+      let freshId = '';
+      let service!: typeof import('../DownloadService').downloadService;
+      let native: NativeDownloaderMock | null = null;
+      try {
+        const loaded = loadService({ withNative: true });
+        service = loaded.service;
+        native = loaded.native;
+        // An enqueue that lands inside the boot window (restore still in
+        // flight): the old blind set() wiped exactly this shape.
+        freshId = await service.startDownload(makeItem({ id: 'fresh' }));
+        await flush(); // full microtask drain — a store-blind kick would have
+                       // reached native by now
+
+        expect(native!.startDownload).not.toHaveBeenCalled();
+        expect(useDownloadStore.getState().tasks[freshId].status).toBe('queued');
+
+        releaseDisk();
+        await flush();
+      } finally {
+        AsyncStorage.getItem = originalGetItem;
+        releaseDisk();
+        await flush();
+      }
 
       const tasks = useDownloadStore.getState().tasks;
       expect(tasks[freshId]).toBeDefined();
@@ -951,6 +989,10 @@ describe('DownloadService', () => {
       // it (the pump only ever selects 'queued' rows), so boot drains BOTH
       // the reconciled zombie and the boot-window enqueue within the cap.
       const started = native!.startDownload.mock.calls.map((c) => c[0]);
+      // Order discriminator (MAJOR-1 companion): the reconciled pump runs on
+      // the merged map, which puts disk rows first — the requeued zombie
+      // starts ahead of the boot-window memory row.
+      expect(started[0]).toBe('z1');
       expect(started).toContain('z1');
       expect(started).toContain(freshId);
       expect(native!.startDownload).toHaveBeenCalledTimes(2);
