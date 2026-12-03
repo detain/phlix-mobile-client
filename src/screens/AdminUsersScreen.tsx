@@ -436,6 +436,9 @@ const AdminUsersScreen: React.FC = () => {
                   value={draftIsAdmin}
                   onValueChange={setDraftIsAdmin}
                   trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                  // S-ui-15 (phlix-mobile-ui-017): label-adjacent switches
+                  // must name themselves for TalkBack/VoiceOver.
+                  accessibilityLabel="Administrator"
                 />
               </View>
             )}

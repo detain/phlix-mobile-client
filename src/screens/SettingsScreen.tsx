@@ -640,6 +640,10 @@ const SettingsScreen: React.FC = () => {
                 value={autoplay}
                 onValueChange={setAutoplay}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                // S-ui-15 (phlix-mobile-ui-017): the row label renders inside
+                // the wrapping TouchableOpacity, not on the switch — name the
+                // control itself (applies to every labeled switch below).
+                accessibilityLabel="Start playing automatically"
               />
             )}
             {renderSettingRow(
@@ -648,6 +652,7 @@ const SettingsScreen: React.FC = () => {
                 value={autoPlayNextEpisode}
                 onValueChange={setAutoPlayNextEpisode}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                accessibilityLabel="Auto-play next episode"
               />
             )}
             {renderSettingRow(
@@ -674,6 +679,7 @@ const SettingsScreen: React.FC = () => {
                 value={downloadOverWifiOnly}
                 onValueChange={setDownloadOverWifiOnly}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                accessibilityLabel="Download over Wi-Fi only"
               />
             )}
           </View>
@@ -692,6 +698,7 @@ const SettingsScreen: React.FC = () => {
                 value={enableNotifications}
                 onValueChange={handleNotificationsToggle}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                accessibilityLabel="Notifications"
               />
             )}
             {renderSettingRow(
@@ -700,6 +707,7 @@ const SettingsScreen: React.FC = () => {
                 value={enableBiometricAuth}
                 onValueChange={handleBiometricToggle}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                accessibilityLabel="Biometric authentication"
               />
             )}
           </View>

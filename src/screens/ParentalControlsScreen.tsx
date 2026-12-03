@@ -494,6 +494,9 @@ const ParentalControlsScreen: React.FC = () => {
                 style={styles.input}
                 placeholder="Schedule name"
                 placeholderTextColor={colors.placeholderText}
+                // S-ui-15 (phlix-mobile-ui-017): label-adjacent fields name
+                // themselves so TalkBack/VoiceOver reads more than "edit box".
+                accessibilityLabel="Schedule name"
                 value={scheduleForm.name}
                 onChangeText={(text) =>
                   setScheduleForm((prev) => ({ ...prev, name: text }))
@@ -511,6 +514,7 @@ const ParentalControlsScreen: React.FC = () => {
                     // shape the server speaks; the gate below enforces it.
                     keyboardType="numbers-and-punctuation"
                     maxLength={8}
+                    accessibilityLabel="Start Time"
                     value={scheduleForm.startTime}
                     onChangeText={(text) =>
                       setScheduleForm((prev) => ({ ...prev, startTime: text }))
@@ -525,6 +529,7 @@ const ParentalControlsScreen: React.FC = () => {
                     placeholderTextColor={colors.placeholderText}
                     keyboardType="numbers-and-punctuation"
                     maxLength={8}
+                    accessibilityLabel="End Time"
                     value={scheduleForm.endTime}
                     onChangeText={(text) =>
                       setScheduleForm((prev) => ({ ...prev, endTime: text }))
@@ -565,6 +570,7 @@ const ParentalControlsScreen: React.FC = () => {
                 <Text style={styles.inputLabel}>Active</Text>
                 <Switch
                   value={scheduleForm.isActive}
+                  accessibilityLabel="Active"
                   onValueChange={(value) =>
                     setScheduleForm((prev) => ({ ...prev, isActive: value }))
                   }
@@ -692,6 +698,7 @@ const ParentalControlsScreen: React.FC = () => {
               placeholder="1"
               placeholderTextColor={colors.placeholderText}
               keyboardType="number-pad"
+              accessibilityLabel="Max Concurrent Streams"
               value={String(limitForm.maxConcurrentStreams)}
               onChangeText={(text) =>
                 setLimitForm((prev) => ({
@@ -707,6 +714,7 @@ const ParentalControlsScreen: React.FC = () => {
               placeholder="0"
               placeholderTextColor={colors.placeholderText}
               keyboardType="number-pad"
+              accessibilityLabel="Max Bandwidth (kbps, 0 = unlimited)"
               value={
                 limitForm.maxTotalBandwidthKbps === null
                   ? ''

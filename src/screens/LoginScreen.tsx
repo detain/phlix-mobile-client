@@ -270,6 +270,10 @@ const LoginScreen: React.FC = () => {
                 onChangeText={setServerUrl}
                 placeholder="http://192.168.1.100:8096"
                 placeholderTextColor={colors.placeholderText}
+                // S-ui-15 (phlix-mobile-ui-017): the visible field labels are
+                // sibling Text nodes a screen reader never associates with the
+                // input — carry the label on the control itself (all fields).
+                accessibilityLabel="Server URL"
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
@@ -300,6 +304,7 @@ const LoginScreen: React.FC = () => {
                 onChangeText={setUsername}
                 placeholder="Enter your username"
                 placeholderTextColor={colors.placeholderText}
+                accessibilityLabel="Username"
                 autoCapitalize="none"
                 autoCorrect={false}
                 ref={usernameRef}
@@ -318,6 +323,7 @@ const LoginScreen: React.FC = () => {
                   onChangeText={setEmail}
                   placeholder="you@example.com"
                   placeholderTextColor={colors.placeholderText}
+                  accessibilityLabel="Email"
                   autoCapitalize="none"
                   autoCorrect={false}
                   keyboardType="email-address"
@@ -337,6 +343,7 @@ const LoginScreen: React.FC = () => {
                 onChangeText={setPassword}
                 placeholder="Enter your password"
                 placeholderTextColor={colors.placeholderText}
+                accessibilityLabel="Password"
                 secureTextEntry
                 ref={passwordRef}
                 returnKeyType="go"
