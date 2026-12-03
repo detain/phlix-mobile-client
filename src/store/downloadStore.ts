@@ -61,6 +61,39 @@ function isContainedLocalPath(localPath: string): boolean {
   return rest !== '' && rest !== '.' && rest !== '..' && !rest.includes('/') && !rest.includes('\\') && !rest.includes('\0');
 }
 
+/**
+ * S-data-02 (phlix-mobile-data-007) — unlink the files a batch removal
+ * forgets.
+ *
+ * Every batch verb on this store (cancelUnfinishedTasks / clearCompleted /
+ * clearFailed) used to touch rows only: `deleteFile` existed solely on the
+ * service's per-task delete path, so bulk-clearing left each removed row's
+ * file — a finished download, or a cancel-race rename, or an abandoned
+ * `.part` — on disk forever while the meter, which counted surviving rows
+ * only, reported the space as free. The disk filled; the UI lied.
+ *
+ * Best-effort BY CONTRACT, mirroring the restore boundary's module-absent
+ * safety: with no native module (Jest, or a build without the downloader)
+ * there is nothing to unlink; a per-path rejection (already gone, I/O error)
+ * never aborts the sibling unlinks nor the row removal itself —
+ * Promise.allSettled absorbs everything. The native modules re-validate
+ * containment per path and their deleteFile resolves true for an absent
+ * file, so a stale restored path is a safe no-op, never an escape.
+ */
+function unlinkOwnedFiles(rows: DownloadTask[]): void {
+  const owned = rows.map((t) => t.localPath).filter((p) => p !== '');
+  if (owned.length === 0) {
+    return;
+  }
+  const native = NativeModules.PhlixDownloader as { deleteFile?: (path: string) => Promise<boolean> } | undefined;
+  if (!native?.deleteFile) {
+    return;
+  }
+  const deleteFile = native.deleteFile;
+  // eslint-disable-next-line no-void -- fire-and-forget; the row removal never waits on the unlink
+  void Promise.allSettled(owned.map((path) => deleteFile(path)));
+}
+
 /** One persisted task is usable only if it is an object with the identity and
  * status fields every consumer reads. Anything else is dropped at the restore
  * boundary rather than trusted into state. */
@@ -147,8 +180,13 @@ interface DownloadState {
   tasks: Record<string, DownloadTask>;
   isLoading: boolean;
   error: string | null;
+  // S-data-02 (phlix-mobile-data-028): `availableStorage` was removed, not
+  // re-sourced. Its ONLY producer was refreshStorageStats fabricating
+  // `10 GiB − used` — no free-space API exists anywhere in this app — and
+  // DownloadsScreen's StorageHeader rendered that fiction as "X of Y". Until
+  // a native free-disk probe lands (S-native lane), the honest meter is the
+  // bytes this feature's rows own; capacity is simply not claimed.
   totalStorageUsed: number;
-  availableStorage: number;
 
   addDownload: (item: MediaItem, options?: DownloadOptions | string) => Promise<string>;
   removeDownload: (taskId: string) => Promise<void>;
@@ -240,7 +278,6 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   isLoading: false,
   error: null,
   totalStorageUsed: 0,
-  availableStorage: 0,
 
   addDownload: async (item: MediaItem, options: DownloadOptions | string = {}) => {
     // phlix-mobile-once-030 — the second parameter was historically a bare
@@ -347,9 +384,8 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
   cancelUnfinishedTasks: () => {
     const { tasks } = get();
-    const staleIds = Object.values(tasks)
-      .filter((t) => t.status === 'queued' || t.status === 'paused')
-      .map((t) => t.id);
+    const stale = Object.values(tasks).filter((t) => t.status === 'queued' || t.status === 'paused');
+    const staleIds = stale.map((t) => t.id);
     if (staleIds.length === 0) {
       return;
     }
@@ -364,24 +400,50 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       // contract in DownloadState).
       return { tasks: next };
     });
+    // S-data-02 (phlix-mobile-data-007): a cancelled row KEEPS its row (the
+    // server-switch law wants the history) but must not keep its bytes — the
+    // paused rows here can own a partial (or, after a rename race, final)
+    // file on the OLD server's item. Unlink before persisting so the meter
+    // refresh below prices an already-draining disk.
+    unlinkOwnedFiles(stale);
+    // Re-price BEFORE persisting so the on-disk storage blob lands honest
+    // (refresh's set() is synchronous — the persist snapshot sees it).
+    get().refreshStorageStats();
     get().persistTasks();
   },
 
   clearCompleted: () => {
     const { tasks } = get();
-    const completedIds = Object.values(tasks).filter((t) => t.status === 'completed').map((t) => t.id);
+    // S-data-02 (phlix-mobile-data-007): the batch clear must forget the
+    // FILES too, not just the rows. Capture the removed rows (their
+    // localPath) while deleting, unlink best-effort, then re-price the
+    // meter — the old shape dropped rows only, so "Clear completed" left
+    // every finished download on disk while totalStorageUsed fell to zero.
+    const removed = Object.values(tasks).filter((t) => t.status === 'completed');
+    const completedIds = removed.map((t) => t.id);
     completedIds.forEach((id) => offsetPersistStamps.delete(id));
     set((state) => {
       const next = { ...state.tasks };
       completedIds.forEach((id) => delete next[id]);
       return { tasks: next };
     });
+    unlinkOwnedFiles(removed);
+    // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
+    // rows' bytes must be gone from BOTH the live meter and the blob.
+    get().refreshStorageStats();
     get().persistTasks();
   },
 
   clearFailed: () => {
     const { tasks } = get();
-    const failedIds = Object.values(tasks).filter((t) => t.status === 'failed').map((t) => t.id);
+    // S-data-02 (phlix-mobile-data-007) — same law as clearCompleted: a
+    // failed row can own bytes (the Android `.part` of a broken stream, or
+    // the final path when the rename beat the error). Forget the file with
+    // the row; a failed row's localPath is '' only while nothing was ever
+    // streamed (rows that started carry it from the beginDownload latch —
+    // see DownloadService), so this is a real unlink on the partial era.
+    const removed = Object.values(tasks).filter((t) => t.status === 'failed');
+    const failedIds = removed.map((t) => t.id);
     // S-data-03 r1 (phlix-mobile-data-039) — mirroring clearCompleted: a late
     // progress callback re-seeds a stamp for a failed row, so the ids this
     // verb deletes must retire their stamps or the module-level Map strands
@@ -392,6 +454,10 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       failedIds.forEach((id) => delete next[id]);
       return { tasks: next };
     });
+    unlinkOwnedFiles(removed);
+    // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
+    // rows' bytes must be gone from BOTH the live meter and the blob.
+    get().refreshStorageStats();
     get().persistTasks();
   },
 
@@ -581,14 +647,14 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         const parsed = JSON.parse(storageData) as Record<string, unknown>;
         // Same boundary law: numbers only — the old destructure let a string
         // 'totalStorageUsed' render garbage in the storage bar.
+        // S-data-02 (phlix-mobile-data-028): the `availableStorage` half of
+        // the blob is no longer restored — the number it carried was always
+        // the 10 GiB fabrication. A pre-fix blob's stale key is simply
+        // ignored here and swept by the next persistTasks() write.
         set({
           totalStorageUsed:
             typeof parsed?.totalStorageUsed === 'number' && Number.isFinite(parsed.totalStorageUsed)
               ? parsed.totalStorageUsed
-              : 0,
-          availableStorage:
-            typeof parsed?.availableStorage === 'number' && Number.isFinite(parsed.availableStorage)
-              ? parsed.availableStorage
               : 0,
         });
       }
@@ -605,9 +671,12 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // racing every other caller's write. The returned promise settles with
     // THIS link, so awaited call sites (addDownload, removeDownload, the
     // restore write-back) still mean what they always meant.
-    const { tasks, totalStorageUsed, availableStorage } = get();
+    const { tasks, totalStorageUsed } = get();
     const tasksSnapshot = JSON.stringify(tasks);
-    const storageSnapshot = JSON.stringify({ totalStorageUsed, availableStorage });
+    // S-data-02 (phlix-mobile-data-028): the storage blob dropped its
+    // `availableStorage` key — persisting a fabricated number under an
+    // honest-looking name is how the lie survived restarts.
+    const storageSnapshot = JSON.stringify({ totalStorageUsed });
     const write = writeChain.then(async () => {
       try {
         await Promise.all([
@@ -640,15 +709,35 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   },
 
   refreshStorageStats: async () => {
-    const totalUsed = get().calculateTotalStorageUsed();
-    const available = 10 * 1024 * 1024 * 1024 - totalUsed;
-    set({ totalStorageUsed: totalUsed, availableStorage: Math.max(0, available) });
+    // S-data-02 (phlix-mobile-data-028): the fabrication is gone. The old
+    // body derived `availableStorage = 10 GiB − used` when NO free-space
+    // API exists anywhere in this app — a capacity lie the StorageHeader
+    // rendered as fact. The honest scope of this number is what the
+    // download feature's own rows own on disk; device capacity returns to
+    // the UI only with a real native probe (deferred native lane).
+    set({ totalStorageUsed: get().calculateTotalStorageUsed() });
   },
 
   calculateTotalStorageUsed: () => {
-    return Object.values(get().tasks)
-      .filter((t) => t.status === 'completed')
-      .reduce((sum, t) => sum + t.totalBytes, 0);
+    // S-data-02 (phlix-mobile-data-007 second half) — price the DISK, not
+    // just the surviving completed rows. Android streams into
+    // `<final>.part`, so a downloading/paused/failed row genuinely holds
+    // `downloadedBytes` right now (the old row-only sum let the meter drop
+    // to 0 while every abandoned partial still filled the volume). iOS
+    // parks those bytes in an OS-owned temp that self-reclaims — counting
+    // 0 there is the conservative, honest side of that asymmetry.
+    // queued owns nothing (never started) and cancelled owns nothing by
+    // law: every cancel/clear/delete path unlinks what it forgets (the
+    // verbs above, the service cancel, deleteDownload).
+    let sum = 0;
+    for (const t of Object.values(get().tasks)) {
+      if (t.status === 'completed') {
+        sum += t.totalBytes;
+      } else if (t.status === 'downloading' || t.status === 'paused' || t.status === 'failed') {
+        sum += t.downloadedBytes;
+      }
+    }
+    return sum;
   },
 
   getActiveDownloads: () => Object.values(get().tasks).filter((t) => t.status === 'downloading' || t.status === 'queued'),

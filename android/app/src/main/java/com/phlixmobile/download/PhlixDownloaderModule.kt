@@ -69,6 +69,12 @@ class PhlixDownloaderModule(
         @Volatile var cancelled = false
         @Volatile var paused = false
         @Volatile var downloadedBytes = 0L
+        // S-data-02 (phlix-mobile-data-007): the containment-validated
+        // destination this control's stream owns. Cancel reads it to unlink
+        // what the writer leaves behind — the registry used to be pure
+        // flags, so a cancelled task orphaned its `.part` (and, in a
+        // rename race, its final file) on disk with no row left to name it.
+        @Volatile var destFile: File? = null
     }
 
     override fun getConstants(): MutableMap<String, Any> {
@@ -158,7 +164,10 @@ class PhlixDownloaderModule(
 
         // Replace any prior control for this taskId.
         controls[taskId]?.cancelled = true
-        val control = Control().apply { downloadedBytes = resumeOffset.toLong() }
+        val control = Control().apply {
+            downloadedBytes = resumeOffset.toLong()
+            destFile = dest
+        }
         controls[taskId] = control
 
         thread(name = "phlix-dl-$taskId") {
@@ -352,8 +361,40 @@ class PhlixDownloaderModule(
 
     @ReactMethod
     fun cancelDownload(taskId: String) {
-        controls[taskId]?.cancelled = true
+        // S-data-02 (phlix-mobile-data-007): capture the control BEFORE
+        // removal so the owned destination survives the un-register; the
+        // writer thread sees `cancelled` at its next chunk and returns, so
+        // the unlink below may race a still-open `.part` handle — POSIX
+        // makes that safe (the write goes to an unlinked inode and the
+        // space is reclaimed on close; any late rename fails and folds into
+        // the finishError path the cancel already won).
+        val control = controls[taskId]
+        control?.cancelled = true
         controls.remove(taskId)
+        control?.destFile?.let { unlinkOwned(it) }
+    }
+
+    /**
+     * S-data-02 (phlix-mobile-data-007) — the cancel lane's own byte sweep.
+     * dest arrives containment-validated (it is the startDownload guard's
+     * result); both candidates go: the `.part` the stream writes into (the
+     * normal case) and the final path (the rename-vs-cancel race). A
+     * missing file is success; a delete failure is never re-thrown into the
+     * bridge — the cancel contract is the flag + the row, the sweep is the
+     * honesty tax on top.
+     */
+    private fun unlinkOwned(dest: File) {
+        try {
+            val part = File(dest.path + ".part")
+            if (part.exists()) {
+                part.delete()
+            }
+            if (dest.exists()) {
+                dest.delete()
+            }
+        } catch (e: Exception) {
+            // Swallowed by design — see the doc comment.
+        }
     }
 
     @ReactMethod
@@ -372,6 +413,15 @@ class PhlixDownloaderModule(
             return
         }
         try {
+            // S-data-02 (phlix-mobile-data-007): the clear/cancel lanes name
+            // the row's FINAL path, but a stream that never reached its
+            // rename lives at `<final>.part`. Sweep both candidates — the
+            // sibling is containment-safe by construction (same directory,
+            // derived from an already-validated path).
+            val part = File(file.path + ".part")
+            if (part.exists()) {
+                part.delete()
+            }
             if (file.exists()) {
                 file.delete()
             }

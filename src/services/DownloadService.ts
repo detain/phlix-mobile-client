@@ -347,6 +347,22 @@ class DownloadService {
     if (PhlixDownloader?.cancelDownload) {
       PhlixDownloader.cancelDownload(taskId);
     }
+    // S-data-02 (phlix-mobile-data-007): the cancel flag alone orphaned the
+    // bytes a started task already owned — Android's writer parked a
+    // `<final>.part` on disk and iOS could lose the race where didFinish had
+    // already moved the final file in. Name the row's path at the bridge:
+    // the module unlinks what it owns (containment re-checked natively, an
+    // absent file resolves true), and this call also sweeps the `.part`
+    // sibling on Android's deleteFile. Best-effort: a rejection never blocks
+    // the row removal — the row is being cancelled regardless.
+    if (task.localPath && PhlixDownloader?.deleteFile) {
+      try {
+        await PhlixDownloader.deleteFile(task.localPath);
+      } catch {
+        // Unlink theater is not cancel theater: the row removal below is
+        // the contract; the byte sweep is a nicety on top of it.
+      }
+    }
     this.activeDownloads.delete(taskId);
     this.resumeData.delete(taskId);
     await store.removeDownload(taskId);
@@ -519,6 +535,14 @@ class DownloadService {
         throw new Error('No downloadable stream available for this item');
       }
       const localPath = this.getLocalPath(task.item, streamUrl);
+      // S-data-02 (phlix-mobile-data-007): record the owned path the moment
+      // the stream starts, not only at completion. handleNativeComplete's
+      // own updateTaskLocalPath stays (it re-affirms the path the native
+      // side published); this latch is what gives a mid-flight row — and
+      // therefore every cancel/clear/partial-accounting path below the
+      // finish line — a file to name. The row value is the contained
+      // destination the native call is issued with, byte-identical.
+      store.updateTaskLocalPath(taskId, localPath);
       store.updateTaskProgress(taskId, task.resumeOffset ?? 0, 0);
 
       // 5-arg shape (taskId, url, localPath, resumeOffset, totalBytesHint) —

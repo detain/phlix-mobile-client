@@ -56,7 +56,6 @@ describe('downloadStore download options (phlix-mobile-once-030)', () => {
       isLoading: false,
       error: null,
       totalStorageUsed: 0,
-      availableStorage: 10 * 1024 * 1024 * 1024,
     });
     await AsyncStorage.clear();
   });

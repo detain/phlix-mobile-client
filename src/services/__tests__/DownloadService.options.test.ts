@@ -90,7 +90,6 @@ function resetStore(): void {
     isLoading: false,
     error: null,
     totalStorageUsed: 0,
-    availableStorage: 10 * 1024 * 1024 * 1024,
   });
 }
 

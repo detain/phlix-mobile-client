@@ -209,18 +209,21 @@ const DownloadItemRow: React.FC<{
   );
 };
 
-const StorageHeader: React.FC<{ used: number; available: number }> = ({ used, available }) => {
-  const total = used + available;
-  const usedPercent = total > 0 ? (used / total) * 100 : 0;
+// S-data-02 (phlix-mobile-data-028): the old header rendered
+// `{used} of {used + available}` and a fill bar sized against that total —
+// where `available` was a fabricated 10 GiB minus used (no free-space API
+// exists in this app). Every figure on that bar except `used` was fiction, so
+// the fiction is gone: the header now states only what is honest — the bytes
+// this store's rows account for on the device. A capacity bar returns only
+// when a real free-space probe lands on the native bridge.
+const StorageHeader: React.FC<{ used: number }> = ({ used }) => {
   return (
     <View style={styles.storageHeader}>
       <View style={styles.storageRow}>
         <Text style={styles.storageLabel}>Storage Used</Text>
-        <Text style={styles.storageValue}>{formatFileSize(used)} of {formatFileSize(total)}</Text>
+        <Text style={styles.storageValue}>{formatFileSize(used)}</Text>
       </View>
-      <View style={styles.storageBar}>
-        <View style={[styles.storageFill, { width: `${usedPercent}%` }]} />
-      </View>
+      <Text style={styles.storageCaption}>held by downloads on this device</Text>
     </View>
   );
 };
@@ -232,7 +235,6 @@ const DownloadsScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const tasks = useDownloadStore((state) => state.tasks);
   const totalStorageUsed = useDownloadStore((state) => state.totalStorageUsed);
-  const availableStorage = useDownloadStore((state) => state.availableStorage);
   // Download actions are driven through `downloadService` (which owns the native
   // bridge + queue), not the store mutators directly — see the handle* callbacks.
   const refreshStorageStats = useDownloadStore((state) => state.refreshStorageStats);
@@ -295,7 +297,7 @@ const DownloadsScreen: React.FC = () => {
         renderItem={renderItem}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
-        ListHeaderComponent={<StorageHeader used={totalStorageUsed} available={availableStorage} />}
+        ListHeaderComponent={<StorageHeader used={totalStorageUsed} />}
       />
     </SafeContainer>
   );
@@ -304,11 +306,12 @@ const DownloadsScreen: React.FC = () => {
 const styles = StyleSheet.create({
   listContent: { padding: 16 },
   storageHeader: { marginBottom: 16, padding: 12, backgroundColor: '#1a1a2e', borderRadius: 12 },
-  storageRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
+  storageRow: { flexDirection: 'row', justifyContent: 'space-between' },
   storageLabel: { color: '#888', fontSize: 13 },
   storageValue: { color: '#fff', fontSize: 13, fontWeight: '600' },
-  storageBar: { height: 4, backgroundColor: '#3d3d3d', borderRadius: 2 },
-  storageFill: { height: '100%', backgroundColor: '#0066cc', borderRadius: 2 },
+  // S-data-02 (phlix-mobile-data-028): the fabricated-capacity bar styles
+  // (storageBar/storageFill) went with the fiction they visualised.
+  storageCaption: { color: '#888', fontSize: 11, marginTop: 4 },
   downloadItem: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a1a2e', borderRadius: 12, padding: 12, marginBottom: 10 },
   thumbnail: { width: 48, height: 64, borderRadius: 6, backgroundColor: '#2d2d44', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   thumbnailText: { fontSize: 20 },

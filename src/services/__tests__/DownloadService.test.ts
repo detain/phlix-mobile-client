@@ -134,7 +134,6 @@ function resetStore(): void {
     isLoading: false,
     error: null,
     totalStorageUsed: 0,
-    availableStorage: 10 * 1024 * 1024 * 1024,
   });
 }
 
@@ -439,15 +438,52 @@ describe('DownloadService', () => {
   });
 
   describe('cancel / delete via native', () => {
-    it('cancelDownload calls native cancel and removes the task', async () => {
+    it('cancelDownload calls native cancel, unlinks the file its row owns, and removes the task', async () => {
       mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
       const { service, native } = loadService({ withNative: true });
       const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
       await flush();
 
+      // S-data-02 (phlix-mobile-data-007): beginDownload records the
+      // destination on the row the moment the stream starts, so a cancelled
+      // mid-flight row can NAME the bytes it owns (Android streams them at
+      // `<path>.part`; the module sweeps that sibling in the same gesture).
+      const owned = useDownloadStore.getState().tasks[taskId].localPath;
+      expect(owned).toBe('/Documents/item_1_Test_Movie.mp4');
+
       await service.cancelDownload(taskId);
       expect(native!.cancelDownload).toHaveBeenCalledWith(taskId);
+      // The JS side of the unlink bridge — the acceptance (b) pin: cancel
+      // now drives the native deleteFile for the path it owned.
+      expect(native!.deleteFile).toHaveBeenCalledWith(owned);
       expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
+    });
+
+    it('cancelDownload of a row that owns no path unlinks nothing', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      // A queued row never reached beginDownload: empty localPath, nothing
+      // on disk to name. The guard must skip the deleteFile call entirely
+      // (and 'paused' keeps the pump from racing this assertion).
+      const item = makeItem({ id: 'item-q' });
+      const row: DownloadTask = {
+        id: 'queued-1',
+        itemId: item.id,
+        item,
+        status: 'paused',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        localPath: '',
+        quality: 'original',
+        createdAt: 1,
+      };
+      useDownloadStore.setState({ tasks: { 'queued-1': row } });
+
+      await service.cancelDownload('queued-1');
+      expect(native!.cancelDownload).toHaveBeenCalledWith('queued-1');
+      expect(native!.deleteFile).not.toHaveBeenCalled();
+      expect(useDownloadStore.getState().tasks['queued-1']).toBeUndefined();
     });
 
     it('deleteDownload calls native deleteFile for a completed task', async () => {

@@ -513,7 +513,6 @@ describe('downloadStore persist-failure law (S-data-04)', () => {
       isLoading: false,
       error: null,
       totalStorageUsed: 0,
-      availableStorage: 0,
     });
   });
 

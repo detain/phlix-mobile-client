@@ -146,7 +146,6 @@ jest.mock('../../components/layout', () => ({
 const mockStoreState: Record<string, unknown> = {
   tasks: {} as Record<string, unknown>,
   totalStorageUsed: 0,
-  availableStorage: 0,
   refreshStorageStats: jest.fn(),
   loadPersistedTasks: jest.fn(),
 };
