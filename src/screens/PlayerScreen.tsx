@@ -2346,16 +2346,6 @@ const PlayerScreen: React.FC = () => {
           resolves to its rail row here, and an unknown id is ignored rather
           than persisted (rails and player must not drift). No audio-bearing
           PROP may reach the native element: the switch rides the command
-          channel only (NativeAudioSelectionBoundary.test.ts pins both). */}
-      {/* P3B-S7 + S407 + S-mobile-once-10/10b: Audio picker fed the store rail.
-          LIVE since 10b: selecting a row both persists the choice for the
-          loaded title AND dispatches setAudioTrack to the native player, keyed
-          by the track's numeric per-type ordinal `index` (the server's
-          media_a{index}.m3u8 numbering). The wire `id` is a DB uuid that never
-          reaches the manifest — dispatching it would select nothing, so the id
-          resolves to its rail row here, and an unknown id is ignored rather
-          than persisted (rails and player must not drift). No audio-bearing
-          PROP may reach the native element: the switch rides the command
           channel only (NativeAudioSelectionBoundary.test.ts pins both).
           S-ui-07: mount-gated — closed means unmounted. */}
       {showAudioPicker && (
