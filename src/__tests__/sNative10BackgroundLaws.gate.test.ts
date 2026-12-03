@@ -65,11 +65,22 @@
 //       and the failed-pause (nil resume data) arm settles destination +
 //       ledger before emitting its honest kError, so Foundation's follow-up
 //       cancel echo cannot double-emit over it.
+//   (8) S-native-10c Info.plist background-transfer declaration — the
+//       UIBackgroundModes audio+fetch presence and documented-value law
+//       live in iosInfoPlist.gate.test.ts (the plist-key file); relaunch
+//       itself is daemon-driven, so the entry is the plan's declared-mode
+//       mandate, not the mechanism, and no invented transfer value may
+//       ever appear in the array.
 //
 // Measured figures: battery alone 17/17 GREEN (jest --runInBand); full suite
-// at this lane: 182 suites / 2620 pass + 5 fail (all three foreign red
-// families only: textScalePolicy, mediaCardMemoSurvival, keyboardAndSkeleton
-// — known-red roster), npx tsc --noEmit exit 0.
+// at the S-native-10c lane: 185 suites / 2656 pass + 8 fail + 1 skip (four
+// foreign red families only: textScalePolicy, mediaCardMemoSurvival,
+// keyboardAndSkeleton, sequencedLoaders — known-red roster), npx tsc --noEmit
+// exit 0. The (8) plist leg itself runs in iosInfoPlist.gate.test.ts (8/8
+// GREEN with it); mutation trials on Info.plist: deleting the fetch string
+// reddens ONLY the presence pin [1 failed]; replacing it with the invented
+// background-downloads value reddens presence AND documented-value pins
+// [2 failed] — both non-vacuous, file restored md5-verified.
 // Mutation self-proofs (each run in the shared tree against this battery,
 // file restored md5-verified after): deleting the AppDelegate handoff
 // (signature + selector lookup) reddens (1)+(2) [2 failed]; re-inserting the
