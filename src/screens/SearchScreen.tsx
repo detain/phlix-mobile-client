@@ -35,7 +35,6 @@ import {
   activeLetters,
   hasActiveFilters,
   searchGridColumns,
-  type MediaFilters,
 } from './search/searchScreenHelpers';
 import {
   useMediaFilterControls,
@@ -322,20 +321,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     paddingBottom: 8,
-  },
-  filterButton: {
-    backgroundColor: '#2d2d44',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  filterButtonActive: {
-    backgroundColor: '#0066cc',
-  },
-  filterButtonText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '600',
   },
   resultCount: {
     color: '#888',

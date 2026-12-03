@@ -193,9 +193,24 @@ const LibraryScreen: React.FC = () => {
         hasItemsRef.current = hasItemsRef.current || response.items.length > 0;
       }
 
-      // The items endpoint returns no has_more/total; infer from page fullness.
-      setHasMore(response.items.length === LIMIT);
-      offsetRef.current = newOffset + response.items.length;
+      // S-mobile-once-54 r2 (review Major 1): /media enforces the parental cap
+      // POST-QUERY (WebPortalRouter::getMedia → filterItems) — the SQL LIMIT/
+      // OFFSET walk the UNCAPPED set, so a capped profile legitimately gets
+      // short (even empty) pages while allowed rows still exist beyond the
+      // current window. Page fullness is therefore NOT a reliable end-of-list
+      // signal on this endpoint (the /items-era inference silently killed the
+      // pager for child accounts), and advancing by SERVED rows re-serves
+      // rows. The offset always walks the REQUESTED window (server, pre-gate
+      // coordinates); hasMore rides the un-gated `total` /media returns, with
+      // the /items-era fullness inference only as a fallback for responses
+      // that omit it.
+      const nextWindowStart = newOffset + LIMIT;
+      offsetRef.current = nextWindowStart;
+      setHasMore(
+        typeof response.total === 'number'
+          ? nextWindowStart < response.total
+          : response.items.length === LIMIT
+      );
     } catch (err) {
       console.error('Failed to load library items:', err);
       if (generation === itemsGenerationRef.current) {
