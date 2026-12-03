@@ -185,6 +185,44 @@ interface DownloadState {
 const DOWNLOADS_KEY = 'phlix_downloads_v2';
 const STORAGE_KEY = 'phlix_download_storage';
 
+/**
+ * phlix-mobile-data-038 — the key pre-v2-bump builds wrote. Nothing in this
+ * store can read it any more, so its rows used to sit in AsyncStorage forever,
+ * invisible and undeletable. loadPersistedTasks now reads it ONCE (to log what
+ * it drops) and removes it — the same one-time sweep discipline hubStore
+ * applies to its legacy keys. No migration: the v1 era predates the restore
+ * shaping (sanitized localPath, status whitelist) this store refuses to
+ * re-trust, and the plan rules are read-and-remove.
+ */
+const LEGACY_DOWNLOADS_KEY = 'phlix_downloads_v1';
+
+/**
+ * phlix-mobile-data-022 — the single serialized write chain. Every
+ * persistTasks() call takes its snapshot synchronously at CALL time and its
+ * AsyncStorage write runs at the back of this chain, so overlapping
+ * fire-and-forget callers can never land an older snapshot after a newer one
+ * (completion order now equals snapshot order). Each link swallows its own
+ * errors into the store `error` slot, so the chain never carries a rejected
+ * tail that would wedge all later persists.
+ */
+let writeChain: Promise<void> = Promise.resolve();
+
+/**
+ * phlix-mobile-data-039 — mid-flight offset throttle bookkeeping. Maps a
+ * task id to the {progress, time} point of its LAST persist fired from
+ * updateTaskProgress; a write only rides the next progress callback once
+ * progress has advanced by OFFSET_PERSIST_MIN_PROGRESS_DELTA since it, or
+ * OFFSET_PERSIST_MIN_INTERVAL_MS has elapsed (first report of a task always
+ * persists, seeding the stamp).
+ */
+interface OffsetPersistStamp {
+  progress: number;
+  time: number;
+}
+const offsetPersistStamps = new Map<string, OffsetPersistStamp>();
+const OFFSET_PERSIST_MIN_PROGRESS_DELTA = 0.02;
+const OFFSET_PERSIST_MIN_INTERVAL_MS = 5000;
+
 export const useDownloadStore = create<DownloadState>((set, get) => ({
   tasks: {},
   // S-data-05 (phlix-mobile-data-018): the former `queue` mirror was dead
@@ -220,6 +258,10 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
     const failed = Object.values(tasks).find((t) => t.itemId === item.id && t.status === 'failed');
     if (failed) {
+      // phlix-mobile-data-039 — revival resets progress to zero; drop the
+      // stale throttle stamp so the revived run's first progress report
+      // persists a fresh offset instead of comparing against the failed run.
+      offsetPersistStamps.delete(failed.id);
       set((state) => ({ tasks: { ...state.tasks, [failed.id]: requeuedFrom(failed) }, error: null }));
       await get().persistTasks();
       return failed.id;
@@ -250,6 +292,9 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     if (!tasks[taskId]) {
       return;
     }
+    // phlix-mobile-data-039 — the row is gone; its throttle stamp must not
+    // outlive it (an id re-added later starts from a clean slate).
+    offsetPersistStamps.delete(taskId);
     set((state) => {
       const next = { ...state.tasks };
       delete next[taskId];
@@ -283,6 +328,9 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   retryDownload: (taskId: string) => {
     const task = get().tasks[taskId];
     if (task && task.status === 'failed') {
+      // phlix-mobile-data-039 — revival resets progress/resumeOffset; drop
+      // the stale stamp so the retried run's first report persists afresh.
+      offsetPersistStamps.delete(taskId);
       set((state) => ({ tasks: { ...state.tasks, [taskId]: requeuedFrom(task) } }));
       get().persistTasks();
     }
@@ -296,6 +344,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     if (staleIds.length === 0) {
       return;
     }
+    staleIds.forEach((id) => offsetPersistStamps.delete(id));
     set((state) => {
       const next = { ...state.tasks };
       staleIds.forEach((id) => {
@@ -312,6 +361,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   clearCompleted: () => {
     const { tasks } = get();
     const completedIds = Object.values(tasks).filter((t) => t.status === 'completed').map((t) => t.id);
+    completedIds.forEach((id) => offsetPersistStamps.delete(id));
     set((state) => {
       const next = { ...state.tasks };
       completedIds.forEach((id) => delete next[id]);
@@ -345,6 +395,27 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         },
       };
     });
+    // phlix-mobile-data-039 — resumeOffset used to be an in-memory-only field:
+    // nothing here persisted while bytes arrived, so a process kill left the
+    // on-disk copy stale (typically 0) and beginDownload re-fetched from zero
+    // despite the partial file. A throttled persist now rides the in-memory
+    // update: the first report of a task writes immediately (seeding the
+    // stamp), and later ones only once progress has advanced ≥2% or ≥5s have
+    // passed since the last offset write — hot progress callbacks stay cheap.
+    const task = get().tasks[taskId];
+    if (!task) {
+      return;
+    }
+    const now = Date.now();
+    const stamp = offsetPersistStamps.get(taskId);
+    if (
+      !stamp ||
+      task.progress - stamp.progress >= OFFSET_PERSIST_MIN_PROGRESS_DELTA ||
+      now - stamp.time >= OFFSET_PERSIST_MIN_INTERVAL_MS
+    ) {
+      offsetPersistStamps.set(taskId, { progress: task.progress, time: now });
+      get().persistTasks();
+    }
   },
 
   updateTaskStatus: (taskId: string, status: DownloadStatus, error?: string) => {
@@ -363,6 +434,13 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       }
       return { tasks: { ...state.tasks, [taskId]: { ...task, ...updates } } };
     });
+    // phlix-mobile-data-039 — a terminal status ends the byte stream; its
+    // throttle stamp is retired (the persistTasks() below already writes the
+    // final state to disk, and a future re-run seeds a fresh stamp).
+    const settled = get().tasks[taskId];
+    if (settled && (settled.status === 'completed' || settled.status === 'failed' || settled.status === 'cancelled')) {
+      offsetPersistStamps.delete(taskId);
+    }
     get().persistTasks();
     get().refreshStorageStats();
   },
@@ -381,10 +459,33 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   loadPersistedTasks: async (opts?: { requeueZombies?: boolean }) => {
     try {
       let prunedAtRestore = false;
-      const [data, storageData] = await Promise.all([
+      const [data, storageData, legacyData] = await Promise.all([
         AsyncStorage.getItem(DOWNLOADS_KEY),
         AsyncStorage.getItem(STORAGE_KEY),
+        AsyncStorage.getItem(LEGACY_DOWNLOADS_KEY),
       ]);
+      // phlix-mobile-data-038 — one-time sweep of the pre-v2 key. The blob is
+      // read only to account for what is dropped in the log; its rows are NOT
+      // migrated (v1 predates this store's restore shaping and must not be
+      // re-trusted through it) and the key is removed so it can never squat
+      // in AsyncStorage again. Absent key: no removeItem, nothing to do.
+      if (legacyData !== null) {
+        let dropped = 'unparseable';
+        try {
+          const parsedLegacy: unknown = JSON.parse(legacyData);
+          if (typeof parsedLegacy === 'object' && parsedLegacy !== null && !Array.isArray(parsedLegacy)) {
+            dropped = `${Object.keys(parsedLegacy as object).length} row(s)`;
+          } else {
+            dropped = 'non-object blob';
+          }
+        } catch {
+          // leave `dropped` as 'unparseable'
+        }
+        await AsyncStorage.removeItem(LEGACY_DOWNLOADS_KEY);
+        console.warn(
+          `[downloadStore] Swept legacy '${LEGACY_DOWNLOADS_KEY}' key (${dropped}); pre-v2 rows were not migrated.`,
+        );
+      }
       if (data) {
         // M-MOBILE-31 — the restored map feeds `Object.values(tasks)` loops in
         // the queue scheduler; a corrupted/tampered blob (scalar, array, or
@@ -462,32 +563,44 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   },
 
   persistTasks: async () => {
-    try {
-      const { tasks, totalStorageUsed, availableStorage } = get();
-      await Promise.all([
-        AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify(tasks)),
-        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ totalStorageUsed, availableStorage })),
-      ]);
-      // S-data-04 (phlix-mobile-data-023): a later successful write proves the
-      // in-memory map and the on-disk blob agree again, so the persist-failure
-      // notice retires instead of haunting the slot forever. Conditional set
-      // keeps clean persists identity-stable.
-      if (get().error !== null) {
-        set({ error: null });
+    // phlix-mobile-data-022 — the snapshot is taken HERE, synchronously at
+    // call time (exactly what the old body serialized before its first
+    // await), but the write itself is appended to `writeChain` instead of
+    // racing every other caller's write. The returned promise settles with
+    // THIS link, so awaited call sites (addDownload, removeDownload, the
+    // restore write-back) still mean what they always meant.
+    const { tasks, totalStorageUsed, availableStorage } = get();
+    const tasksSnapshot = JSON.stringify(tasks);
+    const storageSnapshot = JSON.stringify({ totalStorageUsed, availableStorage });
+    const write = writeChain.then(async () => {
+      try {
+        await Promise.all([
+          AsyncStorage.setItem(DOWNLOADS_KEY, tasksSnapshot),
+          AsyncStorage.setItem(STORAGE_KEY, storageSnapshot),
+        ]);
+        // S-data-04 (phlix-mobile-data-023): a later successful write proves the
+        // in-memory map and the on-disk blob agree again, so the persist-failure
+        // notice retires instead of haunting the slot forever. Conditional set
+        // keeps clean persists identity-stable.
+        if (get().error !== null) {
+          set({ error: null });
+        }
+      } catch (err) {
+        // S-data-04 (phlix-mobile-data-023): console.error alone let every
+        // caller — addDownload handing back its taskId, clear/cancel/retry
+        // returning normally — report success on data that never reached disk
+        // (quota/IO failure), losing rows on kill. The store `error` slot
+        // exists for exactly this failure class; surface it there as well as
+        // the console. Callers keep their void-ish contract: the truth lives
+        // in the slot, not in a thrown exception the fire-and-forget arms
+        // (updateTaskStatus etc.) could not catch.
+        console.error('[downloadStore] Failed to persist:', err);
+        const reason = err instanceof Error ? err.message : String(err);
+        set({ error: `Failed to save downloads to device storage (${reason})` });
       }
-    } catch (err) {
-      // S-data-04 (phlix-mobile-data-023): console.error alone let every
-      // caller — addDownload handing back its taskId, clear/cancel/retry
-      // returning normally — report success on data that never reached disk
-      // (quota/IO failure), losing rows on kill. The store `error` slot
-      // exists for exactly this failure class; surface it there as well as
-      // the console. Callers keep their void-ish contract: the truth lives
-      // in the slot, not in a thrown exception the fire-and-forget arms
-      // (updateTaskStatus etc.) could not catch.
-      console.error('[downloadStore] Failed to persist:', err);
-      const reason = err instanceof Error ? err.message : String(err);
-      set({ error: `Failed to save downloads to device storage (${reason})` });
-    }
+    });
+    writeChain = write;
+    return write;
   },
 
   refreshStorageStats: async () => {

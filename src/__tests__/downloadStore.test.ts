@@ -41,6 +41,18 @@ function makeTask(overrides: Partial<DownloadTask> = {}): DownloadTask {
   };
 }
 
+/**
+ * Drain the microtask queue a good deal so chained persistTasks writes reach
+ * the (mock-resolved) AsyncStorage before the next assertion. The jest
+ * async-storage mock settles on microtasks, never timers, so a bounded turn
+ * loop is deterministic here.
+ */
+async function flushMicrotasks(turns = 25): Promise<void> {
+  for (let i = 0; i < turns; i++) {
+    await Promise.resolve();
+  }
+}
+
 describe('downloadStore', () => {
   beforeEach(() => {
     useDownloadStore.setState({
@@ -550,6 +562,236 @@ describe('downloadStore', () => {
       expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['good']);
       expect(useDownloadStore.getState().totalStorageUsed).toBe(123);
       expect(useDownloadStore.getState().availableStorage).toBe(456);
+    });
+  });
+
+  // phlix-mobile-data-022 — persistTasks used to fire-and-forget full-snapshot
+  // writes; overlapping calls could complete out of order and an OLDER list
+  // could land last. Writes are now chained: snapshot order equals write order,
+  // and the next write does not even START while one is in flight.
+  describe('persist write serialization (S-data-03 / data-022)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    it('chains overlapping persistTasks calls so an older snapshot cannot land last', async () => {
+      // The AsyncStorage jest mock's methods are themselves jest.fn(), and
+      // jest.spyOn on an existing mock REUSES it (mutating the base impl) —
+      // so the gate is installed as a manual property swap and restored
+      // byte-exact. Non-DOWNLOADS writes settle locally: this test asserts
+      // only on the gated snapshots, never on live storage.
+      const originalSetItem = AsyncStorage.setItem;
+      const gated: Array<{ value: string; resolve: () => void }> = [];
+      AsyncStorage.setItem = ((key: string, value: string) =>
+        key === DOWNLOADS_KEY
+          ? new Promise<void>((resolve) => gated.push({ value, resolve }))
+          : Promise.resolve()) as typeof AsyncStorage.setItem;
+      try {
+        useDownloadStore.setState({ tasks: { 'task-1': makeTask({ id: 'task-1' }) } });
+        const first = useDownloadStore.getState().persistTasks();
+
+        // Mutate and persist again BEFORE the first write resolves: the second
+        // call's snapshot is the newer truth and must land after it.
+        useDownloadStore.setState({ tasks: {} });
+        const second = useDownloadStore.getState().persistTasks();
+
+        await flushMicrotasks();
+        // Serialization proof: only the FIRST write has even been issued. The
+        // pre-chain shape would have called setItem twice by now.
+        expect(gated.length).toBe(1);
+        expect(JSON.parse(gated[0].value)).toHaveProperty('task-1');
+
+        // A third call rides the back of the chain while link 1 is still in
+        // flight — releasing link 1 must start link 2, never link 3.
+        useDownloadStore.setState({ tasks: { 'task-2': makeTask({ id: 'task-2' }) } });
+        const third = useDownloadStore.getState().persistTasks();
+        expect(gated.length).toBe(1);
+        gated[0].resolve();
+
+        await flushMicrotasks();
+        expect(gated.length).toBe(2);
+        expect(JSON.parse(gated[1].value)).toEqual({});
+        gated[1].resolve();
+
+        await flushMicrotasks();
+        expect(gated.length).toBe(3);
+        expect(JSON.parse(gated[2].value)).toHaveProperty('task-2');
+        gated[2].resolve();
+
+        await Promise.all([first, second, third]);
+      } finally {
+        AsyncStorage.setItem = originalSetItem;
+      }
+    });
+
+    it('keeps the chain alive after a failing write (rejected link cannot wedge later persists)', async () => {
+      // Manual property swap (see the serialization test's note) with a
+      // SYNCHRONOUS throw for the failure: a detached Promise.reject would
+      // orphan its rejection (unhandledRejection kills the jest worker
+      // before results print). The link's try/catch must absorb the throw
+      // and later links must still run.
+      const originalSetItem = AsyncStorage.setItem;
+      const written: string[] = [];
+      let failNext = true;
+      AsyncStorage.setItem = ((key: string, value: string) => {
+        if (key === DOWNLOADS_KEY) {
+          if (failNext) {
+            failNext = false;
+            throw new Error('quota');
+          }
+          written.push(value);
+        }
+        return Promise.resolve();
+      }) as typeof AsyncStorage.setItem;
+      try {
+        useDownloadStore.setState({ tasks: { 'task-bad': makeTask({ id: 'task-bad', itemId: 'item-bad' }) } });
+        await useDownloadStore.getState().persistTasks();
+        expect(useDownloadStore.getState().error).toContain('Failed to save downloads');
+        expect(written.length).toBe(0);
+        // A later persist must still reach disk and clear the error slot.
+        useDownloadStore.setState({ tasks: { 'task-9': makeTask({ id: 'task-9', itemId: 'item-9' }) } });
+        await useDownloadStore.getState().persistTasks();
+        expect(written.length).toBe(1);
+        expect(JSON.parse(written[0])).toHaveProperty('task-9');
+        expect(useDownloadStore.getState().error).toBeNull();
+      } finally {
+        AsyncStorage.setItem = originalSetItem;
+      }
+    });
+  });
+
+  // phlix-mobile-data-038 — the v2 key bump left 'phlix_downloads_v1' rows in
+  // AsyncStorage forever (unreadable, undeletable). First restore now reads
+  // the v1 key once for accounting and sweeps it; its rows are NOT migrated
+  // back into the shaped restore path.
+  describe('legacy v1 key sweep (S-data-03 / data-038)', () => {
+    const LEGACY_KEY = 'phlix_downloads_v1';
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    it('removes the phlix_downloads_v1 key on first restore without migrating its rows', async () => {
+      await AsyncStorage.setItem(
+        LEGACY_KEY,
+        JSON.stringify({ old_task: { id: 'old_task', itemId: 'm', status: 'completed', localPath: '/old/path.mp4' } })
+      );
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(await AsyncStorage.getItem(LEGACY_KEY)).toBeNull();
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('sweeps an unparseable v1 blob too and still restores v2 rows normally', async () => {
+      await AsyncStorage.setItem(LEGACY_KEY, '{not json');
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({ good: { id: 'good', itemId: 'media-1', status: 'completed', localPath: '/Documents/m.mp4' } })
+      );
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(await AsyncStorage.getItem(LEGACY_KEY)).toBeNull();
+      expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['good']);
+    });
+
+    it('does not touch AsyncStorage removal at all when the v1 key is absent', async () => {
+      // Manual property swap (jest.spyOn would reuse and mutate the mock's
+      // own jest.fn — see the serialization test's note).
+      const originalRemoveItem = AsyncStorage.removeItem;
+      const removeCalls: string[] = [];
+      AsyncStorage.removeItem = ((key: string) => {
+        removeCalls.push(key);
+        return originalRemoveItem.call(AsyncStorage, key);
+      }) as typeof AsyncStorage.removeItem;
+      try {
+        await useDownloadStore.getState().loadPersistedTasks();
+        expect(removeCalls).toEqual([]);
+      } finally {
+        AsyncStorage.removeItem = originalRemoveItem;
+      }
+    });
+  });
+
+  // phlix-mobile-data-039 — updateTaskProgress used to update resumeOffset in
+  // memory only; a process kill restored a stale (often zero) offset and the
+  // bytes re-downloaded from scratch. Persistence now rides the in-memory
+  // update, throttled to ≥2% progress or ≥5s since the last offset write.
+  describe('throttled resumeOffset persistence (S-data-03 / data-039)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    it('persists the first progress report, holds sub-2% follow-ups, writes on the ≥2% arm', async () => {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-thr-1' }));
+      // No spies: the throttle is observed through what actually lands on
+      // disk after each progress report (the jest storage mock settles on
+      // microtasks, so flushMicrotasks drains the write chain).
+      const readDisk = async (): Promise<Record<string, DownloadTask>> =>
+        JSON.parse(((await AsyncStorage.getItem(DOWNLOADS_KEY)) ?? '{}') as string);
+      const store = useDownloadStore.getState();
+      store.updateTaskProgress(taskId, 1, 100); // first report => persists immediately, seeds stamp
+      await flushMicrotasks();
+      expect((await readDisk())[taskId].resumeOffset).toBe(1);
+
+      store.updateTaskProgress(taskId, 2, 100); // +1% inside the window => throttled, disk unchanged
+      await flushMicrotasks();
+      expect((await readDisk())[taskId].resumeOffset).toBe(1);
+
+      store.updateTaskProgress(taskId, 5, 100); // +3% over the last written point => fires
+      await flushMicrotasks();
+      const stored = await readDisk();
+      expect(stored[taskId].resumeOffset).toBe(5);
+      expect(stored[taskId].status).toBe('downloading');
+    });
+
+    it('writes on the ≥5s time arm even below the progress floor', async () => {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-thr-2' }));
+      const readDisk = async (): Promise<Record<string, DownloadTask>> =>
+        JSON.parse(((await AsyncStorage.getItem(DOWNLOADS_KEY)) ?? '{}') as string);
+      // Date.now is a plain native fn — spyOn/rebuild is safe here (unlike
+      // the AsyncStorage mock's own jest.fn methods).
+      const nowSpy = jest.spyOn(Date, 'now');
+      try {
+        const store = useDownloadStore.getState();
+        const t0 = Date.now();
+        nowSpy.mockReturnValue(t0);
+        store.updateTaskProgress(taskId, 1, 100); // seed write
+        await flushMicrotasks();
+        expect((await readDisk())[taskId].resumeOffset).toBe(1);
+
+        nowSpy.mockReturnValue(t0 + 6000); // +0.5% but 6s later => time arm fires
+        store.updateTaskProgress(taskId, 1.5, 100);
+        await flushMicrotasks();
+        expect((await readDisk())[taskId].resumeOffset).toBe(1.5);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('PIN: a restored task carries a NON-ZERO resumeOffset from mid-flight progress alone', async () => {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-kill' }));
+      // Only progress callbacks — NO status change — feed the bytes…
+      useDownloadStore.getState().updateTaskProgress(taskId, 30 * 1024 * 1024, 100 * 1024 * 1024);
+      await flushMicrotasks();
+      // …then simulate the process kill: memory gone, cold-boot restore.
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      const restored = useDownloadStore.getState().tasks[taskId];
+      expect(restored).toBeDefined();
+      expect(restored.resumeOffset).toBe(30 * 1024 * 1024);
+      expect(restored.resumeOffset).toBeGreaterThan(0);
+      // The cold-boot zombie sweep requeues the row while the offset rides
+      // along — exactly what beginDownload hands the native resume.
+      expect(restored.status).toBe('queued');
     });
   });
 });
