@@ -31,14 +31,18 @@
 // wiring (feed → store → picker props / native `subtitleUrl` prop).
 
 import { AUTO_QUALITY } from '@phlix/contracts';
+import fs from 'node:fs';
+import nodePath from 'node:path';
 import { Alert as RNAlert, Platform as RNPlatform } from 'react-native';
 import type { AudioTrack, SubtitleTrack } from '../../types/playback';
 import { SubtitleTrackList } from '../../components/player/SubtitleTrackList';
 import { AudioTrackList } from '../../components/player/AudioTrackList';
+import { SkipButton } from '../../components/player/SkipButton';
 import { SleepTimerMenu, SleepTimerDisplay } from '../../components/player/SleepTimer';
-import { SyncPlayOverlay } from '../../components/syncplay';
+import { SyncPlayOverlay, SyncPlayModal } from '../../components/syncplay';
 import { CastButton } from '../../components/cast/CastButton';
 import { ErrorView } from '../../components/ui/ErrorView';
+import PlaybackTicker from '../../components/player/PlaybackTicker';
 
 // ── controlled hook host ──────────────────────────────────────────────────
 // A minimal, single-component hooks runtime. Slots are keyed by call order,
@@ -391,7 +395,8 @@ const findPlayer = (tree: unknown): El | null =>
     (el) => el.props.autoPlay === true && 'startPosition' in el.props,
   );
 
-// The QualityMenu element (mounted unconditionally; carries onSelect + options).
+// The QualityMenu element (S-ui-07: mount-gated — only present while the
+// sheet is open; carries onSelect + options).
 const findQualityMenu = (tree: unknown): El | null =>
   findEl(
     tree,
@@ -515,11 +520,60 @@ const LADDER = {
   ],
 };
 
+// S-ui-07: PlayerScreen's position readouts (SeekBar/SkipButtons) live behind
+// PlaybackTicker islands — render-props the harness cannot walk through. mount()
+// therefore commits each island on its OWN HookHost after every screen commit,
+// keyed by document order (islands appear/disappear only with the rail, never
+// re-order). Tests read the screen via host.tree and any position-bearing leaf
+// via trees() (screen tree first, then island trees, in island order).
 function mount() {
   const host = new HookHost();
   mountedHost = host;
-  const render = () => host.render(() => (PlayerScreen as unknown as () => unknown)());
-  return { host, render, rerender: () => host.rerender() };
+  const islandHosts: HookHost[] = [];
+  const collectTickers = (node: unknown, out: El[]): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) collectTickers(child, out);
+      return;
+    }
+    if (isEl(node)) {
+      if (node.type === PlaybackTicker) {
+        out.push(node);
+        return; // island interior belongs to the island host.
+      }
+      collectTickers(node.props.children, out);
+    }
+  };
+  const tickerElements = (): El[] => {
+    const found: El[] = [];
+    collectTickers(host.tree, found);
+    return found;
+  };
+  const commitIslands = (): void => {
+    const tickers = tickerElements();
+    while (islandHosts.length > tickers.length) {
+      islandHosts.pop()!.unmount();
+    }
+    tickers.forEach((el, index) => {
+      const island = islandHosts[index] ?? (islandHosts[index] = new HookHost());
+      island.render(() => (el.type as (props: unknown) => unknown)(el.props));
+    });
+  };
+  const render = () => {
+    const tree = host.render(() => (PlayerScreen as unknown as () => unknown)());
+    commitIslands();
+    return tree;
+  };
+  return {
+    host,
+    render,
+    rerender: () => {
+      const tree = host.rerender();
+      commitIslands();
+      return tree;
+    },
+    trees: (): unknown[] => [host.tree, ...islandHosts.map((island) => island.tree)],
+    tickerElements,
+  };
 }
 
 // Bring the screen up on the direct-play path (menu hidden, no ladder yet).
@@ -591,6 +645,16 @@ beforeEach(() => {
 });
 
 describe('PlayerScreen — G3 quality wiring', () => {
+  // S-ui-07: the quality sheet is mount-gated — an open press is the REAL
+  // affordance (it previously read the always-mounted CLOSED menu's props).
+  const openQuality = (h: ReturnType<typeof mount>): El => {
+    const pill = findQualityButton(h.host.tree);
+    expect(pill).not.toBeNull();
+    (pill!.props.onPress as () => void)();
+    h.rerender();
+    return findQualityMenu(h.host.tree)!;
+  };
+
   it('renders the native player and HIDES the quality menu on direct play (no ladder)', async () => {
     const h = await bootDirectPlay();
     const player = findPlayer(h.host.tree);
@@ -603,9 +667,9 @@ describe('PlayerScreen — G3 quality wiring', () => {
   it('SHOWS the quality menu once a transcode ladder resolves', async () => {
     const h = await bootDirectPlay();
     await triggerTranscode(h);
-    const button = findQualityButton(h.host.tree);
-    expect(button).not.toBeNull();
-    const menu = findQualityMenu(h.host.tree);
+    // S-ui-07 mount-gate conviction: closed ⇒ absent from the tree.
+    expect(findQualityMenu(h.host.tree)).toBeNull();
+    const menu = openQuality(h);
     expect(menu).not.toBeNull();
     // Auto + 720p + 480p = 3 options.
     expect((menu!.props.options as unknown[]).length).toBe(3);
@@ -618,7 +682,7 @@ describe('PlayerScreen — G3 quality wiring', () => {
     const player = findPlayer(h.host.tree);
     // Seeded to the persisted rung ⇒ plays that rung's own media playlist.
     expect(player!.props.src).toBe('https://cdn/media_v720.m3u8');
-    const menu = findQualityMenu(h.host.tree);
+    const menu = openQuality(h);
     expect(menu!.props.selected).toBe('720p');
     // Seeding must NOT re-persist the setting.
     expect(mockSettings.setDefaultQuality).not.toHaveBeenCalled();
@@ -630,7 +694,7 @@ describe('PlayerScreen — G3 quality wiring', () => {
     await triggerTranscode(h);
     const player = findPlayer(h.host.tree);
     expect(player!.props.src).toBe('https://cdn/master.m3u8');
-    const menu = findQualityMenu(h.host.tree);
+    const menu = openQuality(h);
     expect(menu!.props.selected).toBe(AUTO_QUALITY);
   });
 
@@ -647,7 +711,7 @@ describe('PlayerScreen — G3 quality wiring', () => {
     h.rerender(); // commit → currentPositionRef syncs to 137
 
     // Pin a rung mid-play.
-    const menu = findQualityMenu(h.host.tree);
+    const menu = openQuality(h);
     (menu!.props.onSelect as (v: string) => void)('480p');
     h.rerender();
 
@@ -670,7 +734,7 @@ describe('PlayerScreen — G3 quality wiring', () => {
     });
     h.rerender();
 
-    const menu = findQualityMenu(h.host.tree);
+    const menu = openQuality(h);
     (menu!.props.onSelect as (v: string) => void)(AUTO_QUALITY);
     h.rerender();
 
@@ -771,7 +835,7 @@ describe('PlayerScreen — S293 SyncPlay send boundaries (seconds → ms)', () =
   it('the internal clock stays SECONDS while the wire carries ms', async () => {
     const h = await bootAt42_5s();
     // SeekBar is fed the internal seconds state — conversion must NOT leak in.
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(42.5);
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(42.5);
   });
 });
 
@@ -804,7 +868,7 @@ describe('PlayerScreen — S441 inbound seek lands as seconds', () => {
     seekHandler({ type: 'seek', position: 42.5, serverTime: Date.now() });
     h.rerender();
 
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(42.5);
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(42.5);
   });
 });
 
@@ -850,7 +914,7 @@ describe('PlayerScreen — MW-118 member play/pause re-anchor', () => {
   }
 
   const seekNow = (h: Awaited<ReturnType<typeof bootLocalAt>>) =>
-    findSeekBar(h.host.tree)!.props.currentTime;
+    findSeekBar(h.trees())!.props.currentTime;
 
   it('a member PLAY more than the window away moves the playhead (MW-118)', async () => {
     const h = await bootLocalAt(10);
@@ -937,12 +1001,26 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
     h.host.unmount();
   });
 
+  // S-ui-07 mount-gating: every sheet below is ABSENT while closed — tests
+  // must press its rail button (and re-commit) before reading its props.
+  const openRail = (h: ReturnType<typeof mount>, label: string): void => {
+    const button = findButton(h.host.tree, label);
+    expect(button).not.toBeNull();
+    (button!.props.onPress as () => void)();
+    h.rerender();
+  };
+
   it('kills the button/picker duality: CC button gate and modal read the SAME store rail', async () => {
     const h = await bootWithTracks();
     const ccButton = findButton(h.host.tree, 'Subtitles');
     expect(ccButton).not.toBeNull(); // store rail non-empty ⇒ button shows
+    // S-ui-07: closed = absent from the tree (no hidden mount).
+    expect(findRailModal(h.host.tree, SubtitleTrackList)).toBeNull();
+    (ccButton!.props.onPress as () => void)();
+    h.rerender();
     const modal = findRailModal(h.host.tree, SubtitleTrackList);
     expect(modal).not.toBeNull();
+    expect(modal!.props.visible).toBe(true);
     expect(modal!.props.tracks).toBe(mockPlayerStore.subtitleTracks); // identical reference
   });
 
@@ -951,6 +1029,7 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
     const playerBefore = findPlayer(h.host.tree);
     expect(playerBefore!.props.subtitleUrl).toBe(''); // off by default
 
+    openRail(h, 'Subtitles'); // S-ui-07: mount-gated — open before use.
     const modal = findRailModal(h.host.tree, SubtitleTrackList);
     (modal!.props.onSelect as (id: string | null) => void)('ss-1');
     h.rerender();
@@ -965,6 +1044,7 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
 
   it('subtitle OFF row resets the observable effect to empty string', async () => {
     const h = await bootWithTracks();
+    openRail(h, 'Subtitles'); // S-ui-07: mount-gated — open before use.
     const modal = findRailModal(h.host.tree, SubtitleTrackList);
     (modal!.props.onSelect as (id: string | null) => void)('ss-2');
     h.rerender();
@@ -976,6 +1056,7 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
 
   it('AUDIO picker carries the named refusal note into the modal', async () => {
     const h = await bootWithTracks();
+    openRail(h, 'Audio tracks'); // S-ui-07: mount-gated — open before use.
     const modal = findRailModal(h.host.tree, AudioTrackList);
     expect(modal).not.toBeNull();
     expect(modal!.props.note).toBe(AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE);
@@ -984,6 +1065,7 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
 
   it('AUDIO selection PERSISTS to the store but emits NO native audio surface (named refusal)', async () => {
     const h = await bootWithTracks();
+    openRail(h, 'Audio tracks'); // S-ui-07: mount-gated — open before use.
     const modal = findRailModal(h.host.tree, AudioTrackList);
     // The picker is POPULATED (fake transport → store → modal), not phantom.
     expect(modal!.props.tracks).toEqual(GOLDEN_AUDIO_TRACKS);
@@ -1035,6 +1117,7 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
     expect(mockPlayerStore.subtitleTracks).toHaveLength(1);
     expect((mockPlayerStore.subtitleTracks[0] as { id: string }).id).toBe('tx-0');
     // The synth URL is already ABSOLUTE — the boundary passes it through.
+    openRail(h, 'Subtitles'); // S-ui-07: mount-gated — open before use.
     const modal = findRailModal(h.host.tree, SubtitleTrackList);
     (modal!.props.onSelect as (id: string | null) => void)('tx-0');
     h.rerender();
@@ -1282,14 +1365,14 @@ describe('PlayerScreen — M-MOBILE-13 syncplay-aware seek routing', () => {
   }
 
   const seekTo = (h: Awaited<ReturnType<typeof bootGroupedAt42_5s>>, seconds: number) => {
-    (findSeekBar(h.host.tree)!.props.onSeek as (p: number) => void)(seconds);
+    (findSeekBar(h.trees())!.props.onSeek as (p: number) => void)(seconds);
     h.rerender();
   };
 
   it('grouped HOST: one drag-commit broadcasts the seek in WIRE MS, exact', async () => {
     const h = await bootGroupedAt42_5s({ grouped: true, isHost: true });
     // The host's bar is interactive.
-    expect(findSeekBar(h.host.tree)!.props.canSeek).toBe(true);
+    expect(findSeekBar(h.trees())!.props.canSeek).toBe(true);
 
     seekTo(h, 480);
 
@@ -1298,12 +1381,12 @@ describe('PlayerScreen — M-MOBILE-13 syncplay-aware seek routing', () => {
     expect(mockSyncPlaySvc().sendSeek).toHaveBeenCalledTimes(1);
     expect(mockSyncPlaySvc().sendSeek).toHaveBeenCalledWith(42_500, 480_000);
     // The internal clock (and the native seekTo feed) stays SECONDS.
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(480);
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(480);
   });
 
   it('grouped MEMBER: bar is non-capturing AND the seek is refused (no desync)', async () => {
     const h = await bootGroupedAt42_5s({ grouped: true, isHost: false });
-    expect(findSeekBar(h.host.tree)!.props.canSeek).toBe(false);
+    expect(findSeekBar(h.trees())!.props.canSeek).toBe(false);
 
     // Even a seek driven straight into the choke point (the ±15/skip surfaces
     // share it, so the refusal must live HERE, not only in the bar's gating):
@@ -1311,17 +1394,17 @@ describe('PlayerScreen — M-MOBILE-13 syncplay-aware seek routing', () => {
 
     expect(mockSyncPlaySvc().sendSeek).not.toHaveBeenCalled();
     // The member stays on the HOST timeline — no local seek landed.
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(42.5);
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(42.5);
   });
 
   it('UNGROUPED: seek stays local — zero wire traffic, clock moves', async () => {
     const h = await bootGroupedAt42_5s({ grouped: false, isHost: false });
-    expect(findSeekBar(h.host.tree)!.props.canSeek).toBe(true);
+    expect(findSeekBar(h.trees())!.props.canSeek).toBe(true);
 
     seekTo(h, 480);
 
     expect(mockSyncPlaySvc().sendSeek).not.toHaveBeenCalled();
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(480);
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(480);
   });
 
   // MOB-15: member pause/play is local-only; the control says so.
@@ -1462,6 +1545,11 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     await flush();
     h.rerender();
     // Start the sleep timer so the countdown badge replaces the 🌙 button.
+    // S-ui-07: the sheet is mount-gated — open it, then select.
+    const sleepButton = findButton(h.host.tree, 'Sleep timer');
+    expect(sleepButton).not.toBeNull();
+    (sleepButton!.props.onPress as () => void)();
+    h.rerender();
     const menu = findEl(h.host.tree, (el) => el.type === SleepTimerMenu);
     (menu!.props.onSelect as (m: number) => void)(15);
     h.rerender();
@@ -1991,7 +2079,7 @@ describe('PlayerScreen — M-MOBILE-44 r2 persistent progress rail', () => {
     expect(overlay?.props.pointerEvents).toBe('none');
     // …progress stays on screen (pre-cure: the bar lived in the overlay and
     // vanished with it — the exact defect this r2 pins dead).
-    const bar = findSeekBar(h.host.tree);
+    const bar = findSeekBar(h.trees());
     expect(bar).not.toBeNull();
     expect(bar!.props.canSeek).toBe(true); // direct play, no group: host-side law intact
     // While hidden the rail must not eat the reveal tap: display-only.
@@ -2016,7 +2104,7 @@ describe('PlayerScreen — M-MOBILE-44 r2 persistent progress rail', () => {
     const h = await bootDirectPlay();
     // Chrome up, live lane: no rail, no SeekBar anywhere in the tree.
     expect(railEl(h.host.tree)).toBeNull();
-    expect(findSeekBar(h.host.tree)).toBeNull();
+    expect(findSeekBar(h.trees())).toBeNull();
     // The rest of the chrome is a gate, not a wipe.
     expect(findButton(h.host.tree, 'Close player')).not.toBeNull();
   });
@@ -2106,7 +2194,7 @@ describe('PlayerScreen — syncplay handler liveness (C2), unmount law (C4), Ale
     // Member arm moves the clock (control — the S441 describe pins this too).
     seekHandler({ type: 'seek', position: 30, serverTime: Date.now() });
     h.rerender();
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(30);
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(30);
 
     // Promotion happens AFTER the effect registered (the frozen-closure era
     // would keep following here).
@@ -2114,7 +2202,7 @@ describe('PlayerScreen — syncplay handler liveness (C2), unmount law (C4), Ale
     h.rerender();
     seekHandler({ type: 'seek', position: 90, serverTime: Date.now() });
     h.rerender();
-    expect(findSeekBar(h.host.tree)!.props.currentTime).toBe(30); // unmoved
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(30); // unmoved
   });
 
   it('C4: handlers unregister BY IDENTITY and the socket survives an in-group remount', async () => {
@@ -2643,22 +2731,34 @@ describe('PlayerScreen — S-mobile-once-12 playback speed sheet', () => {
     (RNPlatform as unknown as { OS: 'ios' | 'android' }).OS = 'ios';
   });
 
-  it('renders the speed pill on iOS AND Android with a 1× default and a hidden sheet', async () => {
+  // S-ui-07 mount-gating: a closed sheet is ABSENT from the tree (its hidden
+  // mount no longer exists); "dismissed" is observable as absence.
+  const openSheet = (h: ReturnType<typeof mount>): El => {
+    if (!findSheet(h.host.tree)) {
+      const pill = findButton(h.host.tree, 'Playback speed');
+      expect(pill).not.toBeNull();
+      (pill!.props.onPress as () => void)();
+      h.rerender();
+    }
+    return findSheet(h.host.tree)!;
+  };
+
+  it('renders the speed pill on iOS AND Android with a 1× default and a closed sheet', async () => {
     for (const os of ['ios', 'android'] as const) {
       (RNPlatform as unknown as { OS: 'ios' | 'android' }).OS = os;
       const h = await bootDirectPlay();
       expect(findButton(h.host.tree, 'Playback speed')).not.toBeNull();
       expect(pillLabel(h.host.tree)).toBe('1×');
-      const sheet = findSheet(h.host.tree);
-      expect(sheet).not.toBeNull();
-      expect(sheet!.props.visible).toBe(false);
-      expect(sheet!.props.selectedRate).toBe(1);
+      expect(findSheet(h.host.tree)).toBeNull(); // closed = never mounted
+      const sheet = openSheet(h);
+      expect(sheet.props.visible).toBe(true);
+      expect(sheet.props.selectedRate).toBe(1);
       h.host.unmount();
       mountedHost = null;
     }
   });
 
-  it('the pill opens the sheet; selecting 1.5× closes it and tracks label + selection', async () => {
+  it('the pill opens the sheet; selecting 1.5× dismisses it and tracks label + selection', async () => {
     const h = await bootDirectPlay();
     const pill = findButton(h.host.tree, 'Playback speed')!;
     (pill.props.onPress as () => void)();
@@ -2667,15 +2767,14 @@ describe('PlayerScreen — S-mobile-once-12 playback speed sheet', () => {
 
     (findSheet(h.host.tree)!.props.onSelect as (rate: number) => void)(1.5);
     h.rerender();
-    const sheet = findSheet(h.host.tree)!;
-    expect(sheet.props.visible).toBe(false); // a selection dismisses the sheet
-    expect(sheet.props.selectedRate).toBe(1.5);
+    expect(findSheet(h.host.tree)).toBeNull(); // a selection dismisses the sheet
     expect(pillLabel(h.host.tree)).toBe('1.5×');
+    expect(openSheet(h).props.selectedRate).toBe(1.5); // reopened: selection kept
   });
 
   it('selections clamp to the 0.5..3.0 native range and 1× clears the pill back', async () => {
     const h = await bootDirectPlay();
-    const sheet = () => findSheet(h.host.tree)!;
+    const sheet = () => openSheet(h);
     const pick = (rate: number) => {
       (sheet().props.onSelect as (r: number) => void)(rate);
       h.rerender();
@@ -2712,6 +2811,103 @@ describe('PlayerScreen — S-mobile-once-12 playback speed sheet', () => {
     await flush();
     h.rerender();
     expect(pillLabel(h.host.tree)).toBe('2×');
-    expect(findSheet(h.host.tree)!.props.selectedRate).toBe(2);
+    expect(openSheet(h).props.selectedRate).toBe(2); // reopened after dismissal
+  });
+});
+
+// ── S-ui-07: the 1 Hz tick is an island, sheets mount-gated ────────────────
+// The finding: every native progress tick re-rendered the WHOLE screen. The
+// cure: position lives in a `PlaybackTicker` leaf island (shared clock object
+// behind a render-prop), and the six bottom sheets only mount while open.
+// These tests pin the NEW observable shape — neutralizing either cure reddens
+// one of them (a screen-level `currentTime` state puts SeekBar/SkipButton
+// back in the raw tree with numbers; an always-mounted sheet breaks the
+// closed=absent census).
+describe('PlayerScreen — S-ui-07 tick isolation + mount-gated sheets', () => {
+  const isSpeedSheet = (el: El): boolean =>
+    'selectedRate' in el.props &&
+    'visible' in el.props &&
+    typeof el.props.onSelect === 'function';
+
+  const tickOf = (h: ReturnType<typeof mount>) =>
+    h.tickerElements()[0].props.tick as {
+      get(): number;
+      set(p: number): void;
+    };
+
+  it('the screen tree itself carries NO position-bearing readout', async () => {
+    const h = await bootDirectPlay();
+    // Raw screen tree: the bar and the skip buttons hide behind the island
+    // render-prop, so they are NOT elements of the screen tree at all.
+    expect(findSeekBar(h.host.tree)).toBeNull();
+    expect(findEl(h.host.tree, (el) => el.type === SkipButton)).toBeNull();
+    // Positive control (non-vacuity): the committed islands DO hold them.
+    const islands = h.trees().slice(1);
+    expect(islands.length).toBe(2); // skip layer + rail
+    expect(findSeekBar(islands)).not.toBeNull();
+    expect(findEl(islands, (el) => el.type === SkipButton)).not.toBeNull();
+  });
+
+  it('both islands run on ONE shared clock object', async () => {
+    const h = await bootDirectPlay();
+    const tickers = h.tickerElements();
+    expect(tickers.length).toBe(2);
+    expect(tickers[1].props.tick).toBe(tickers[0].props.tick);
+  });
+
+  it('the clock advances without a screen commit and paints on the next one', async () => {
+    const h = await bootDirectPlay();
+    const player = findPlayer(h.host.tree)!;
+    (player.props.onProgress as (e: unknown) => void)({
+      nativeEvent: { currentTime: 42.5, duration: 600 },
+    });
+    // publishPosition is synchronous on the clock…
+    expect(tickOf(h).get()).toBe(42.5);
+    // …the island has NOT committed yet (no screen rerender), so the
+    // materialized SeekBar still shows the pre-tick position.
+    expect(findSeekBar(h.trees())!.props.currentTime).not.toBe(42.5);
+    h.rerender();
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(42.5);
+  });
+
+  it('a UI seek publishes through the same clock (no screen state)', async () => {
+    const h = await bootDirectPlay();
+    // Seed a real duration so the clamp arm is the live one.
+    (findPlayer(h.host.tree)!.props.onProgress as (e: unknown) => void)({
+      nativeEvent: { currentTime: 0, duration: 600 },
+    });
+    h.rerender();
+    (findButton(h.host.tree, 'Forward 15 seconds')!.props.onPress as () => void)();
+    expect(tickOf(h).get()).toBe(15); // ref + clock written at once
+    h.rerender();
+    expect(findSeekBar(h.trees())!.props.currentTime).toBe(15);
+  });
+
+  it('every sheet is ABSENT while closed and mounts visible on demand', async () => {
+    const h = await bootDirectPlay();
+    expect(findRailModal(h.host.tree, SyncPlayModal)).toBeNull();
+    expect(findRailModal(h.host.tree, SubtitleTrackList)).toBeNull();
+    expect(findRailModal(h.host.tree, AudioTrackList)).toBeNull();
+    expect(findRailModal(h.host.tree, SleepTimerMenu)).toBeNull();
+    expect(findQualityMenu(h.host.tree)).toBeNull();
+    expect(findEl(h.host.tree, isSpeedSheet)).toBeNull();
+
+    (findButton(h.host.tree, 'Sleep timer')!.props.onPress as () => void)();
+    h.rerender();
+    const menu = findRailModal(h.host.tree, SleepTimerMenu)!;
+    expect(menu).not.toBeNull();
+    expect(menu.props.visible).toBe(true);
+  });
+
+  it('hoist law: UIManager is a module import — no lazy require survives', () => {
+    const src = fs.readFileSync(
+      nodePath.resolve(__dirname, '..', 'PlayerScreen.tsx'),
+      'utf8',
+    );
+    expect(src).not.toMatch(/require\(['"]react-native['"]\)/);
+    expect(src).toMatch(/^import\s+\{[^}]*\bUIManager\b[^}]*\}\s+from\s+['"]react-native['"]/m);
+    // The island wiring exists at the source level.
+    expect(src).toContain('createPlaybackTick');
+    expect(src).toContain('publishPosition');
   });
 });
