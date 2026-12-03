@@ -71,6 +71,12 @@ const formatDaysDisplay = (days: DayOfWeek[]): string => {
   return days.map((d) => labels[d]).join(', ');
 };
 
+// S-ui-06 (phlix-mobile-ui-020): the start/end fields are free text, but the
+// server TIME column only speaks HH:MM:SS. Parse the draft at the boundary
+// and block the save with a reason instead of firing an opaque 400.
+const isValidTimeOfDay = (value: string): boolean =>
+  /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value);
+
 // ── Component ───────────────────────────────────────────────────────────────
 
 interface ScheduleFormState {
@@ -80,6 +86,17 @@ interface ScheduleFormState {
   daysOfWeek: DayOfWeek[];
   isActive: boolean;
 }
+
+// S-ui-06 (phlix-mobile-ui-006): the neutral draft — shared by the useState
+// initializer, the create flow and the profile-switch reset so the three
+// sites can never drift apart.
+const emptyScheduleForm = (): ScheduleFormState => ({
+  name: '',
+  startTime: '08:00:00',
+  endTime: '22:00:00',
+  daysOfWeek: [],
+  isActive: true,
+});
 
 const ParentalControlsScreen: React.FC = () => {
   // The active profile id is the CHAR(36) UUID string tracked by the profile
@@ -97,13 +114,7 @@ const ParentalControlsScreen: React.FC = () => {
   const [errorSchedules, setErrorSchedules] = useState<string | null>(null);
   const [editingSchedule, setEditingSchedule] = useState<AccessSchedule | null>(null);
   const [showScheduleForm, setShowScheduleForm] = useState(false);
-  const [scheduleForm, setScheduleForm] = useState<ScheduleFormState>({
-    name: '',
-    startTime: '08:00:00',
-    endTime: '22:00:00',
-    daysOfWeek: [],
-    isActive: true,
-  });
+  const [scheduleForm, setScheduleForm] = useState<ScheduleFormState>(emptyScheduleForm);
   const [savingSchedule, setSavingSchedule] = useState(false);
 
   // ── Tags State ─────────────────────────────────────────────────────────
@@ -173,6 +184,18 @@ const ParentalControlsScreen: React.FC = () => {
     loadStreamLimit();
   }, [loadSchedules, loadTags, loadStreamLimit]);
 
+  // S-ui-06 (phlix-mobile-ui-006): the loaders above re-run per profile, but
+  // the schedule form is local draft state — without this reset a half-typed
+  // new schedule, or an edit session opened against the OLD profile's row id,
+  // survives the profile switch and its Save would stamp the wrong profile
+  // (or target a row that does not exist on the new one). Drop the draft and
+  // close the sheet on every profile change.
+  useEffect(() => {
+    setEditingSchedule(null);
+    setShowScheduleForm(false);
+    setScheduleForm(emptyScheduleForm());
+  }, [profileId]);
+
   // ── Guard: must have a profile (after all hooks) ───────────────────────
   if (!profileId) {
     return (
@@ -189,13 +212,7 @@ const ParentalControlsScreen: React.FC = () => {
   // ── Schedule Actions ───────────────────────────────────────────────────
   const openCreateSchedule = () => {
     setEditingSchedule(null);
-    setScheduleForm({
-      name: '',
-      startTime: '08:00:00',
-      endTime: '22:00:00',
-      daysOfWeek: [],
-      isActive: true,
-    });
+    setScheduleForm(emptyScheduleForm());
     setShowScheduleForm(true);
   };
 
@@ -228,8 +245,18 @@ const ParentalControlsScreen: React.FC = () => {
     });
   };
 
+  // S-ui-06 (phlix-mobile-ui-020): one source for "why can't I save yet" —
+  // drives both the Save button's disabled state and the visible reason.
+  const scheduleSaveBlockReason = !scheduleForm.name.trim()
+    ? 'Enter a schedule name.'
+    : !isValidTimeOfDay(scheduleForm.startTime)
+      ? 'Start time must be HH:MM:SS (24-hour clock), e.g. 08:00:00.'
+      : !isValidTimeOfDay(scheduleForm.endTime)
+        ? 'End time must be HH:MM:SS (24-hour clock), e.g. 22:00:00.'
+        : null;
+
   const saveSchedule = async () => {
-    if (!profileId || !scheduleForm.name.trim()) return;
+    if (!profileId || scheduleSaveBlockReason) return;
     setSavingSchedule(true);
     try {
       if (editingSchedule) {
@@ -270,8 +297,10 @@ const ParentalControlsScreen: React.FC = () => {
           try {
             await parentalControlsManager.deleteSchedule(profileId, scheduleId);
             await loadSchedules();
-          } catch {
-            // Silently fail
+          } catch (e) {
+            // S-ui-06 (phlix-mobile-ui-019): the silent arm made a refused
+            // delete look like success until the reload put the row back.
+            Alert.alert('Delete failed', apiErrorMessage(e, 'Failed to delete schedule.'));
           }
         },
       },
@@ -287,8 +316,10 @@ const ParentalControlsScreen: React.FC = () => {
       await parentalControlsManager.addTag(profileId, { tag, tag_type: 'blocked' });
       setNewTagInput('');
       await loadTags();
-    } catch {
-      // Silently fail
+    } catch (e) {
+      // S-ui-06 (phlix-mobile-ui-019): a tag that never landed must not
+      // silently vanish from the input the user just cleared it around.
+      Alert.alert('Add failed', apiErrorMessage(e, 'Failed to add blocked tag.'));
     } finally {
       setAddingTag(false);
     }
@@ -299,8 +330,10 @@ const ParentalControlsScreen: React.FC = () => {
     try {
       await parentalControlsManager.removeTag(profileId, tagId);
       await loadTags();
-    } catch {
-      // Silently fail
+    } catch (e) {
+      // S-ui-06 (phlix-mobile-ui-019): removal that failed has to say so —
+      // the user otherwise believes the content is blocked again.
+      Alert.alert('Remove failed', apiErrorMessage(e, 'Failed to remove blocked tag.'));
     }
   };
 
@@ -474,6 +507,10 @@ const ParentalControlsScreen: React.FC = () => {
                     style={styles.input}
                     placeholder="HH:MM:SS"
                     placeholderTextColor={colors.placeholderText}
+                    // S-ui-06 (phlix-mobile-ui-020): nudge toward the one
+                    // shape the server speaks; the gate below enforces it.
+                    keyboardType="numbers-and-punctuation"
+                    maxLength={8}
                     value={scheduleForm.startTime}
                     onChangeText={(text) =>
                       setScheduleForm((prev) => ({ ...prev, startTime: text }))
@@ -486,6 +523,8 @@ const ParentalControlsScreen: React.FC = () => {
                     style={styles.input}
                     placeholder="HH:MM:SS"
                     placeholderTextColor={colors.placeholderText}
+                    keyboardType="numbers-and-punctuation"
+                    maxLength={8}
                     value={scheduleForm.endTime}
                     onChangeText={(text) =>
                       setScheduleForm((prev) => ({ ...prev, endTime: text }))
@@ -535,6 +574,14 @@ const ParentalControlsScreen: React.FC = () => {
                 />
               </View>
 
+              {/* S-ui-06 (phlix-mobile-ui-020): the dimmed Save used to be an
+                  unexplained state — say what is missing while it is off. */}
+              {!savingSchedule && scheduleSaveBlockReason ? (
+                <Text style={styles.formHintText} accessibilityLiveRegion="polite">
+                  {scheduleSaveBlockReason}
+                </Text>
+              ) : null}
+
               <View style={styles.modalActions}>
                 <TouchableOpacity
                   style={styles.cancelButton}
@@ -545,10 +592,10 @@ const ParentalControlsScreen: React.FC = () => {
                 <TouchableOpacity
                   style={[
                     styles.saveButton,
-                    !scheduleForm.name.trim() && styles.saveButtonDisabled,
+                    scheduleSaveBlockReason !== null && styles.saveButtonDisabled,
                   ]}
                   onPress={saveSchedule}
-                  disabled={savingSchedule || !scheduleForm.name.trim()}
+                  disabled={savingSchedule || scheduleSaveBlockReason !== null}
                 >
                   <Text style={styles.saveButtonText}>
                     {savingSchedule ? 'Saving…' : 'Save'}
@@ -1000,6 +1047,12 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 15,
     fontWeight: '600',
+  },
+  formHintText: {
+    color: '#f59e0b',
+    fontSize: 13,
+    marginBottom: 8,
+    textAlign: 'right',
   },
   // Tags styles
   tagAddRow: {
