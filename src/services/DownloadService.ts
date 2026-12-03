@@ -9,7 +9,7 @@
 import { NativeModules, NativeEventEmitter } from 'react-native';
 import type { EmitterSubscription } from 'react-native';
 import { MediaItem } from '../types/media';
-import { useDownloadStore, DownloadTask, type DownloadOptions } from '../store/downloadStore';
+import { useDownloadStore, isTerminalDownloadStatus, DownloadTask, type DownloadOptions } from '../store/downloadStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { playbackManager } from '../api/PlaybackManager';
 import { notificationService } from './NotificationService';
@@ -179,6 +179,9 @@ class DownloadService {
   private settingsUnsubscribe: (() => void) | undefined;
   private queuePumpRunning = false;
   private queuePumpRerun = false;
+  // S-data-01 (phlix-mobile-data-001 second leg) — pump kicks are inert
+  // until the constructor's cold-boot restore settles; see processQueue.
+  private bootRestoreSettled = false;
 
   constructor() {
     // S-native-12 (finding mobile-native-011): loadPersistedTasks now sweeps
@@ -190,10 +193,18 @@ class DownloadService {
     // the zombie premise (no native registry can be alive) is true just here.
     // DownloadsScreen's mid-session mount loads without the flag so LIVE
     // 'downloading' rows are never rewritten and requeued.
+    // S-data-01 (phlix-mobile-data-001 second leg): the load is unawaited, so
+    // pumps kicked during the boot window (NetInfo's immediate callback) used
+    // to run store-blind. bootRestoreSettled latches those until this settle-
+    // pump fires, so the FIRST real pump always runs on the reconciled
+    // (downgraded + merge-safe) store.
     useDownloadStore
       .getState()
       .loadPersistedTasks({ requeueZombies: true })
-      .finally(() => this.processQueue());
+      .finally(() => {
+        this.bootRestoreSettled = true;
+        this.processQueue();
+      });
     this.initNativeEvents();
     this.armWifiGateWatchers();
   }
@@ -324,6 +335,14 @@ class DownloadService {
 
   async cancelDownload(taskId: string): Promise<void> {
     const store = useDownloadStore.getState();
+    const task = store.tasks[taskId];
+    // S-data-01 (phlix-mobile-data-011) — cancel is not a delete path: a
+    // terminal row (completed included) must not lose its record + file
+    // bookkeeping to a cancel race; deleteDownload owns settled rows and
+    // unlinks first. Unknown/terminal ids are inert here.
+    if (!task || isTerminalDownloadStatus(task.status)) {
+      return;
+    }
     const PhlixDownloader = getNativeDownloader();
     if (PhlixDownloader?.cancelDownload) {
       PhlixDownloader.cancelDownload(taskId);
@@ -385,6 +404,15 @@ class DownloadService {
    * a state change during the network probe can never be swallowed.
    */
   processQueue(): void {
+    // S-data-01 (phlix-mobile-data-001): a kick that arrived while the boot
+    // restore was still in flight ran store-blind against the pre-reconciled
+    // map (NetInfo fires once with the current state on subscribe, and the
+    // unawaited load had not swept/restored yet). Kicks before settle are
+    // dropped because the constructor's own finally-pump re-runs the queue on
+    // the settled, zombie-downgraded, merge-safe store — nothing is stranded.
+    if (!this.bootRestoreSettled) {
+      return;
+    }
     if (this.queuePumpRunning) {
       this.queuePumpRerun = true;
       return;

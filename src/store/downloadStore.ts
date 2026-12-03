@@ -23,6 +23,14 @@ const DOWNLOAD_STATUSES: readonly string[] = [
   'cancelled',
 ];
 
+// S-data-01 (findings phlix-mobile-data-001/-011) — a terminal download row
+// is settled history. Progress frames that race a cancel/complete boundary
+// must never resurrect it: pumpQueue counts 'downloading' rows against
+// MAX_CONCURRENT_DOWNLOADS, so a resurrected row wedges a concurrency slot
+// forever while no native task exists to fill it.
+export const isTerminalDownloadStatus = (status: DownloadStatus): boolean =>
+  status === 'completed' || status === 'cancelled' || status === 'failed';
+
 /**
  * MOB-27 — a restored `localPath` is untrusted input that the player later
  * hands to the native decoder. The honest write path (DownloadService
@@ -320,7 +328,8 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
   cancelDownload: (taskId: string) => {
     const task = get().tasks[taskId];
-    if (task) {
+    // S-data-01 (phlix-mobile-data-011) — cancel only applies to live rows.
+    if (task && !isTerminalDownloadStatus(task.status)) {
       get().updateTaskStatus(taskId, 'cancelled');
     }
   },
@@ -387,6 +396,13 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   },
 
   updateTaskProgress: (taskId: string, downloadedBytes: number, totalBytes: number) => {
+    // S-data-01 (phlix-mobile-data-011) — the progress below forces status
+    // 'downloading'; a straggler frame for a terminal row must not
+    // resurrect it (slot-wedge + false 'live' UI, data-001 class).
+    const current = get().tasks[taskId];
+    if (current && isTerminalDownloadStatus(current.status)) {
+      return;
+    }
     set((state) => {
       const task = state.tasks[taskId];
       if (!task) {
@@ -443,7 +459,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // throttle stamp is retired (the persistTasks() below already writes the
     // final state to disk, and a future re-run seeds a fresh stamp).
     const settled = get().tasks[taskId];
-    if (settled && (settled.status === 'completed' || settled.status === 'failed' || settled.status === 'cancelled')) {
+    if (settled && isTerminalDownloadStatus(settled.status)) {
       offsetPersistStamps.delete(taskId);
     }
     get().persistTasks();
@@ -533,7 +549,22 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
             );
           }
         }
-        set({ tasks: clean });
+        // S-data-01 (phlix-mobile-data-001, boot reconciliation second leg) —
+        // the restore used to be a BLIND REPLACEMENT: any row added or mutated
+        // in memory while this async read was in flight (a boot-window
+        // addDownload racing the constructor load, or a live mutation during a
+        // mid-session mount) was silently clobbered by the disk mirror. The
+        // memory map is the fresher truth: it wins per-id, and the restored
+        // blob only fills ids memory does not hold. Cold boot keeps its full
+        // meaning (memory starts empty, disk fills every row) and the zombie
+        // downgrade above still lands before the first pump can run.
+        set((state) => {
+          const merged: Record<string, DownloadTask> = { ...clean };
+          for (const [id, task] of Object.entries(state.tasks)) {
+            merged[id] = task;
+          }
+          return { tasks: merged };
+        });
         // MOB-S22: write the pruned map back so dropped tasks are not
         // re-warned and re-filtered on every restore. Deferred until the
         // storage stats below are restored (persistTasks writes both keys).

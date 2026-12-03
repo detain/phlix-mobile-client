@@ -10,7 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MediaItem } from '../../types/media';
-import { useDownloadStore, type DownloadTask, type DownloadStatus } from '../../store/downloadStore';
+import { useDownloadStore, isTerminalDownloadStatus, type DownloadTask, type DownloadStatus } from '../../store/downloadStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 // S-native-20 (finding mobile-native-037): the scrub helper is a pure module
 // export; importing it top-level is the proven pattern from the sibling
@@ -99,7 +99,13 @@ function loadService(opts: { withNative: boolean }): {
     }));
     // Keep the isolated DownloadService bound to the SAME store singleton the
     // test inspects (isolateModules would otherwise give it a fresh store copy).
-    jest.doMock('../../store/downloadStore', () => ({ useDownloadStore }));
+    // S-data-01: the service module also imports the terminal-status helper
+    // from the store — pass the REAL binding through the same seam so the
+    // isolated copy sees exactly what every other consumer sees.
+    jest.doMock('../../store/downloadStore', () => ({
+      useDownloadStore,
+      isTerminalDownloadStatus,
+    }));
     // Same law for the settings singleton: the notification gate must read the
     // store instance the test mutates, not a fresh isolated copy.
     jest.doMock('../../stores/useSettingsStore', () => ({ useSettingsStore }));
@@ -908,6 +914,80 @@ describe('DownloadService', () => {
         const dest = await destinationFor(url);
         expect(dest).toBe(`/Documents/item_1_Ep_One${suffix}`);
       }
+    });
+  });
+
+  // S-data-01 (finding phlix-mobile-data-001 second legs + -011) — the boot
+  // restore must settle before the first pump, the restore merge must
+  // preserve rows enqueued inside the boot window, and the service cancel
+  // verb must not delete settled history.
+  describe('S-data-01 — boot reconciliation + terminal cancel (findings phlix-mobile-data-001/-011)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    it('boot-window row survives restore and the first pump runs on the reconciled store', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          z1: {
+            id: 'z1', itemId: 'item-z1', item: makeItem({ id: 'item-z1' }),
+            status: 'downloading', progress: 0.4,
+            downloadedBytes: 4096, totalBytes: 10000, resumeOffset: 4096,
+            localPath: '', quality: 'original', createdAt: 1,
+          },
+        })
+      );
+
+      const { service, native } = loadService({ withNative: true });
+      // An enqueue that lands inside the boot window (restore still in
+      // flight): the old blind set() wiped exactly this shape.
+      const freshId = await service.startDownload(makeItem({ id: 'fresh' }));
+      await flush();
+
+      const tasks = useDownloadStore.getState().tasks;
+      expect(tasks[freshId]).toBeDefined();
+      expect(tasks[freshId].status).toBe('downloading');
+      // The zombie was downgraded to 'queued' before the first pump picked
+      // it (the pump only ever selects 'queued' rows), so boot drains BOTH
+      // the reconciled zombie and the boot-window enqueue within the cap.
+      const started = native!.startDownload.mock.calls.map((c) => c[0]);
+      expect(started).toContain('z1');
+      expect(started).toContain(freshId);
+      expect(native!.startDownload).toHaveBeenCalledTimes(2);
+      // Resume semantics ride the reconciled start: the swept offset survives.
+      const z1Call = native!.startDownload.mock.calls.find((c) => c[0] === 'z1');
+      expect(z1Call?.[3]).toBe(4096);
+    });
+
+    it('service cancelDownload on a completed row never fires native cancel and keeps the record', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'done-1' }));
+      await flush();
+      service.handleNativeComplete(taskId, '/Documents/done-1.mp4');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('completed');
+
+      native!.cancelDownload.mockClear();
+      await service.cancelDownload(taskId);
+
+      expect(native!.cancelDownload).not.toHaveBeenCalled();
+      const row = useDownloadStore.getState().tasks[taskId];
+      expect(row).toBeDefined();
+      expect(row.status).toBe('completed');
+    });
+
+    it('a late native progress frame after completion cannot resurrect the row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'done-2' }));
+      await flush();
+      service.handleNativeComplete(taskId, '/Documents/done-2.mp4');
+
+      service.handleNativeProgress(taskId, 9 * 1024 * 1024, 10 * 1024 * 1024);
+
+      const row = useDownloadStore.getState().tasks[taskId];
+      expect(row.status).toBe('completed');
+      expect(row.progress).toBe(1);
     });
   });
 });

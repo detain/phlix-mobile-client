@@ -794,4 +794,104 @@ describe('downloadStore', () => {
       expect(restored.status).toBe('queued');
     });
   });
+
+  // S-data-01 (findings phlix-mobile-data-001/-011) — status transition
+  // guards. A terminal row is settled history: a straggler progress frame
+  // must never resurrect it (pumpQueue counts 'downloading' rows against
+  // MAX_CONCURRENT_DOWNLOADS, so a resurrected row wedges a slot forever),
+  // cancel is not a delete path and must not fire on settled rows, and a
+  // restore merge may never clobber a fresher in-memory row.
+  describe('S-data-01 — status transition guards (findings phlix-mobile-data-001/-011)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    async function seedTerminal(status: 'completed' | 'cancelled' | 'failed'): Promise<string> {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: `item-${status}` }));
+      useDownloadStore.getState().updateTaskStatus(taskId, status);
+      return taskId;
+    }
+
+    it('PIN (data-011): progress events cannot flip completed / cancelled / failed rows back to downloading', async () => {
+      for (const status of ['completed', 'cancelled', 'failed'] as const) {
+        const taskId = await seedTerminal(status);
+        const before = useDownloadStore.getState().tasks[taskId];
+        useDownloadStore.getState().updateTaskProgress(taskId, 50 * 1024 * 1024, 100 * 1024 * 1024);
+        const after = useDownloadStore.getState().tasks[taskId];
+        expect(after.status).toBe(status);
+        expect(after.progress).toBe(before.progress);
+        expect(after.downloadedBytes).toBe(before.downloadedBytes);
+      }
+    });
+
+    it('law kept: progress on a live (paused) row still flips to downloading', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          p1: makeTask({ id: 'p1', itemId: 'item-p1', status: 'paused', localPath: '/Documents/p1_Movie.mp4' }),
+        },
+      });
+      useDownloadStore.getState().updateTaskProgress('p1', 10, 100);
+      const row = useDownloadStore.getState().tasks.p1;
+      expect(row.status).toBe('downloading');
+      expect(row.progress).toBe(0.1);
+    });
+
+    it('PIN (data-011): store cancelDownload rejects terminal statuses', async () => {
+      for (const status of ['completed', 'cancelled', 'failed'] as const) {
+        const taskId = await seedTerminal(status);
+        useDownloadStore.getState().cancelDownload(taskId);
+        expect(useDownloadStore.getState().tasks[taskId].status).toBe(status);
+      }
+    });
+
+    it('PIN (data-001 class): restore merge never clobbers a live memory row (disjoint ids)', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          m1: makeTask({ id: 'm1', itemId: 'item-m1', status: 'paused', localPath: '/Documents/m1_Movie.mp4' }),
+        },
+      });
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          d1: {
+            id: 'd1', itemId: 'media-1', status: 'completed', progress: 1,
+            downloadedBytes: 10, totalBytes: 10,
+            localPath: '/Documents/d1_Movie.mp4', quality: 'original', createdAt: 1,
+          },
+        })
+      );
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(Object.keys(useDownloadStore.getState().tasks).sort()).toEqual(['d1', 'm1']);
+      expect(useDownloadStore.getState().tasks.m1.status).toBe('paused');
+    });
+
+    it('PIN (data-001 class): same-id divergence — the fresher memory row wins over the stale disk mirror', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          c1: makeTask({ id: 'c1', itemId: 'media-1', status: 'paused', progress: 0.2, downloadedBytes: 200, localPath: '/Documents/c1_Movie.mp4' }),
+        },
+      });
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          c1: {
+            id: 'c1', itemId: 'media-1', status: 'downloading', progress: 0.9,
+            downloadedBytes: 900, totalBytes: 1000,
+            localPath: '/Documents/c1_Movie.mp4', quality: 'original', createdAt: 1,
+          },
+        })
+      );
+      await useDownloadStore.getState().loadPersistedTasks();
+      const row = useDownloadStore.getState().tasks.c1;
+      expect(row.status).toBe('paused');
+      expect(row.progress).toBe(0.2);
+    });
+  });
 });
