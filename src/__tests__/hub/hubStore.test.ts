@@ -550,6 +550,115 @@ describe('hubStore', () => {
       expect(state.effectiveServerUrl).toBe('https://relay.phlix.app/relay/server-2');
     });
 
+    // S-data-10 (finding phlix-mobile-data-012): a sign-in to a hub that
+    // hosts NO servers persists `activeServerId: null` (signInToHub selects
+    // the first server only when one exists; buildSanitizedHubBlob takes
+    // `string | null`). The old gate demanded a non-empty string there and
+    // conflated the legitimate zero-server shape with corruption: the whole
+    // restore was silently dropped and the user re-authenticated on every
+    // launch while roster-less. NULL now hydrates; malformed values below
+    // the gate stay refused.
+    it('hydrates a zero-server blob: activeServerId=null restores the session (data-012)', async () => {
+      const persistedData = {
+        hubUrl: 'https://hub.example.com',
+        session: mockSession,
+        activeServerId: null,
+        connectionMode: 'direct' as const,
+      };
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+        JSON.stringify(persistedData)
+      );
+      mockedHubAuthService.hubAuthService.listServers.mockResolvedValue([]);
+
+      await useHubStore.getState().loadPersistedState();
+
+      const state = useHubStore.getState();
+      expect(state.hubUrl).toBe('https://hub.example.com');
+      expect(state.session).toEqual(mockSession);
+      expect(state.activeServerId).toBeNull();
+      expect(state.servers).toEqual([]);
+      expect(state.effectiveServerUrl).toBe('');
+      // A clean restore — nothing swept, the marker stays for the next boot.
+      expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith(
+        'phlix_hub_session'
+      );
+    });
+
+    // S-data-10 (finding phlix-mobile-data-020): the roster fetch used to sit
+    // inside the hydration try BEFORE the only set() — an offline cold boot
+    // threw away a fully-validated session (hubUrl/session/tokens never
+    // landed) and the outer catch re-armed the memo. The session now commits
+    // first; the roster leg is caught separately.
+    it('offline cold boot commits the restored session; servers hydrate empty (data-020)', async () => {
+      const persistedData = {
+        hubUrl: 'https://hub.example.com',
+        session: mockSession,
+        activeServerId: 'server-2',
+        connectionMode: 'direct' as const,
+      };
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+        JSON.stringify(persistedData)
+      );
+      mockedHubAuthService.hubAuthService.listServers.mockRejectedValue(
+        new Error('Network Error')
+      );
+
+      // The restore itself must NOT reject or silently un-commit: the roster
+      // failure is swallowed by its own arm, not the outer one.
+      await expect(
+        useHubStore.getState().loadPersistedState()
+      ).resolves.toBeUndefined();
+
+      const state = useHubStore.getState();
+      expect(state.hubUrl).toBe('https://hub.example.com');
+      expect(state.session).toEqual(mockSession);
+      expect(state.activeServerId).toBe('server-2');
+      expect(state.servers).toEqual([]);
+      // With no roster row the URL can only read "no hub server selected"
+      // (M-MOBILE-49); fetchServers refreshes it once the network returns.
+      expect(state.effectiveServerUrl).toBe('');
+      // Nothing was swept — a healthy marker with a dead network is not
+      // corruption and must survive for the next boot.
+      expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith(
+        'phlix_hub_session'
+      );
+    });
+
+    it('a roster that arrives late lands AFTER the session commit, waking the switch law once', async () => {
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+        JSON.stringify({
+          hubUrl: 'https://hub.example.com',
+          session: mockSession,
+          activeServerId: 'server-1',
+          connectionMode: 'direct' as const,
+        })
+      );
+      // Observe the mid-flight frame while the roster call is still open:
+      // the session is ALREADY committed (data-020), roster empty, URL ''.
+      let midFrame: ReturnType<typeof useHubStore.getState> | null = null;
+      mockedHubAuthService.hubAuthService.listServers.mockImplementation(
+        async () => {
+          midFrame = useHubStore.getState();
+          return mockServers;
+        }
+      );
+
+      await useHubStore.getState().loadPersistedState();
+
+      expect(midFrame).not.toBeNull();
+      expect(midFrame!.session).toEqual(mockSession);
+      expect(midFrame!.servers).toEqual([]);
+      expect(midFrame!.effectiveServerUrl).toBe('');
+
+      const state = useHubStore.getState();
+      expect(state.servers).toEqual(mockServers);
+      expect(state.effectiveServerUrl).toBe('https://192.168.1.100:32400');
+      // Exactly ONE identity move (null → server-1) cascaded and bumped;
+      // the roster fill is a patch frame, not a second switch wake-up.
+      expect(mockResetServerScopedState).toHaveBeenCalledTimes(1);
+      expect(state.serverGeneration).toBe(1);
+    });
+
     describe('MOB-8 / MOB-52 restore hardening', () => {
       const arm = (over: Record<string, unknown> = {}) => {
         (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
@@ -605,6 +714,11 @@ describe('hubStore', () => {
       ['an array blob', JSON.stringify([{ pwn: true }])],
       ['a non-string hubUrl', JSON.stringify({ hubUrl: { proto: 'http' }, session: mockSession, activeServerId: 'server-2' })],
       ['a session without typed fields', JSON.stringify({ hubUrl: 'https://hub.example.com', session: { expiresAt: 'never' }, activeServerId: 'server-2' })],
+      // S-data-10 (data-012 counter-teeth): the null widening must accept
+      // ONLY null — an empty string or a foreign-typed id is malformed, not
+      // a zero-server roster.
+      ['an empty-string activeServerId', JSON.stringify({ hubUrl: 'https://hub.example.com', session: mockSession, activeServerId: '' })],
+      ['a non-string activeServerId', JSON.stringify({ hubUrl: 'https://hub.example.com', session: mockSession, activeServerId: 42 })],
     ])('refuses %s without touching state', async (_label, blob) => {
       (AsyncStorage.getItem as jest.Mock).mockResolvedValue(blob);
       mockedHubAuthService.hubAuthService.listServers.mockClear();

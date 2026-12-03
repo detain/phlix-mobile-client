@@ -377,8 +377,16 @@ export const useHubStore = create<HubState>((set, get) => {
         if (
           typeof hubUrl === 'string' &&
           hubUrl !== '' &&
-          typeof activeServerId === 'string' &&
-          activeServerId !== '' &&
+          // S-data-10 (finding phlix-mobile-data-012): `activeServerId=null`
+          // is the LEGITIMATE zero-server shape — signInToHub persists null
+          // when the hub hosts no servers, and buildSanitizedHubBlob accepts
+          // `string | null`. Requiring a non-empty string here conflated
+          // "malformed blob" with "validly roster-less": every cold boot
+          // silently dropped the WHOLE restore and forced re-auth until the
+          // roster filled. Truly malformed values (empty string, foreign
+          // type, missing key) are still refused by this gate.
+          (activeServerId === null ||
+            (typeof activeServerId === 'string' && activeServerId !== '')) &&
           typeof session === 'object' &&
           session !== null &&
           typeof (session as Record<string, unknown>).expiresAt === 'number' &&
@@ -489,23 +497,26 @@ export const useHubStore = create<HubState>((set, get) => {
             ...(typeof envelope.displayName === 'string' &&
               envelope.displayName !== '' && { displayName: envelope.displayName }),
           };
-          const servers = await hubAuthService.listServers(hubUrl, hydrated);
-          const server = servers.find((s) => s.serverId === activeServerId);
-          const effectiveServerUrl = resolveEffectiveUrl(
-            server ?? null,
-            connectionMode
-          );
-          // Hydration is not exempt from the switch law: `loadPersistedState`
-          // runs at bootstrap (App.tsx) and via the Settings belt, so the identity it restores
-          // CAN move under warm caches (same-id replay → no cascade, no bump).
+          // S-data-10 (finding phlix-mobile-data-020): the roster fetch used
+          // to sit inside the outer try BEFORE the only set() — an offline
+          // cold boot threw with hubUrl/session/tokens fully validated on
+          // disk, the outer catch RE-ARMED the memo, and NOTHING committed:
+          // the user was silently hub-signed-out. The commit now splits: the
+          // local session lands FIRST (roster empty, URL unresolved), the
+          // roster leg is a separately-caught enhancement. The switch law
+          // acts on the first frame — an identity move (null → restored id,
+          // or hydration under warm caches) cascades on the session commit,
+          // not on roster arrival; with no roster row yet, the URL can only
+          // be '' which consumers already read as "no hub server selected"
+          // (M-MOBILE-49 law).
           const nextGeneration = switchServerIdentity(activeServerId);
           const patch: Partial<HubState> = {
             hubUrl,
             session: hydrated,
-            servers,
+            servers: [],
             activeServerId,
             connectionMode,
-            effectiveServerUrl,
+            effectiveServerUrl: '',
           };
           if (nextGeneration !== null) {
             patch.serverGeneration = nextGeneration;
@@ -514,6 +525,36 @@ export const useHubStore = create<HubState>((set, get) => {
           // S-data-12: a cold-start restore re-binds the relay-token cache to
           // the hydrated hub user.
           setHubRelayIdentity(hydrated.userId);
+          try {
+            const servers = await hubAuthService.listServers(hubUrl, hydrated);
+            // Freshness guard: if the store moved on during the fetch
+            // (sign-out, or a different restore replaced this session), the
+            // roster rows belong to an abandoned restore — drop them.
+            // (No `return` here: the deferred re-arm law below must still
+            // run when the migration was deferred.)
+            if (get().session === hydrated) {
+              const server =
+                servers.find((s) => s.serverId === get().activeServerId) ??
+                null;
+              // Roster-only fill: the identity has not moved, so waking the
+              // switch law again would be a stampede. The mode/active-id are
+              // read LIVE so a mid-flight toggle or select stays coherent.
+              set({
+                servers,
+                effectiveServerUrl: resolveEffectiveUrl(
+                  server,
+                  get().connectionMode
+                ),
+              });
+            }
+          } catch {
+            // Roster failure is fail-soft BY DESIGN (data-020): the committed
+            // session stands, servers hydrate empty, and fetchServers (or the
+            // next cold boot) refreshes later. It must NOT reach the outer
+            // catch — that arm re-arms the memo for the vault-deferral
+            // migration law (M-MOBILE-12 case 4), and a dead network is not a
+            // deferred migration.
+          }
         }
       } else {
         // S-data-11 (finding phlix-mobile-data-024): every crash-residue sweep
