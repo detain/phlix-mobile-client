@@ -135,19 +135,46 @@ const AdminUsersScreen: React.FC = () => {
     }
   };
 
-  const runAction = async (label: string, fn: () => Promise<void>) => {
+  /**
+   * S-ui-26 (phlix-mobile-ui-009): each admin action names its failure copy
+   * as complete sentences. The old runAction took a bare verb label and
+   * stitched the alert from it (`${label} failed` / `Could not
+   * ${label.toLowerCase()}.`) — lowercase-forcing the label mid-sentence and
+   * leaving object-less bodies like 'Could not change admin status.' that no
+   * translation layer could reassemble. Titles keep their exact rendered
+   * text; the bodies gain the honest objects they always needed.
+   */
+  type ActionFailure = { title: string; message: string };
+  const APPROVE_FAILURE: ActionFailure = {
+    title: 'Approve failed',
+    message: 'Could not approve this user.',
+  };
+  const DISABLE_FAILURE: ActionFailure = {
+    title: 'Disable failed',
+    message: 'Could not disable this user.',
+  };
+  const REJECT_FAILURE: ActionFailure = {
+    title: 'Reject failed',
+    message: 'Could not reject this user.',
+  };
+  const ADMIN_STATUS_FAILURE: ActionFailure = {
+    title: 'Change admin status failed',
+    message: 'Could not change the admin status for this user.',
+  };
+
+  const runAction = async (failure: ActionFailure, fn: () => Promise<void>) => {
     try {
       await fn();
     } catch (err) {
-      Alert.alert(`${label} failed`, apiErrorMessage(err, `Could not ${label.toLowerCase()}.`));
+      Alert.alert(failure.title, apiErrorMessage(err, failure.message));
     }
   };
 
   const handleApprove = (target: AdminUser) =>
-    runAction('Approve', () => approveUser(target.id));
+    runAction(APPROVE_FAILURE, () => approveUser(target.id));
 
   const handleDisable = (target: AdminUser) =>
-    runAction('Disable', () => disableUser(target.id));
+    runAction(DISABLE_FAILURE, () => disableUser(target.id));
 
   const handleReject = (target: AdminUser) => {
     Alert.alert(
@@ -158,14 +185,14 @@ const AdminUsersScreen: React.FC = () => {
         {
           text: 'Reject',
           style: 'destructive',
-          onPress: () => runAction('Reject', () => rejectUser(target.id)),
+          onPress: () => runAction(REJECT_FAILURE, () => rejectUser(target.id)),
         },
       ]
     );
   };
 
   const handleToggleAdmin = (target: AdminUser) =>
-    runAction('Change admin status', () =>
+    runAction(ADMIN_STATUS_FAILURE, () =>
       setUserAdmin(target.id, !target.is_admin)
     );
 

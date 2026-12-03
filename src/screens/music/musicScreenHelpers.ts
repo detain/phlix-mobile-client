@@ -11,7 +11,7 @@
 // (slice E9a) so the screen-only logic is unit-testable without rendering React
 // Native. Everything here is deterministic; no I/O, no timers.
 
-import { formatTime } from '../../utils/formatters';
+import { formatTime, pluralize } from '../../utils/formatters';
 import type { Artist, Album, Track } from '../../types/music';
 
 /** The segmented-control tabs the MusicScreen exposes. */
@@ -49,11 +49,15 @@ export const trackSubtitle = (track: Track): string => {
 };
 
 /**
- * Secondary line for an artist row, e.g. "3 albums • 42 tracks". Pluralizes.
+ * Secondary line for an artist row, e.g. "3 albums • 42 tracks". The count
+ * phrases come from the app's real plural helper (S-ui-26); the line is one
+ * full sentence per row state, not fragments concatenated at call time.
  */
 export const artistSubtitle = (artist: Artist): string =>
-  `${artist.album_count} ${plural(artist.album_count, 'album')} • ` +
-  `${artist.track_count} ${plural(artist.track_count, 'track')}`;
+  [
+    pluralize(artist.album_count, 'album'),
+    pluralize(artist.track_count, 'track'),
+  ].join(' • ');
 
 /**
  * Header line for an album, e.g. "Pink Floyd • 1973 • 10 tracks". Omits the
@@ -64,13 +68,10 @@ export const albumSubtitle = (album: Album): string => {
   if (album.year !== null) {
     parts.push(String(album.year));
   }
-  parts.push(`${album.track_count} ${plural(album.track_count, 'track')}`);
+  parts.push(pluralize(album.track_count, 'track'));
   return parts.join(' • ');
 };
 
 /** A track's leading position label for the ordered album list, e.g. "3" or "—". */
 export const trackPositionLabel = (track: Track): string =>
   track.track_number !== null ? String(track.track_number) : '—';
-
-const plural = (count: number, word: string): string =>
-  count === 1 ? word : `${word}s`;

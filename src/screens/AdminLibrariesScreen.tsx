@@ -207,43 +207,64 @@ const AdminLibrariesScreen: React.FC = () => {
     };
   }, []);
 
-  const triggerJob = async (
-    library: Library,
-    label: string,
-    fn: () => Promise<{ status: string }>
-  ) => {
+  /**
+   * S-ui-26 (phlix-mobile-ui-009): a scan trigger hands triggerJob its wire
+   * job_type and its complete failure sentences. The old version received a
+   * display label and derived BOTH from it (`label === 'Rescan' ? 'rescan' :
+   * label === 'Match metadata' ? 'metadata' : 'scan'` and `Could not start
+   * ${label.toLowerCase()}.`) — stitching where a display string silently
+   * decided wire data. Titles keep their exact rendered text.
+   */
+  type ScanAction = {
+    jobType: 'scan' | 'rescan' | 'metadata';
+    failedTitle: string;
+    startFailedMessage: string;
+    start: () => Promise<{ status: string }>;
+  };
+
+  const triggerJob = async (library: Library, action: ScanAction) => {
     try {
-      await fn();
+      await action.start();
       // Seed an optimistic "queued" badge then start polling for live status.
       setScanJobs((prev) => ({
         ...prev,
         [library.id]: {
           id: `pending-${library.id}`,
           library_id: library.id,
-          job_type:
-            label === 'Rescan'
-              ? 'rescan'
-              : label === 'Match metadata'
-                ? 'metadata'
-                : 'scan',
+          job_type: action.jobType,
           status: 'queued',
           created_at: new Date().toISOString(),
         },
       }));
       startPolling(library.id);
     } catch (err) {
-      Alert.alert(`${label} failed`, apiErrorMessage(err, `Could not start ${label.toLowerCase()}.`));
+      Alert.alert(action.failedTitle, apiErrorMessage(err, action.startFailedMessage));
     }
   };
 
   const handleScan = (library: Library) =>
-    triggerJob(library, 'Scan', () => scanLibrary(library.id));
+    triggerJob(library, {
+      jobType: 'scan',
+      failedTitle: 'Scan failed',
+      startFailedMessage: 'Could not start the library scan.',
+      start: () => scanLibrary(library.id),
+    });
 
   const handleRescan = (library: Library) =>
-    triggerJob(library, 'Rescan', () => rescanLibrary(library.id));
+    triggerJob(library, {
+      jobType: 'rescan',
+      failedTitle: 'Rescan failed',
+      startFailedMessage: 'Could not start the library rescan.',
+      start: () => rescanLibrary(library.id),
+    });
 
   const handleMatch = (library: Library) =>
-    triggerJob(library, 'Match metadata', () => matchMetadata(library.id));
+    triggerJob(library, {
+      jobType: 'metadata',
+      failedTitle: 'Match metadata failed',
+      startFailedMessage: 'Could not start the metadata match for this library.',
+      start: () => matchMetadata(library.id),
+    });
 
   const openCreate = () => {
     setEditingLibrary(null);

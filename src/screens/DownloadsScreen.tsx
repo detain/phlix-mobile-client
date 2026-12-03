@@ -29,6 +29,28 @@ function getStatusColor(status: DownloadStatus): string {
   }
 }
 
+/**
+ * S-ui-26 (phlix-mobile-ui-009): the row's copy is one complete sentence per
+ * state, named here. The meta line used to be JSX fragment stitching — a
+ * separator bolted onto a conditionally-present year — which a translation
+ * layer could never reassemble; the alerts keep their exact rendered text
+ * and merely move into whole-sentence templates.
+ */
+const cancelDownloadBody = (name: string): string =>
+  `Cancel downloading "${name}"?`;
+
+const deleteDownloadBody = (name: string, freedBytes: string): string =>
+  `Remove "${name}" from downloads? This will free ${freedBytes}.`;
+
+const downloadMetaLine = (task: DownloadTask): string => {
+  const parts: string[] = [mediaTypeLabel(task.item.type)];
+  if (task.item.year) {
+    parts.push(String(task.item.year));
+  }
+  parts.push(formatFileSize(task.totalBytes));
+  return parts.join(' • ');
+};
+
 const DownloadItemRow: React.FC<{
   task: DownloadTask;
   onPause: (id: string) => void;
@@ -45,17 +67,21 @@ const DownloadItemRow: React.FC<{
   const isQueued = task.status === 'queued';
 
   const handleCancel = useCallback(() => {
-    Alert.alert('Cancel download', `Cancel downloading "${task.item.name}"?`, [
+    Alert.alert('Cancel download', cancelDownloadBody(task.item.name), [
       { text: 'No', style: 'cancel' },
       { text: 'Yes', style: 'destructive', onPress: () => onCancel(task.id) },
     ]);
   }, [task.id, task.item.name, onCancel]);
 
   const handleDelete = useCallback(() => {
-    Alert.alert('Delete download', `Remove "${task.item.name}" from downloads? This will free ${formatFileSize(task.totalBytes)}.`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => onDelete(task.id) },
-    ]);
+    Alert.alert(
+      'Delete download',
+      deleteDownloadBody(task.item.name, formatFileSize(task.totalBytes)),
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => onDelete(task.id) },
+      ]
+    );
   }, [task.id, task.item.name, task.totalBytes, onDelete]);
 
   // phlix-mobile-ui-008 (review mobile__ui High): a completed download was a
@@ -80,11 +106,7 @@ const DownloadItemRow: React.FC<{
   const infoBlock = (
     <View style={styles.downloadInfo}>
       <Text style={styles.downloadName} numberOfLines={1}>{task.item.name}</Text>
-      <Text style={styles.downloadMeta}>
-        {mediaTypeLabel(task.item.type)}
-        {task.item.year ? ` • ${task.item.year}` : ''}
-        {' • '}{formatFileSize(task.totalBytes)}
-      </Text>
+      <Text style={styles.downloadMeta}>{downloadMetaLine(task)}</Text>
       <View style={styles.statusRow}>
         {(isDownloading || isQueued) && (
           <>

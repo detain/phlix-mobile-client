@@ -12,6 +12,7 @@ import {
   formatRuntime,
   formatRelativeTime,
   truncateText,
+  pluralize,
 } from '../formatters';
 
 describe('formatters', () => {
@@ -177,6 +178,40 @@ describe('formatters', () => {
     it('handles string longer than maxLength by exactly 3', () => {
       // Single-character `…` keeps maxLength-1 characters of the prefix.
       expect(truncateText('Hello', 2)).toBe('H…');
+    });
+  });
+
+  describe('pluralize', () => {
+    // S-ui-26 (phlix-mobile-ui-009): the acceptance pin. The count and its
+    // noun leave the helper as ONE copy phrase — screens no longer stitch
+    // `count + ' ' + word + 's'` fragments (the old naive rule rendered an
+    // honest '1' as '1 minutes' / '1 items').
+    it('renders the count of one as the singular phrase', () => {
+      expect(pluralize(1, 'minute')).toBe('1 minute');
+    });
+
+    it('renders counts above one with the regular plural', () => {
+      expect(pluralize(2, 'minute')).toBe('2 minutes');
+      expect(pluralize(15, 'minute')).toBe('15 minutes');
+      expect(pluralize(120, 'item')).toBe('120 items');
+    });
+
+    it('renders zero as the plural — the English "other" category', () => {
+      expect(pluralize(0, 'item')).toBe('0 items');
+    });
+
+    it("takes irregular nouns from the explicit plural slot, not +'s'", () => {
+      // A naive `word + 's'` implementation returns '2 persons' here; the
+      // helper never builds the plural form without being told to.
+      expect(pluralize(2, 'person', 'people')).toBe('2 people');
+      expect(pluralize(1, 'person', 'people')).toBe('1 person');
+    });
+
+    it('follows the Intl category for fractional counts', () => {
+      // Intl.PluralRules('en') only calls 1 (and 1.0) "one" — the value is
+      // still formatted first, so 1.5 lands on the plural.
+      expect(pluralize(1.5, 'minute')).toBe('1.5 minutes');
+      expect(pluralize(1.0, 'minute')).toBe('1 minute');
     });
   });
 });

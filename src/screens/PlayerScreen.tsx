@@ -97,6 +97,12 @@ import {
 import { describeSyncPlayError } from '../syncplay/syncplayErrors';
 import { useSyncplayStore } from '../store/syncplayStore';
 import { resolveNextEpisodeId } from '../utils/autoplayNextEpisode';
+import {
+  memberJoinedNotice,
+  memberLeftNotice,
+  hostChangedNotice,
+  queueUpdatedNotice,
+} from './syncplayNoticeCopy';
 import { SyncPlayModal, SyncPlayOverlay } from '../components/syncplay';
 
 /** Window in which an identical SyncPlay failure is Alerted once, not per
@@ -892,10 +898,10 @@ const PlayerScreen: React.FC = () => {
       }, MEMBERSHIP_NOTICE_MS);
     };
     const handleMemberJoin = (member: SyncPlayMember) => {
-      showMembershipNotice(`${member.name} joined`);
+      showMembershipNotice(memberJoinedNotice(member.name));
     };
     const handleMemberLeft = (_memberId: string, memberName: string) => {
-      showMembershipNotice(`${memberName} left`);
+      showMembershipNotice(memberLeftNotice(memberName));
     };
     const handleHostChanged = (newHostId: string) => {
       // The NEW snapshot is already in the store at emit time, so this is
@@ -903,7 +909,7 @@ const PlayerScreen: React.FC = () => {
       const host = useSyncplayStore
         .getState()
         .currentGroup?.members.find((m) => m.id === newHostId);
-      showMembershipNotice(host ? `${host.name} is now the host` : 'Host changed');
+      showMembershipNotice(hostChangedNotice(host ? host.name : null));
     };
 
     // MW-125 (review mobile__crossfe #2): the autoplay guard below says out
@@ -940,7 +946,7 @@ const PlayerScreen: React.FC = () => {
       }
       const next = entries[0];
       const label = next.name ?? `${next.mediaId.slice(0, 8)}…`;
-      showMembershipNotice(`Queue updated — ${entries.length} items — next: ${label}`);
+      showMembershipNotice(queueUpdatedNotice(entries.length, label));
     };
 
     // Chat lines ride the same rail, sender resolved from the roster AT EVENT
