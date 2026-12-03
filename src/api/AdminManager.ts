@@ -34,6 +34,19 @@ import type {
   LogFile,
   LogTail,
   FsListing,
+  RelayHealth,
+  NetworkHealth,
+  ActiveStreamsResponse,
+  MaintenanceTaskEntry,
+  MaintenanceJob,
+  MaintenanceActionResult,
+  MetricsSnapshot,
+  MetricsHistoryBucket,
+  LiveConnection,
+  RouteStat,
+  RelayStatus,
+  RelayToggleResult,
+  RelayPingResult,
 } from '../types/admin';
 
 /**
@@ -47,8 +60,15 @@ import type {
  *   - `/admin/stats/*`     → `{ data }`                  (unwrap `.data`, NO success/count)
  *   - `/admin/users*`      → BARE `{ users }` / `{ user }` / `{ message, ... }`
  *   - `/libraries*`        → BARE `{ libraries }` / `{ library }` / `{ message, ... }`
+ *   - `/health/relay|network`, `/admin/remote/relay/*` → BARE payloads (camelCase
+ *     worker-shared state, NOT DB rows — these ones ARE camelCase)
+ *   - `/admin/profiles/{id}/active-streams` → BARE `{ active_streams, count }`
+ *   - `/admin/maintenance/tasks|jobs` → `{ success, data, count }`; a single job
+ *     → `{ success, data }`; quick actions → `{ success, task, mode, ... }`
+ *   - `/admin/metrics/*`   → `{ success, data }` (list OR object, NO count)
  *
- * Field names are the server payload verbatim (snake_case); do NOT camelCase.
+ * Field names are the server payload verbatim (snake_case) except the bare
+ * health/relay-state surfaces above, which the server itself emits camelCase.
  */
 
 /** Dashboard envelope: success flag + a data array + its count. */
@@ -536,6 +556,169 @@ class AdminManager {
       path !== undefined && path !== '' ? { path } : undefined
     );
     return res.data;
+  }
+
+  // ── Health (S-mobile-once-37 — BARE payloads) ──
+
+  // GET /api/v1/health/relay → { relay:{...}, hub:{...} } (camelCase worker state)
+  async getRelayHealth(): Promise<RelayHealth> {
+    return apiClient.get<RelayHealth>('/health/relay');
+  }
+
+  // GET /api/v1/health/network → { latencyMs, status, measuredAt, stale?, error? }
+  async getNetworkHealth(): Promise<NetworkHealth> {
+    return apiClient.get<NetworkHealth>('/health/network');
+  }
+
+  // GET /api/v1/admin/profiles/{profileId}/active-streams → BARE { active_streams, count }
+  async getActiveStreams(profileId: string): Promise<ActiveStreamsResponse> {
+    return apiClient.get<ActiveStreamsResponse>(
+      `/admin/profiles/${encodeURIComponent(profileId)}/active-streams`
+    );
+  }
+
+  // ── Maintenance (S-mobile-once-37) ──
+  //
+  // Task vocabulary (server `MaintenanceTask::ALL`): storage-snapshot (QUEUED),
+  // reap-scan-jobs (SYNC), reap-transcode-jobs (SYNC), cleanup-orphaned-stats
+  // (SYNC, destructive), dedupe-paths (QUEUED, destructive when applied).
+
+  // GET /api/v1/admin/maintenance/tasks → { success, data:[entry], count }
+  async getMaintenanceTasks(): Promise<MaintenanceTaskEntry[]> {
+    const res = await apiClient.get<DashboardEnvelope<MaintenanceTaskEntry>>(
+      '/admin/maintenance/tasks'
+    );
+    return res.data;
+  }
+
+  // GET /api/v1/admin/maintenance/jobs?limit=&task= → { success, data:[job], count }
+  async getMaintenanceJobs(limit?: number, task?: string): Promise<MaintenanceJob[]> {
+    const params: Record<string, number | string> = {};
+    if (limit !== undefined) params.limit = limit;
+    if (task !== undefined && task !== '') params.task = task;
+    const res = await apiClient.get<DashboardEnvelope<MaintenanceJob>>(
+      '/admin/maintenance/jobs',
+      Object.keys(params).length > 0 ? params : undefined
+    );
+    return res.data;
+  }
+
+  // GET /api/v1/admin/maintenance/jobs/{id} → { success, data:job } (404 → api error)
+  async getMaintenanceJob(id: string): Promise<MaintenanceJob> {
+    const res = await apiClient.get<{ success: boolean; data: MaintenanceJob }>(
+      `/admin/maintenance/jobs/${encodeURIComponent(id)}`
+    );
+    return res.data;
+  }
+
+  // POST /api/v1/admin/maintenance/storage-snapshot → QUEUED (202 new / 200 already pending)
+  async runStorageSnapshot(): Promise<MaintenanceActionResult> {
+    return apiClient.post<MaintenanceActionResult>('/admin/maintenance/storage-snapshot');
+  }
+
+  // POST /api/v1/admin/maintenance/reap-scan-jobs → SYNC; server raises
+  // sub-floor values to its minimum and reports `data.floor_applied`.
+  async runReapScanJobs(olderThanSeconds?: number): Promise<MaintenanceActionResult> {
+    return apiClient.post<MaintenanceActionResult>(
+      '/admin/maintenance/reap-scan-jobs',
+      olderThanSeconds !== undefined ? { older_than_seconds: olderThanSeconds } : undefined
+    );
+  }
+
+  // POST /api/v1/admin/maintenance/reap-transcode-jobs → SYNC
+  async runReapTranscodeJobs(olderThanSeconds?: number): Promise<MaintenanceActionResult> {
+    return apiClient.post<MaintenanceActionResult>(
+      '/admin/maintenance/reap-transcode-jobs',
+      olderThanSeconds !== undefined ? { older_than_seconds: olderThanSeconds } : undefined
+    );
+  }
+
+  // POST /api/v1/admin/maintenance/cleanup-orphaned-stats → SYNC, DESTRUCTIVE;
+  // `limit` is per-table and clamped; `data.truncated` means more remains.
+  async runCleanupOrphanedStats(limit?: number): Promise<MaintenanceActionResult> {
+    return apiClient.post<MaintenanceActionResult>(
+      '/admin/maintenance/cleanup-orphaned-stats',
+      limit !== undefined ? { limit } : undefined
+    );
+  }
+
+  // POST /api/v1/admin/maintenance/dedupe-paths → QUEUED; `apply` defaults
+  // FALSE server-side (plain call is a PREVIEW; only true deletes rows).
+  async dedupePaths(input?: { apply?: boolean; batch_size?: number }): Promise<MaintenanceActionResult> {
+    return apiClient.post<MaintenanceActionResult>(
+      '/admin/maintenance/dedupe-paths',
+      input !== undefined ? input : undefined
+    );
+  }
+
+  // ── Metrics (S-mobile-once-37 — ENVELOPED { success, data }, NO count) ──
+
+  // GET /api/v1/admin/metrics/snapshot?window= → { success, data:snapshot }
+  async getMetricsSnapshot(windowSeconds?: number): Promise<MetricsSnapshot> {
+    const res = await apiClient.get<{ success: boolean; data: MetricsSnapshot }>(
+      '/admin/metrics/snapshot',
+      windowSeconds !== undefined ? { window: windowSeconds } : undefined
+    );
+    return res.data;
+  }
+
+  // GET /api/v1/admin/metrics/history?minutes=&resolution= → { success, data:[bucket] }
+  async getMetricsHistory(minutes?: number, resolutionSeconds?: number): Promise<MetricsHistoryBucket[]> {
+    const params: Record<string, number> = {};
+    if (minutes !== undefined) params.minutes = minutes;
+    if (resolutionSeconds !== undefined) params.resolution = resolutionSeconds;
+    const res = await apiClient.get<{ success: boolean; data: MetricsHistoryBucket[] }>(
+      '/admin/metrics/history',
+      Object.keys(params).length > 0 ? params : undefined
+    );
+    return res.data;
+  }
+
+  // GET /api/v1/admin/metrics/connections?ttl= → { success, data:[connection] }
+  async getMetricsConnections(ttlSeconds?: number): Promise<LiveConnection[]> {
+    const res = await apiClient.get<{ success: boolean; data: LiveConnection[] }>(
+      '/admin/metrics/connections',
+      ttlSeconds !== undefined ? { ttl: ttlSeconds } : undefined
+    );
+    return res.data;
+  }
+
+  // GET /api/v1/admin/metrics/routes?minutes=&limit= → { success, data:[routeStat] }
+  async getMetricsRoutes(minutes?: number, limit?: number): Promise<RouteStat[]> {
+    const params: Record<string, number> = {};
+    if (minutes !== undefined) params.minutes = minutes;
+    if (limit !== undefined) params.limit = limit;
+    const res = await apiClient.get<{ success: boolean; data: RouteStat[] }>(
+      '/admin/metrics/routes',
+      Object.keys(params).length > 0 ? params : undefined
+    );
+    return res.data;
+  }
+
+  // ── Relay control (S-mobile-once-37 — AdminHubController, BARE payloads) ──
+
+  // GET /api/v1/admin/remote/relay/status → camelCase worker-shared state
+  async getRelayStatus(): Promise<RelayStatus> {
+    return apiClient.get<RelayStatus>('/admin/remote/relay/status');
+  }
+
+  // POST /api/v1/admin/remote/relay/enable → { success, disabled, enrolled, takesEffectOnReload, message }
+  async enableRelay(): Promise<RelayToggleResult> {
+    return apiClient.post<RelayToggleResult>('/admin/remote/relay/enable');
+  }
+
+  // POST /api/v1/admin/remote/relay/disable → same envelope as enable
+  async disableRelay(): Promise<RelayToggleResult> {
+    return apiClient.post<RelayToggleResult>('/admin/remote/relay/disable');
+  }
+
+  // POST /api/v1/admin/remote/relay/ping → 200 { success, connected, latencyMs, ... }.
+  // The server's NOT-connected arm is 409 `{success:false, connected:false,
+  // message:'Relay not connected.'}` — the api client rejects non-2xx, so a
+  // down relay surfaces as a THROWN error (carrying the server message), never
+  // as a resolved RelayPingResult.
+  async pingRelay(): Promise<RelayPingResult> {
+    return apiClient.post<RelayPingResult>('/admin/remote/relay/ping');
   }
 }
 

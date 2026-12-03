@@ -17,6 +17,8 @@ import type {
   ScanJob,
   JobStatus,
   PluginSettingSchema,
+  MaintenanceJobStatus,
+  NetworkStatus,
 } from '../../types/admin';
 import { formatFileSize } from '../../utils/formatters';
 
@@ -493,3 +495,71 @@ export const settingKindLabel = (kind: string | undefined): string => {
   }
   return SETTING_KIND_LABELS[kind as SettingFieldKind] ?? 'Text';
 };
+
+// ── Health / metrics / maintenance display helpers (S-mobile-once-37) ──
+
+/**
+ * Semantic tone for a network-health status; screens map tone → color token.
+ * Unknown values read as 'offline' (fail-closed display, never a silent green).
+ */
+export const networkStatusTone = (
+  status: NetworkStatus | string | null | undefined
+): 'success' | 'warning' | 'error' => {
+  if (status === 'healthy') {
+    return 'success';
+  }
+  if (status === 'degraded') {
+    return 'warning';
+  }
+  return 'error';
+};
+
+/** Latency label for the health cards: `null` → an honest dash, never 0ms. */
+export const formatLatency = (ms: number | null | undefined): string =>
+  typeof ms === 'number' ? `${Math.round(ms)} ms` : '—';
+
+/** Throughput label from a bytes-per-second figure, reusing the app formatter. */
+export const formatThroughput = (bytesPerSec: number | null | undefined): string =>
+  typeof bytesPerSec === 'number' ? `${formatFileSize(bytesPerSec)}/s` : '—';
+
+/** Error-rate label: the server sends a fraction (0.012), UI shows `1.2%`. */
+export const formatErrorRate = (rate: number | null | undefined): string =>
+  typeof rate === 'number' ? `${(rate * 100).toFixed(1)}%` : '—';
+
+/** Convenience: a maintenance job that still has work pending/in flight. */
+export const isMaintenanceJobActive = (
+  status: MaintenanceJobStatus | string | null | undefined
+): boolean => status === 'queued' || status === 'running';
+
+/**
+ * Short badge for a maintenance job status. Unknown statuses read through
+ * verbatim (capitalized) so a server-side vocabulary addition is visible in
+ * the UI rather than silently mapped to "Completed".
+ */
+export const maintenanceJobBadge = (
+  status: MaintenanceJobStatus | string | null | undefined
+): string => {
+  switch (status) {
+    case 'queued':
+      return 'Queued';
+    case 'running':
+      return 'Running…';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+    default:
+      return status ? String(status) : 'Unknown';
+  }
+};
+
+/** Mode chip text for a catalogue entry: runs inline vs. joins the queue. */
+export const maintenanceModeLabel = (mode: string | undefined): string =>
+  mode === 'sync' ? 'Runs now' : mode === 'queued' ? 'Queued job' : 'Unknown mode';
+
+/** One-line identity for an active stream row: device + what it is playing. */
+export const activeStreamLabel = (
+  deviceId: string,
+  streamType: string | undefined
+): string => `${deviceId} · ${streamType || 'direct'}`;
+

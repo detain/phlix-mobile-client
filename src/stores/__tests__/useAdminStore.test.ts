@@ -65,6 +65,25 @@ jest.mock('../../api/AdminManager', () => ({
     tailLog: jest.fn(),
     tailAllLogs: jest.fn(),
     browseFs: jest.fn(),
+    getRelayHealth: jest.fn(),
+    getNetworkHealth: jest.fn(),
+    getActiveStreams: jest.fn(),
+    getMaintenanceTasks: jest.fn(),
+    getMaintenanceJobs: jest.fn(),
+    getMaintenanceJob: jest.fn(),
+    runStorageSnapshot: jest.fn(),
+    runReapScanJobs: jest.fn(),
+    runReapTranscodeJobs: jest.fn(),
+    runCleanupOrphanedStats: jest.fn(),
+    dedupePaths: jest.fn(),
+    getMetricsSnapshot: jest.fn(),
+    getMetricsHistory: jest.fn(),
+    getMetricsConnections: jest.fn(),
+    getMetricsRoutes: jest.fn(),
+    getRelayStatus: jest.fn(),
+    enableRelay: jest.fn(),
+    disableRelay: jest.fn(),
+    pingRelay: jest.fn(),
   },
 }));
 
@@ -133,6 +152,26 @@ const resetStore = () => {
     fsLoading: false,
     fsError: null,
     fsPickedPath: null,
+    relayHealth: null,
+    networkHealth: null,
+    healthLoading: false,
+    healthError: null,
+    activeStreams: [],
+    activeStreamsLoading: false,
+    activeStreamsError: null,
+    maintenanceTasks: [],
+    maintenanceJobs: [],
+    maintenanceLoading: false,
+    maintenanceError: null,
+    metricsSnapshot: null,
+    metricsHistory: [],
+    metricsConnections: [],
+    metricsRoutes: [],
+    metricsLoading: false,
+    metricsError: null,
+    relayStatus: null,
+    relayStatusLoading: false,
+    relayStatusError: null,
   });
 };
 
@@ -841,5 +880,316 @@ describe('useAdminStore', () => {
 
     useAdminStore.getState().clearFsPickedPath();
     expect(useAdminStore.getState().fsPickedPath).toBeNull();
+  });
+});
+
+// ── Admin parity slice (S-mobile-once-37) ──────────────────────────────────
+
+describe('loadHealth (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetStore();
+  });
+
+  it('fills both relay and network blocks on success', async () => {
+    const relay = {
+      relay: {
+        connected: true,
+        active: true,
+        reconnectAttempts: 0,
+        lastDisconnectTime: null,
+        activeSessions: 1,
+        lastConnectError: null,
+        lastConnectErrorAt: null,
+        stale: false,
+      },
+      hub: {
+        lastSuccessfulHeartbeat: null,
+        consecutiveFailures: 0,
+        lastLatencyMs: null,
+        stale: true,
+        isEnrolled: false,
+        enrollmentExpiresAt: null,
+      },
+    };
+    const network = { latencyMs: 12, status: 'healthy' as const, measuredAt: 'now' };
+    mocked.getRelayHealth.mockResolvedValue(relay);
+    mocked.getNetworkHealth.mockResolvedValue(network);
+
+    await useAdminStore.getState().loadHealth();
+
+    expect(useAdminStore.getState().relayHealth).toEqual(relay);
+    expect(useAdminStore.getState().networkHealth).toEqual(network);
+    expect(useAdminStore.getState().healthLoading).toBe(false);
+    expect(useAdminStore.getState().healthError).toBeNull();
+  });
+
+  it('swallows failure into healthError without throwing', async () => {
+    mocked.getRelayHealth.mockRejectedValue(new Error('boom'));
+    mocked.getNetworkHealth.mockResolvedValue({ latencyMs: 1, status: 'healthy', measuredAt: 'now' });
+
+    await expect(useAdminStore.getState().loadHealth()).resolves.toBeUndefined();
+
+    expect(useAdminStore.getState().healthError).toBe('boom');
+    expect(useAdminStore.getState().healthLoading).toBe(false);
+  });
+});
+
+describe('loadActiveStreams (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetStore();
+  });
+
+  it('unwraps the bare payload rows into store state', async () => {
+    const streams = [
+      {
+        id: 1,
+        profile_id: 'p1',
+        device_id: 'd1',
+        session_id: 's1',
+        started_at: 'a',
+        last_heartbeat_at: 'b',
+        stream_type: 'direct',
+      },
+    ];
+    mocked.getActiveStreams.mockResolvedValue({ active_streams: streams, count: 1 });
+
+    await useAdminStore.getState().loadActiveStreams('p1');
+
+    expect(mocked.getActiveStreams).toHaveBeenCalledWith('p1');
+    expect(useAdminStore.getState().activeStreams).toEqual(streams);
+    expect(useAdminStore.getState().activeStreamsLoading).toBe(false);
+  });
+
+  it('records errors in activeStreamsError without throwing', async () => {
+    mocked.getActiveStreams.mockRejectedValue(new Error('nope'));
+
+    await useAdminStore.getState().loadActiveStreams('p1');
+
+    expect(useAdminStore.getState().activeStreamsError).toBe('nope');
+  });
+});
+
+describe('maintenance (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetStore();
+  });
+
+  it('loadMaintenanceTasks fills the catalogue', async () => {
+    const tasks = [
+      {
+        task: 'reap-scan-jobs',
+        mode: 'sync' as const,
+        label: 'Reap stale library scan jobs',
+        description: '…',
+        destructive: false,
+      },
+    ];
+    mocked.getMaintenanceTasks.mockResolvedValue(tasks);
+
+    await useAdminStore.getState().loadMaintenanceTasks();
+
+    expect(useAdminStore.getState().maintenanceTasks).toEqual(tasks);
+  });
+
+  it('loadMaintenanceJobs forwards limit/task', async () => {
+    mocked.getMaintenanceJobs.mockResolvedValue([]);
+
+    await useAdminStore.getState().loadMaintenanceJobs(50, 'dedupe-paths');
+
+    expect(mocked.getMaintenanceJobs).toHaveBeenCalledWith(50, 'dedupe-paths');
+  });
+
+  it('runStorageSnapshot queues then refreshes the job list', async () => {
+    const queued = {
+      success: true,
+      task: 'storage-snapshot',
+      mode: 'queued',
+      created: true,
+      data: { job: { id: 'j1', task: 'storage-snapshot' } },
+    };
+    mocked.runStorageSnapshot.mockResolvedValue(queued as never);
+    mocked.getMaintenanceJobs.mockResolvedValue([]);
+
+    const result = await useAdminStore.getState().runStorageSnapshot();
+
+    expect(result).toEqual(queued);
+    expect(mocked.getMaintenanceJobs).toHaveBeenCalledTimes(1);
+    expect(useAdminStore.getState().maintenanceError).toBeNull();
+  });
+
+  it('runCleanupOrphanedStats failure sets maintenanceError AND rethrows', async () => {
+    mocked.runCleanupOrphanedStats.mockRejectedValue(new Error('lock contention'));
+
+    await expect(useAdminStore.getState().runCleanupOrphanedStats(100)).rejects.toThrow(
+      'lock contention'
+    );
+
+    expect(useAdminStore.getState().maintenanceError).toBe('lock contention');
+    expect(mocked.getMaintenanceJobs).not.toHaveBeenCalled();
+  });
+
+  it('runDedupePaths forwards the preview body unchanged', async () => {
+    const queued = {
+      success: true,
+      task: 'dedupe-paths',
+      mode: 'queued',
+      created: true,
+      data: { job: { id: 'j2', task: 'dedupe-paths' } },
+    };
+    mocked.dedupePaths.mockResolvedValue(queued as never);
+    mocked.getMaintenanceJobs.mockResolvedValue([]);
+
+    await useAdminStore.getState().runDedupePaths({ apply: false });
+
+    expect(mocked.dedupePaths).toHaveBeenCalledWith({ apply: false });
+  });
+});
+
+describe('loadMetrics (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetStore();
+  });
+
+  it('fills snapshot/history/connections/routes together', async () => {
+    const snap = {
+      bytes_in_per_sec: 0,
+      bytes_out_per_sec: 0,
+      active_connections: 0,
+      requests_per_sec: 0,
+      error_rate: 0,
+      p50_ms: 0,
+      p95_ms: 0,
+      p99_ms: 0,
+    };
+    mocked.getMetricsSnapshot.mockResolvedValue(snap);
+    mocked.getMetricsHistory.mockResolvedValue([
+      { bucket: 'b', bytes_in: 0, bytes_out: 0, requests: 0, errors: 0, p50_ms: 0, p95_ms: 0 },
+    ]);
+    mocked.getMetricsConnections.mockResolvedValue([
+      {
+        connection_id: 'c',
+        kind: 'http',
+        user_id: null,
+        remote_ip: null,
+        session_id: null,
+        media_item_id: null,
+        bytes_in: 0,
+        bytes_out: 0,
+        bytes_in_rate: 0,
+        bytes_out_rate: 0,
+        opened_at: 'x',
+        last_seen_at: 'y',
+      },
+    ]);
+    mocked.getMetricsRoutes.mockResolvedValue([
+      { method: 'GET', route: '/x', request_count: 1, error_count: 0, avg_ms: 1, max_ms: 2 },
+    ]);
+
+    await useAdminStore.getState().loadMetrics();
+
+    expect(useAdminStore.getState().metricsSnapshot).toEqual(snap);
+    expect(useAdminStore.getState().metricsHistory).toHaveLength(1);
+    expect(useAdminStore.getState().metricsConnections).toHaveLength(1);
+    expect(useAdminStore.getState().metricsRoutes).toHaveLength(1);
+    expect(useAdminStore.getState().metricsLoading).toBe(false);
+  });
+
+  it('swallows failures into metricsError', async () => {
+    mocked.getMetricsSnapshot.mockRejectedValue(new Error('db down'));
+    mocked.getMetricsHistory.mockResolvedValue([]);
+    mocked.getMetricsConnections.mockResolvedValue([]);
+    mocked.getMetricsRoutes.mockResolvedValue([]);
+
+    await useAdminStore.getState().loadMetrics();
+
+    expect(useAdminStore.getState().metricsError).toBe('db down');
+    expect(useAdminStore.getState().metricsLoading).toBe(false);
+  });
+});
+
+describe('relay control (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetStore();
+  });
+
+  const status = {
+    connected: true,
+    active: true,
+    reconnectAttempts: 0,
+    activeSessions: 0,
+    lastDisconnectTime: null,
+    lastConnectError: null,
+    lastConnectErrorAt: null,
+    disabled: false,
+    enrolled: true,
+    stale: false,
+    updatedAt: null,
+    endpoint: null,
+    establishedAt: null,
+  };
+
+  it('loadRelayStatus fills status and clears loading', async () => {
+    mocked.getRelayStatus.mockResolvedValue(status);
+
+    await useAdminStore.getState().loadRelayStatus();
+
+    expect(useAdminStore.getState().relayStatus).toEqual(status);
+    expect(useAdminStore.getState().relayStatusLoading).toBe(false);
+  });
+
+  it('enableRelay toggles then reloads the status surface', async () => {
+    const toggled = {
+      success: true,
+      disabled: false,
+      enrolled: true,
+      takesEffectOnReload: true,
+      message: 'ok',
+    };
+    mocked.enableRelay.mockResolvedValue(toggled);
+    mocked.getRelayStatus.mockResolvedValue(status);
+
+    const result = await useAdminStore.getState().enableRelay();
+
+    expect(result).toEqual(toggled);
+    expect(mocked.getRelayStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('disableRelay failure sets relayStatusError AND rethrows', async () => {
+    mocked.disableRelay.mockRejectedValue(new Error('forbidden'));
+
+    await expect(useAdminStore.getState().disableRelay()).rejects.toThrow('forbidden');
+
+    expect(useAdminStore.getState().relayStatusError).toBe('forbidden');
+  });
+
+  it('pingRelay surfaces the server 409 arm message and rethrows', async () => {
+    // The api client rejects the 409 'Relay not connected.' arm — the store
+    // must carry that message, never pretend the ping succeeded.
+    mocked.pingRelay.mockRejectedValue(new Error('Relay not connected.'));
+
+    await expect(useAdminStore.getState().pingRelay()).rejects.toThrow('Relay not connected.');
+
+    expect(useAdminStore.getState().relayStatusError).toBe('Relay not connected.');
+  });
+
+  it('pingRelay resolves the connected arm untouched', async () => {
+    const pong = {
+      success: true,
+      connected: true,
+      active: true,
+      latencyMs: 5,
+      lastHeartbeatAt: null,
+      heartbeatStale: false,
+      latencySource: 'persisted' as const,
+    };
+    mocked.pingRelay.mockResolvedValue(pong);
+
+    await expect(useAdminStore.getState().pingRelay()).resolves.toEqual(pong);
+    expect(useAdminStore.getState().relayStatusError).toBeNull();
   });
 });

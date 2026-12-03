@@ -165,7 +165,11 @@ function scan(): { sites: Site[]; coveredFiles: string[] } {
  * find out which before touching this number).
  */
 const PER_MODULE_COVERAGE: Record<string, number> = {
-  'src/api/AdminManager.ts': 56,
+  // 56 → 75 (+19) 2026-12-03 S-mobile-once-37: admin parity slice — health
+  // (2) + active-streams (1) + maintenance (6) + metrics (4) + relay control
+  // (4) + single-job fetch (1) + ... all AdminManager additions; every new
+  // tuple verified against the vendored server manifest before rotating.
+  'src/api/AdminManager.ts': 75,
   'src/api/AuthManager.ts': 4,
   'src/api/CastManager.ts': 24,
   'src/api/CollectionManager.ts': 10,
