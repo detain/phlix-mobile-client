@@ -25,22 +25,31 @@ interface SyncPlayOverlayProps {
 
 /**
  * Resolve the typing-rail ids into a human line. Members are named from the
- * room snapshot (the only name source the wire sends); an id the snapshot has
- * not caught up with yet degrades to "Someone" rather than leaking a raw id
- * into the chrome (M-MOBILE-14 discipline for server-authored strings).
+ * room snapshot (the only name source the wire sends).
+ *
+ * S-mobile-once-35 fix1 (SPEC §4.3 consumer-MUST): typing has no
+ * protocol-level cleanup floor — the server relays edges statelessly — so the
+ * indicator is BOUND TO ROSTER PRESENCE outright: an id the current room
+ * snapshot does not carry (departed, or a cold race the snapshot never
+ * caught up with) contributes NOTHING — not even a "Someone" label, which
+ * would otherwise render forever after a crash mid-keystroke. The service
+ * leave arm additionally retracts departed typers from the rail itself.
  */
 function typingLineFor(typingIds: string[], members: { id: string; name: string }[]): string {
-  if (typingIds.length === 0) {
+  const names = new Map(members.map((m) => [m.id, m.name]));
+  const present = typingIds
+    .map((id) => names.get(id))
+    .filter((name): name is string => name !== undefined);
+  if (present.length === 0) {
     return '';
   }
 
-  const byId = new Map(members.map((m) => [m.id, m.name]));
-  const firstName = byId.get(typingIds[0]) ?? 'Someone';
-  if (typingIds.length === 1) {
+  const firstName = present[0];
+  if (present.length === 1) {
     return `${firstName} is typing…`;
   }
 
-  const rest = typingIds.length - 1;
+  const rest = present.length - 1;
   return `${firstName} and ${rest} other${rest !== 1 ? 's' : ''} typing…`;
 }
 

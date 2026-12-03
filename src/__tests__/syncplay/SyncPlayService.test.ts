@@ -2816,6 +2816,68 @@ describe('SyncPlayService - MW-125 queue/chat rails and the loud default arm', (
     syncPlayService.disconnect();
   });
 
+  it('a departure clears that typer off the typing rail (S-mobile-once-35 fix1 — consumer expiry floor)', async () => {
+    // SPEC §4.3: typing has NO protocol-level cleanup floor — the server
+    // relays edges statelessly and a member who crashes mid-keystroke never
+    // sends their false. The consumer MUST clear on departure; the roster-diff
+    // emit (H3 law) is where that edge exists, so the leave arm carries the
+    // clear before forwarding the event.
+    const setMemberTyping = jest.fn();
+    setupMocks({}, { setMemberTyping });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_group_state',
+      your_id: 'user-2',
+      group: {
+        group_id: 'sp_abc123',
+        group_name: 'Test',
+        host_id: 'user-1',
+        members: {
+          'user-1': { id: 'user-1', name: 'Alice', is_host: true },
+          'user-2': { id: 'user-2', name: 'You', is_host: false },
+        },
+        current_media_id: 'media-1',
+        current_media_duration: 5_400_000,
+        playback_position: 0,
+        playback_state: 'playing',
+      },
+    });
+
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_typing',
+      group_id: 'sp_abc123',
+      member_id: 'user-1',
+      is_typing: true,
+    });
+    expect(setMemberTyping).toHaveBeenLastCalledWith('user-1', true);
+    setMemberTyping.mockClear();
+
+    // Alice vanishes from the next snapshot — the departure signal (H3 law) —
+    // and with it her outstanding typing edge must be retracted locally.
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_group_state',
+      your_id: 'user-2',
+      group: {
+        group_id: 'sp_abc123',
+        group_name: 'Test',
+        host_id: 'user-2',
+        members: {
+          'user-2': { id: 'user-2', name: 'You', is_host: true },
+        },
+        current_media_id: 'media-1',
+        current_media_duration: 5_400_000,
+        playback_position: 0,
+        playback_state: 'playing',
+      },
+    });
+    expect(setMemberTyping).toHaveBeenCalledWith('user-1', false);
+
+    syncPlayService.disconnect();
+  });
+
   it('an unknown frame type is dropped LOUD with its name (the default arm no longer breaks silently)', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     syncPlayService.connect('member-123');

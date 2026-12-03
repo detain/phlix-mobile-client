@@ -477,9 +477,23 @@ describe('SyncPlayOverlay chat composer (S-mobile-once-35)', () => {
     expect(rendered(render())).toContain('User 2 and 1 other typing…');
   });
 
-  it('typing rail: an id the snapshot has not caught up with says Someone', () => {
+  it('typing rail: an id off the roster renders NOTHING (S-mobile-once-35 fix1 — presence is the floor)', () => {
+    // SPEC §4.3 consumer-MUST: typing has no protocol-level cleanup floor, so
+    // a stale/never-false-edged typer must not haunt the chrome forever. The
+    // indicator is bound to roster presence outright: an id the room snapshot
+    // does not carry renders no line at all — the count line simply survives.
     arm({ chatTypingMembers: ['ghost-9'] });
-    expect(rendered(render())).toContain('Someone is typing…');
+    const texts = rendered(render());
+    expect(texts).not.toContain('is typing');
+    expect(texts).not.toContain('Someone');
+    expect(texts).toContain('3 members');
+  });
+
+  it('typing rail: a departed id drops out of the count; the present typer is still named', () => {
+    arm({ chatTypingMembers: ['user-2', 'ghost-9'] });
+    const texts = rendered(render());
+    expect(texts).toContain('User 2 is typing…');
+    expect(texts).not.toContain('other');
   });
 
   it('typing rail is suppressed offline (connection outranks announcement)', () => {

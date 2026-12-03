@@ -112,6 +112,10 @@ interface SharedStore {
   setIsHost: jest.Mock;
   updatePlaybackState: jest.Mock;
   setPlaybackQueue: jest.Mock;
+  // S-mobile-once-35 fix1: the store contract gained the chat rails
+  // (setMemberTyping et al.); the leave arm now touches this action, so the
+  // fake must carry it or the guard would swallow a TypeError.
+  setMemberTyping: jest.Mock;
   setTimeSyncStatus: jest.Mock;
   setIsConnected: jest.Mock;
   setIsConnecting: jest.Mock;
@@ -137,6 +141,7 @@ function makeSharedStore(): SharedStore {
     }
   });
   store.setPlaybackQueue = jest.fn();
+  store.setMemberTyping = jest.fn();
   store.setTimeSyncStatus = jest.fn();
   store.setIsConnected = jest.fn((value: boolean) => {
     store.isConnected = value;

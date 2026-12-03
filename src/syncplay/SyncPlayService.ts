@@ -758,7 +758,7 @@ export class SyncPlayService {
   }
 
   /**
-   * S-mobile-once-35: broadcast a chat message to the room (SPEC §6 — every
+   * S-mobile-once-35: broadcast a chat message to the room (SPEC §4.3 — every
    * member may talk; no host gate). The return is EGRESS truth: the library
    * dispatch verdict AND the write-sink observation, the same law the command
    * family keeps (phlix-mobile-data-021: callers must not claim a send the
@@ -822,6 +822,9 @@ export class SyncPlayService {
     // every group_state the room broadcasts, and a cold cache during a
     // transient reconnect drops the (edge-triggered) announcement without
     // side effects — unlike a chat send, nothing user-visible depends on it.
+    // (Review r1 INFO-1: `getLibrary()` is the transport's public typed
+    // accessor — a dedicated sendTyping verb would live in SyncPlayTransport,
+    // outside this step's locks; the sink law is still honored below.)
     const dispatched = transport.getLibrary().sendTyping(isTyping);
     if (!dispatched) {
       return false;
@@ -928,7 +931,16 @@ export class SyncPlayService {
           }),
         ),
       onMemberLeft: (member) =>
-        this.guard('member_left', () => this.events.onMemberLeft?.(member.id, member.name)),
+        this.guard('member_left', () => {
+          // S-mobile-once-35 fix1 (SPEC §4.3 consumer-MUST): a departure is
+          // the one edge that PROVES the typer can never send their false —
+          // retract it here so the rail itself expires, not just the render
+          // (the overlay additionally binds the line to roster presence).
+          // setMemberTyping is idempotent same-ref when the id is absent, so
+          // this cannot churn the rail for the 99% of leaves that never typed.
+          useSyncplayStore.getState().setMemberTyping(member.id, false);
+          this.events.onMemberLeft?.(member.id, member.name);
+        }),
       onHostChanged: (newHostId) => this.guard('host_elect', () => this.bridgeHostChanged(newHostId)),
       onHostTransfer: (_currentHostId, newHostId) =>
         this.guard('host_transfer', () => this.bridgeHostChanged(newHostId)),
