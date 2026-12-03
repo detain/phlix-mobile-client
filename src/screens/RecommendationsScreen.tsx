@@ -10,7 +10,7 @@ import React, { useEffect, useState } from 'react';
 import { View, FlatList, StyleSheet, Text } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import apiClient from '../api/client';
+import apiClient, { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003)
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import type { UserRecommendation } from '../types/contracts';
 import { SafeContainer } from '../components/layout';
@@ -39,7 +39,7 @@ const RecommendationsScreen: React.FC = () => {
       );
       setItems(data.recommendations ?? []);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load recommendations');
+      setError(apiErrorMessage(e, 'Failed to load recommendations'));
     } finally {
       setLoading(false);
     }

@@ -25,9 +25,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import type { Backup } from '../../types/admin';
 import { formatBackupSize, validateScheduleInput } from './adminScreenHelpers';
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
+import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 const AdminBackupScreen: React.FC = () => {
   const user = useAuthStore((state) => state.user);
@@ -86,7 +84,7 @@ const AdminBackupScreen: React.FC = () => {
       setCreateVisible(false);
       setDraftLabel('');
     } catch (err) {
-      Alert.alert('Backup failed', errText(err, 'Could not create the backup.'));
+      Alert.alert('Backup failed', apiErrorMessage(err, 'Could not create the backup.'));
     } finally {
       setCreating(false);
     }
@@ -108,7 +106,7 @@ const AdminBackupScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Restore failed',
-                errText(err, 'Could not restore the backup.')
+                apiErrorMessage(err, 'Could not restore the backup.')
               );
             }
           },
@@ -132,7 +130,7 @@ const AdminBackupScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Delete failed',
-                errText(err, 'Could not delete the backup.')
+                apiErrorMessage(err, 'Could not delete the backup.')
               );
             }
           },
@@ -146,7 +144,7 @@ const AdminBackupScreen: React.FC = () => {
       await uploadBackupS3(backup.id);
       Alert.alert('Uploaded', 'Backup uploaded to S3.');
     } catch (err) {
-      Alert.alert('Upload failed', errText(err, 'Could not upload to S3.'));
+      Alert.alert('Upload failed', apiErrorMessage(err, 'Could not upload to S3.'));
     }
   };
 
@@ -171,7 +169,7 @@ const AdminBackupScreen: React.FC = () => {
       await updateBackupSchedule(input);
       Alert.alert('Saved', 'Backup schedule updated.');
     } catch (err) {
-      Alert.alert('Save failed', errText(err, 'Could not save the schedule.'));
+      Alert.alert('Save failed', apiErrorMessage(err, 'Could not save the schedule.'));
     } finally {
       setSavingSchedule(false);
     }

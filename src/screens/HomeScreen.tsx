@@ -20,6 +20,7 @@ import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { libraryManager } from '../api/LibraryManager';
 import { userManager } from '../api/UserManager';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { MediaItem } from '../types/media';
 import { ticksToSeconds } from '../utils/resumePositions';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
@@ -124,7 +125,7 @@ const HomeScreen: React.FC = () => {
       const itemsMap = itemsResults.reduce((acc, curr) => ({ ...acc, ...curr }), {});
       setLibraryItems(itemsMap);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load home data');
+      setError(apiErrorMessage(err, 'Failed to load home data'));
     } finally {
       setIsLoading(false);
     }

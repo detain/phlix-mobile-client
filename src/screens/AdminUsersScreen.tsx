@@ -30,13 +30,11 @@ import {
   filterUsersByStatus,
   type UserStatusFilter,
 } from './admin/adminScreenHelpers';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 /** Title-cased label for a status filter chip. */
 const filterLabel = (f: UserStatusFilter): string =>
   f === 'all' ? 'All' : f.charAt(0).toUpperCase() + f.slice(1);
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
 
 const AdminUsersScreen: React.FC = () => {
   const user = useAuthStore((state) => state.user);
@@ -129,7 +127,7 @@ const AdminUsersScreen: React.FC = () => {
       }
       setEditorVisible(false);
     } catch (err) {
-      Alert.alert('Save failed', errText(err, 'Could not save user.'));
+      Alert.alert('Save failed', apiErrorMessage(err, 'Could not save user.'));
     } finally {
       setSubmitting(false);
     }
@@ -139,7 +137,7 @@ const AdminUsersScreen: React.FC = () => {
     try {
       await fn();
     } catch (err) {
-      Alert.alert(`${label} failed`, errText(err, `Could not ${label.toLowerCase()}.`));
+      Alert.alert(`${label} failed`, apiErrorMessage(err, `Could not ${label.toLowerCase()}.`));
     }
   };
 
@@ -190,7 +188,7 @@ const AdminUsersScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Reset failed',
-                errText(err, 'Could not reset password.')
+                apiErrorMessage(err, 'Could not reset password.')
               );
             }
           },
@@ -213,7 +211,7 @@ const AdminUsersScreen: React.FC = () => {
               await deleteUser(target.id);
             } catch (err) {
               // Surfaces the server's 400 message (self / last-admin guard).
-              Alert.alert('Delete failed', errText(err, 'Could not delete user.'));
+              Alert.alert('Delete failed', apiErrorMessage(err, 'Could not delete user.'));
             }
           },
         },

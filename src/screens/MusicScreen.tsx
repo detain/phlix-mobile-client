@@ -18,6 +18,7 @@ import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useMusicStore } from '../stores/useMusicStore';
 import { musicManager } from '../api/MusicManager';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import type { Artist, Album, Track } from '../types/music';
 import { SafeContainer } from '../components/layout';
@@ -87,7 +88,7 @@ const MusicScreen: React.FC = () => {
       setTracksTotal(res.total);
       setTracksOffset(offset + res.tracks.length);
     } catch (err) {
-      setTracksError(err instanceof Error ? err.message : 'Failed to load tracks');
+      setTracksError(apiErrorMessage(err, 'Failed to load tracks'));
     } finally {
       setTracksLoading(false);
     }

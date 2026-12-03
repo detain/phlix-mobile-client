@@ -28,9 +28,7 @@ import {
   isOverridden,
   type SettingFieldKind,
 } from './adminScreenHelpers';
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
+import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 /** A row of the editable settings form, derived from the server payload. */
 interface SettingRow {
@@ -138,7 +136,7 @@ const AdminServerSettingsScreen: React.FC = () => {
       await updateServerSettings(patch);
       Alert.alert('Saved', 'Settings updated.');
     } catch (err) {
-      Alert.alert('Save failed', errText(err, 'Could not save settings.'));
+      Alert.alert('Save failed', apiErrorMessage(err, 'Could not save settings.'));
     } finally {
       setSaving(false);
     }

@@ -82,10 +82,40 @@ describe('webauthnErrorMessage', () => {
     ).toMatch(/not available/i);
   });
 
-  it('falls back to the raw Error message', () => {
-    expect(webauthnErrorMessage(new Error('Network timeout'))).toBe(
+  // S-ui-03 (phlix-mobile-ui-031): the unknown arm no longer echoes raw
+  // exception text into a security dialog — fixed app copy on screen, the
+  // machine reason is logged only.
+  it('maps an unclassified Error to fixed copy, never the raw message', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(webauthnErrorMessage(new Error('Network timeout'))).toMatch(
+      /went wrong/i
+    );
+    expect(webauthnErrorMessage(new Error('Network timeout'))).not.toContain(
       'Network timeout'
     );
+    expect(warn).toHaveBeenCalledWith(
+      'WebAuthn: unclassified ceremony/HTTP failure:',
+      'Network timeout'
+    );
+    warn.mockRestore();
+  });
+
+  it('never renders String(err) for non-Error junk', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = webauthnErrorMessage({ status: 500 });
+    expect(result).toMatch(/went wrong/i);
+    expect(result).not.toContain('object');
+    expect(warn).toHaveBeenCalledWith(
+      'WebAuthn: unclassified ceremony/HTTP failure:',
+      '[object Object]'
+    );
+    warn.mockRestore();
+  });
+
+  it('quarantines server envelope prose: clean copy unchanged, links masked', () => {
+    expect(
+      webauthnErrorMessage({ response: { data: { error: 'see https://x.example/a' } } })
+    ).toBe('see [link]');
   });
 });
 

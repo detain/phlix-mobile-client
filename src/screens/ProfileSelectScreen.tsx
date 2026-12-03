@@ -23,6 +23,7 @@ import ModalSheet from '../components/ui/ModalSheet'; // MW-116
 import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useProfileStore } from '../stores/useProfileStore';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import {
   Profile,
   ratingToLabel,
@@ -119,7 +120,7 @@ const ProfileSelectScreen: React.FC = () => {
     } catch (err) {
       Alert.alert(
         'Save failed',
-        err instanceof Error ? err.message : 'Could not save profile.'
+        apiErrorMessage(err, 'Could not save profile.')
       );
     } finally {
       setSubmitting(false);
@@ -141,7 +142,7 @@ const ProfileSelectScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Delete failed',
-                err instanceof Error ? err.message : 'Could not delete profile.'
+                apiErrorMessage(err, 'Could not delete profile.')
               );
             }
           },

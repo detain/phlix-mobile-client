@@ -40,11 +40,9 @@ import {
   isScanJobActive,
   scanJobBadge,
 } from './admin/adminScreenHelpers';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 const POLL_INTERVAL_MS = 2500;
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
 
 const AdminLibrariesScreen: React.FC = () => {
   const navigation =
@@ -212,7 +210,7 @@ const AdminLibrariesScreen: React.FC = () => {
       }));
       startPolling(library.id);
     } catch (err) {
-      Alert.alert(`${label} failed`, errText(err, `Could not start ${label.toLowerCase()}.`));
+      Alert.alert(`${label} failed`, apiErrorMessage(err, `Could not start ${label.toLowerCase()}.`));
     }
   };
 
@@ -277,7 +275,7 @@ const AdminLibrariesScreen: React.FC = () => {
       }
       setEditorVisible(false);
     } catch (err) {
-      Alert.alert('Save failed', errText(err, 'Could not save the library.'));
+      Alert.alert('Save failed', apiErrorMessage(err, 'Could not save the library.'));
     } finally {
       setSubmitting(false);
     }
@@ -303,7 +301,7 @@ const AdminLibrariesScreen: React.FC = () => {
                 return rest;
               });
             } catch (err) {
-              Alert.alert('Delete failed', errText(err, 'Could not delete the library.'));
+              Alert.alert('Delete failed', apiErrorMessage(err, 'Could not delete the library.'));
             }
           },
         },
@@ -322,7 +320,7 @@ const AdminLibrariesScreen: React.FC = () => {
         setHistoryJobs(jobs);
       }
     } catch (err) {
-      Alert.alert('History failed', errText(err, 'Could not load scan history.'));
+      Alert.alert('History failed', apiErrorMessage(err, 'Could not load scan history.'));
     } finally {
       if (mountedRef.current) {
         setHistoryLoading(false);

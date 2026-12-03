@@ -115,7 +115,7 @@ const LibraryScreen: React.FC = () => {
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load libraries');
+      setError(apiErrorMessage(err, 'Failed to load libraries'));
     } finally {
       setIsLoading(false);
     }

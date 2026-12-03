@@ -34,9 +34,7 @@ import {
   coerceSettingValue,
   type PluginSettingField,
 } from './adminScreenHelpers';
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
+import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 type Tab = 'installed' | 'catalog';
 
@@ -122,7 +120,7 @@ const AdminPluginsScreen: React.FC = () => {
       setInstallUrl('');
       Alert.alert('Installed', 'Plugin installed.');
     } catch (err) {
-      Alert.alert('Install failed', errText(err, 'Could not install plugin.'));
+      Alert.alert('Install failed', apiErrorMessage(err, 'Could not install plugin.'));
     } finally {
       setInstalling(false);
     }
@@ -138,7 +136,7 @@ const AdminPluginsScreen: React.FC = () => {
         await disablePlugin(plugin.name);
       }
     } catch (err) {
-      Alert.alert('Update failed', errText(err, 'Could not update plugin.'));
+      Alert.alert('Update failed', apiErrorMessage(err, 'Could not update plugin.'));
     } finally {
       setBusy(null);
     }
@@ -159,7 +157,7 @@ const AdminPluginsScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Uninstall failed',
-                errText(err, 'Could not uninstall plugin.')
+                apiErrorMessage(err, 'Could not uninstall plugin.')
               );
             }
           },
@@ -195,7 +193,7 @@ const AdminPluginsScreen: React.FC = () => {
       setFieldStrings(strings);
       setFieldBools(bools);
     } catch (err) {
-      setDetailError(errText(err, 'Could not load plugin detail.'));
+      setDetailError(apiErrorMessage(err, 'Could not load plugin detail.'));
     } finally {
       setDetailLoading(false);
     }
@@ -222,7 +220,7 @@ const AdminPluginsScreen: React.FC = () => {
       setEditorVisible(false);
       Alert.alert('Saved', 'Plugin settings updated.');
     } catch (err) {
-      Alert.alert('Save failed', errText(err, 'Could not save settings.'));
+      Alert.alert('Save failed', apiErrorMessage(err, 'Could not save settings.'));
     } finally {
       setSavingSettings(false);
     }
@@ -239,7 +237,7 @@ const AdminPluginsScreen: React.FC = () => {
       await addCatalogSource(sourceUrl.trim());
       setSourceUrl('');
     } catch (err) {
-      Alert.alert('Add failed', errText(err, 'Could not add source.'));
+      Alert.alert('Add failed', apiErrorMessage(err, 'Could not add source.'));
     }
   };
 
@@ -255,7 +253,7 @@ const AdminPluginsScreen: React.FC = () => {
           } catch (err) {
             Alert.alert(
               'Remove failed',
-              errText(err, 'Could not remove source.')
+              apiErrorMessage(err, 'Could not remove source.')
             );
           }
         },

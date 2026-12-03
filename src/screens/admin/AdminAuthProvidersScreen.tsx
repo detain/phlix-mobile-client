@@ -24,9 +24,7 @@ import { LoadingSpinner, ErrorView, EmptyState } from '../../components/ui';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import type { AuthProvider, AuthProviderConfigSchema } from '../../types/admin';
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
+import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 /**
  * Admin auth-providers manager (E10c). Lists providers with an enable/disable
@@ -80,7 +78,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
     } catch (err) {
       Alert.alert(
         'Update failed',
-        errText(err, 'Could not change the provider.')
+        apiErrorMessage(err, 'Could not change the provider.')
       );
     } finally {
       setBusy(null);
@@ -97,7 +95,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
       const result = await getConfigSchema(provider.name);
       setSchema(result);
     } catch (err) {
-      setSchemaError(errText(err, 'Could not load the config schema.'));
+      setSchemaError(apiErrorMessage(err, 'Could not load the config schema.'));
     } finally {
       setSchemaLoading(false);
     }

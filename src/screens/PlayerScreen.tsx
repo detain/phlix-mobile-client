@@ -50,7 +50,7 @@ import { CastButton, useCastLauncher } from '../components/cast/CastButton';
 import { notificationService } from '../services/NotificationService';
 import { fireHaptic } from '../utils/haptics';
 import { useCellularConnection } from '../utils/useCellularConnection';
-import { absolutizeApiPath } from '../api/client';
+import { absolutizeApiPath, apiErrorMessage } from '../api/client';
 import {
   buildQualityOptions,
   resolveQualityUrl,
@@ -976,7 +976,7 @@ const PlayerScreen: React.FC = () => {
         ]);
         return;
       }
-      setError(err instanceof Error ? err.message : 'Failed to load video');
+      setError(apiErrorMessage(err, 'Failed to load video'));
     } finally {
       setIsLoading(false);
     }
@@ -1113,7 +1113,7 @@ const PlayerScreen: React.FC = () => {
         return;
       }
       // A cancel (unmount) should not surface an error to the user.
-      const message = err instanceof Error ? err.message : 'Transcode failed';
+      const message = apiErrorMessage(err, 'Transcode failed');
       if (message !== 'Transcode preparation cancelled') {
         setError(message);
       }

@@ -17,6 +17,7 @@ import {
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { photoManager } from '../api/PhotoManager';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import type { RootStackParamList } from '../types/navigation';
 import type { Photo } from '../types/photo';
 import { SafeContainer } from '../components/layout';
@@ -55,7 +56,7 @@ const PhotoAlbumScreen: React.FC = () => {
       const album = await photoManager.getAlbum(albumId, libraryId);
       setPhotos(album.photos ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load album');
+      setError(apiErrorMessage(err, 'Failed to load album'));
     } finally {
       setIsLoading(false);
     }

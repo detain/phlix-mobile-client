@@ -9,6 +9,7 @@
 //
 // Pure (off-React) helpers for the WebAuthn / passkeys screens (slice E10e).
 // No native, no I/O — fully unit-testable.
+import { quarantineServerProse } from '../../utils/quarantineProse';
 import type { PasskeyCredential } from '../../types/webauthn';
 
 /**
@@ -43,33 +44,45 @@ export function lastUsedLabel(lastUsedAt: string | null | undefined): string {
 /**
  * Maps a thrown ceremony/HTTP error to a friendly, user-facing message.
  * Covers the common cases: user-cancelled, passkeys unavailable, and an axios
- * error envelope (`error.response.data.message|error`). Falls back to the raw
- * Error message, then a generic string.
+ * error envelope (`error.response.data.message|error`).
+ *
+ * S-ui-03 (phlix-mobile-ui-031): the unknown arm used to render the raw Error
+ * message — or `String(err)` for non-Error junk — straight into a security
+ * dialog. Server-sourced envelope text now passes through the same quarantine
+ * door every other screen uses (M-MOBILE-34/52 doctrine, reached through the
+ * dependency-free `utils/quarantineProse` so this module stays pure), and
+ * anything unclassifiable maps to fixed app copy with the machine reason kept
+ * in the console log only.
  */
 export function webauthnErrorMessage(err: unknown): string {
   if (err == null) {
     return 'Something went wrong. Please try again.';
   }
 
-  // Axios-style error envelope: { response: { data: { message | error } } }
+  // Axios-style error envelope: { response: { data: { message | error } } }.
+  // The body is server input — untrusted; render only the quarantined form.
   const maybeAxios = err as {
     response?: { data?: { message?: unknown; error?: unknown } };
     message?: unknown;
     code?: unknown;
   };
   const data = maybeAxios.response?.data;
-  if (data) {
-    if (typeof data.message === 'string' && data.message.trim() !== '') {
-      return data.message;
-    }
-    if (typeof data.error === 'string' && data.error.trim() !== '') {
-      return data.error;
+  const serverText =
+    typeof data?.message === 'string' && data.message.trim() !== ''
+      ? data.message
+      : typeof data?.error === 'string' && data.error.trim() !== ''
+        ? data.error
+        : undefined;
+  if (serverText !== undefined) {
+    const quarantined = quarantineServerProse(serverText);
+    if (quarantined !== '') {
+      return quarantined;
     }
   }
 
-  const raw =
+  const thrown =
     typeof maybeAxios.message === 'string' ? maybeAxios.message : String(err);
-  const lowered = raw.toLowerCase();
+  const lowered = thrown.toLowerCase();
 
   if (
     lowered.includes('cancel') ||
@@ -84,7 +97,11 @@ export function webauthnErrorMessage(err: unknown): string {
     return 'Passkeys are not available on this device.';
   }
 
-  return raw.trim() !== '' ? raw : 'Something went wrong. Please try again.';
+  // Unclassified failure (phlix-mobile-ui-031): fixed user sentence — raw
+  // exception text and String(err) never reach the dialog; the reason stays
+  // in the log for diagnosis.
+  console.warn('WebAuthn: unclassified ceremony/HTTP failure:', thrown);
+  return 'Something went wrong. Please try again.';
 }
 
 /**

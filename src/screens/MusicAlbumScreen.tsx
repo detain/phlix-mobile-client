@@ -15,6 +15,7 @@ import {
 } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { musicManager } from '../api/MusicManager';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import {
   normalizeAlbumTrack,
   sortTracks,
@@ -54,7 +55,7 @@ const MusicAlbumScreen: React.FC = () => {
       // LANDMINE: album.tracks are RAW rows → normalize then order.
       setTracks(sortTracks(fetched.tracks.map(normalizeAlbumTrack)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load album');
+      setError(apiErrorMessage(err, 'Failed to load album'));
     } finally {
       setIsLoading(false);
     }

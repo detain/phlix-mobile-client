@@ -21,6 +21,7 @@ import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { photoManager } from '../api/PhotoManager';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import type { RootStackParamList } from '../types/navigation';
 import type { Photo, PhotoExif } from '../types/photo';
 import { formatExifSummary } from '../types/photo';
@@ -92,7 +93,7 @@ const PhotoViewerScreen: React.FC = () => {
       setCurrentIndex(start);
       indexRef.current = start;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load photos');
+      setError(apiErrorMessage(err, 'Failed to load photos'));
     } finally {
       setIsLoading(false);
     }

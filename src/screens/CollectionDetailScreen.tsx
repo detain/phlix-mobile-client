@@ -23,6 +23,7 @@ import {
 } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCollectionStore } from '../stores/useCollectionStore';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import type { MediaItem } from '../types/media';
 import type { RootStackParamList } from '../types/navigation';
@@ -84,7 +85,7 @@ const CollectionDetailScreen: React.FC = () => {
               } catch (err) {
                 Alert.alert(
                   'Remove Failed',
-                  err instanceof Error ? err.message : 'Failed to remove.'
+                  apiErrorMessage(err, 'Failed to remove.')
                 );
               }
             },
@@ -104,7 +105,7 @@ const CollectionDetailScreen: React.FC = () => {
     } catch (err) {
       Alert.alert(
         'Refresh Failed',
-        err instanceof Error ? err.message : 'Failed to refresh.'
+        apiErrorMessage(err, 'Failed to refresh.')
       );
     }
   };

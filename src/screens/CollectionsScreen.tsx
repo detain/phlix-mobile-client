@@ -22,6 +22,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCollectionStore } from '../stores/useCollectionStore';
 import { libraryManager } from '../api/LibraryManager';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import { fireHaptic } from '../utils/haptics';
 import ModalSheet from '../components/ui/ModalSheet'; // MW-116
@@ -103,7 +104,7 @@ const CollectionsScreen: React.FC = () => {
     } catch (err) {
       Alert.alert(
         'Create Failed',
-        err instanceof Error ? err.message : 'Failed to create collection.'
+        apiErrorMessage(err, 'Failed to create collection.')
       );
     } finally {
       setCreating(false);
@@ -125,7 +126,7 @@ const CollectionsScreen: React.FC = () => {
             } catch (err) {
               Alert.alert(
                 'Delete Failed',
-                err instanceof Error ? err.message : 'Failed to delete.'
+                apiErrorMessage(err, 'Failed to delete.')
               );
             }
           },

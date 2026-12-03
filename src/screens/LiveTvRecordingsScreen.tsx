@@ -31,6 +31,7 @@ import {
   type Recording,
   type RecordingStatus,
 } from '../types/livetv';
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 // M-MOBILE-82: section payload carries its own empty-state copy so the
 // footer renderer stays data-driven (see the SectionList note below).
@@ -39,9 +40,6 @@ type SectionData = {
   emptyHint: string;
   data: readonly Recording[];
 };
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
 
 const statusLabel = (status: RecordingStatus): string => {
   switch (status) {
@@ -124,7 +122,7 @@ const LiveTvRecordingsScreen: React.FC = () => {
         setShowCreate(false);
         Alert.alert('Scheduled', `“${program.title}” will be recorded.`);
       } catch (err) {
-        Alert.alert('Create failed', errText(err, 'Could not schedule the recording.'));
+        Alert.alert('Create failed', apiErrorMessage(err, 'Could not schedule the recording.'));
       } finally {
         setCreatingId(null);
       }
@@ -144,7 +142,7 @@ const LiveTvRecordingsScreen: React.FC = () => {
             style: 'destructive',
             onPress: () => {
               deleteRecording(recording.id).catch((err) => {
-                Alert.alert('Delete failed', errText(err, 'Could not delete the recording.'));
+                Alert.alert('Delete failed', apiErrorMessage(err, 'Could not delete the recording.'));
               });
             },
           },

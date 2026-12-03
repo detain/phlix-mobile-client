@@ -136,10 +136,16 @@ jest.mock('../../api/LibraryManager', () => ({
     getLibraryItems: (...a: unknown[]) => mockGetLibraryItems(...a),
   },
 }));
-// The REST error door: fallback copy only (its catalog is pinned in
-// src/api/__tests__/client.test.ts).
+// The REST error door: a faithful stand-in for its thrown-message arm —
+// S-ui-03 routed LibraryScreen's copy through apiErrorMessage (the real door
+// renders a clean plain-Error message unchanged; its full catalog is pinned
+// in src/api/__tests__/client.test.ts). The old fallback-only fake silently
+// swallowed the raw copy ui-029 exists to pin.
 jest.mock('../../api/client', () => ({
-  apiErrorMessage: (_err: unknown, fallback: string) => fallback,
+  apiErrorMessage: (err: unknown, fallback: string) => {
+    const thrown = (err as { message?: unknown } | undefined)?.message;
+    return typeof thrown === 'string' && thrown !== '' ? thrown : fallback;
+  },
 }));
 
 const mockNavigation = { navigate: jest.fn() };

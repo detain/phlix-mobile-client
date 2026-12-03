@@ -31,9 +31,7 @@ import {
   type Program,
 } from '../types/livetv';
 import type { RootStackParamList } from '../types/navigation';
-
-const errText = (err: unknown, fallback: string): string =>
-  err instanceof Error ? err.message : fallback;
+import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 type LiveTvNavProp = NativeStackNavigationProp<RootStackParamList, 'LiveTv'>;
 
@@ -112,7 +110,7 @@ const LiveTvScreen: React.FC = () => {
     try {
       await refreshGuide();
     } catch (err) {
-      Alert.alert('Refresh failed', errText(err, 'Could not refresh the guide.'));
+      Alert.alert('Refresh failed', apiErrorMessage(err, 'Could not refresh the guide.'));
     } finally {
       setRefreshingGuide(false);
     }
@@ -129,7 +127,7 @@ const LiveTvScreen: React.FC = () => {
           liveTitle: channel.name,
         });
       } catch (err) {
-        Alert.alert('Playback failed', errText(err, 'Could not start this channel.'));
+        Alert.alert('Playback failed', apiErrorMessage(err, 'Could not start this channel.'));
       } finally {
         setResolvingId(null);
       }
