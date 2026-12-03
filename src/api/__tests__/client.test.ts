@@ -23,6 +23,44 @@ import {
   __resetCleartextConfirmForTests,
 } from '../../hub/HubAuthService';
 
+// ── S-data-30: file-level axios mock — the setup mock could never replay ─────
+//
+// The shared jest.setup.js mock hands out a NON-CALLABLE instance object, so
+// no suite could ever reach the 401 interceptor's replay leg: client.ts
+// `return this.client(originalRequest)` throws a TypeError against a plain
+// object, and every existing test deliberately died before that line (the
+// refresh-FAILURE legs reject one line earlier). For THIS file only, the mock
+// below mirrors the setup shape — same create()→shared-instance wiring, same
+// module-level post the refresh leg dials — with the one missing capability:
+// the created instance is itself a callable function (axios's real contract),
+// and every replay lands on the observable __replay spy. `axiosMock.post ===
+// instance.post`, so the existing refresh-leg pins driven through
+// mockedAxios.post keep firing unmodified.
+jest.mock('axios', () => {
+  const instance: any = (...args: unknown[]) => instance.__replay(...args);
+  instance.get = jest.fn();
+  instance.post = jest.fn();
+  instance.put = jest.fn();
+  instance.delete = jest.fn();
+  instance.__replay = jest.fn(async (config: any) => ({
+    status: 200,
+    data: { replayedWith: config?.headers?.Authorization },
+  }));
+  instance.interceptors = {
+    request: { use: jest.fn() },
+    response: { use: jest.fn() },
+  };
+  const axiosMock: any = jest.fn((...args: unknown[]) => instance(...args));
+  axiosMock.create = jest.fn(() => instance);
+  axiosMock.post = instance.post; // SAME fn the interceptor's refresh leg dials
+  axiosMock.get = instance.get;
+  axiosMock.interceptors = instance.interceptors;
+  axiosMock.isAxiosError = jest.fn(
+    (e: any) => !!(e && typeof e === 'object' && e.isAxiosError === true)
+  );
+  return axiosMock;
+});
+
 // Importing ../client constructs the ApiClient, which registers a request
 // interceptor on the mocked axios instance. We pull that interceptor back out
 // and run it against a fake config to assert the Phlix device headers.
@@ -791,5 +829,126 @@ describe('refreshAccessToken seam (S-data-22)', () => {
     // (clearTokens + notifyAuthInvalidated) is the caller's response legs,
     // NOT the raw refresh entry point.
     expect(await secureStorage.getAccessToken()).toBe('acc-A');
+  });
+});
+
+// ── S-data-30: 401 refresh → REPLAY (success leg, coalescing, latch) ─────────
+//
+// The replay leg — refresh succeeds, the ORIGINAL request is re-presented
+// through the axios instance with the rotated bearer (src/api/client.ts:401-
+// 406) — was previously UNFUNDABLE: the setup mock's instance was not
+// callable, so this line could only ever TypeError. The file-level mock at the
+// top of this file restores the callable contract; these pins drive what the
+// viewer's retried request actually experiences. Until S-data-20 landed the
+// death classification, no test had ever traversed the success path at all.
+describe('401 refresh → replay (S-data-30)', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    await AsyncStorage.clear();
+    setActiveSessionId(undefined);
+  });
+
+  // The ApiClient's own instance (constructor's axios.create at import time)
+  // is what this.client(originalRequest) calls; the file-level mock exposes
+  // every such call on the __replay spy.
+  const replaySpy = () =>
+    (mockedAxios.create() as unknown as { __replay: jest.Mock }).__replay;
+
+  it('replays the ORIGINAL request exactly once with the rotated bearer after a successful refresh', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+    await secureStorage.storeTokens('acc-old', 'ref-old', 'https://login.example');
+
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'acc-new', refresh_token: 'ref-new' },
+    });
+
+    const config: any = { headers: {} };
+    const replayed = await responseErrorInterceptor({ config, response: { status: 401 } });
+
+    // The replayed response reaches the ORIGINAL caller…
+    expect(replayed).toEqual({ status: 200, data: { replayedWith: 'Bearer acc-new' } });
+    // …exactly one instance call, made with the SAME config object — now
+    // latched against a forever-loop and stamped with the rotated bearer.
+    const replay = replaySpy();
+    expect(replay).toHaveBeenCalledTimes(1);
+    expect(replay).toHaveBeenCalledWith(config);
+    expect(config._retry).toBe(true);
+    expect(config.headers.Authorization).toBe('Bearer acc-new');
+    // One refresh leg against the pinned host; the vault ROTATED.
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(await secureStorage.getAccessToken()).toBe('acc-new');
+    expect(await secureStorage.getRefreshToken()).toBe('ref-new');
+    // A successful rotation leaves the session signed-in (no false teardown).
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+  });
+
+  it('coalesces three concurrent 401s into ONE refresh leg and replays all three originals', async () => {
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    await secureStorage.storeTokens('acc-old', 'ref-old', 'https://login.example');
+
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'acc-new', refresh_token: 'ref-new' },
+    });
+
+    const configs: Array<Record<string, any>> = [
+      { headers: {} },
+      { headers: {} },
+      { headers: {} },
+    ];
+    const results = await Promise.all(
+      configs.map((config) => responseErrorInterceptor({ config, response: { status: 401 } }))
+    );
+
+    // The defining pin of the replay side of S-data-13's single-flight: three
+    // victims of the SAME expired access token share ONE refresh POST…
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    // …and all three originals still replay, each stamped with the winner's
+    // bearer. A per-401 refresh would have hit the rotate-once refresh_token
+    // with two doomed (and revocation-provoking) re-plays.
+    const replay = replaySpy();
+    expect(replay).toHaveBeenCalledTimes(3);
+    for (let i = 0; i < configs.length; i++) {
+      expect(configs[i]._retry).toBe(true);
+      expect(configs[i].headers.Authorization).toBe('Bearer acc-new');
+      expect(results[i]).toEqual({ status: 200, data: { replayedWith: 'Bearer acc-new' } });
+    }
+  });
+
+  it('a replay that answers 401 AGAIN rejects — the _retry latch stops the loop, refresh ran once', async () => {
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    await secureStorage.storeTokens('acc-old', 'ref-old', 'https://login.example');
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'acc-new', refresh_token: 'ref-new' },
+    });
+
+    const config: any = { headers: {} };
+    const replay = replaySpy();
+    // The rotated token ALSO answers 401: the replay's failure re-enters the
+    // same interceptor carrying the already-latched config.
+    replay.mockImplementationOnce(() =>
+      Promise.resolve().then(() =>
+        responseErrorInterceptor({ config, response: { status: 401, data: { error: 'still bad' } } })
+      )
+    );
+
+    await expect(
+      responseErrorInterceptor({ config, response: { status: 401 } })
+    ).rejects.toMatchObject({ response: { status: 401, data: { error: 'still bad' } } });
+
+    // The counters prove the loop died where it must: ONE refresh leg, ONE
+    // replay attempt, and the second 401 sailed past the guard because
+    // _retry was already latched on the shared config.
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(replay).toHaveBeenCalledTimes(1);
+    expect(config._retry).toBe(true);
   });
 });
