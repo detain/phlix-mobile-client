@@ -80,8 +80,36 @@ class PhlixPlayerViewWrapper: UIView {
         didSet { loadVideo() }
     }
 
-    @objc var autoPlay: Bool = true
-    @objc var startPosition: Double = 0
+    // S-native-02 (finding mobile-native-010): RN does not specify prop
+    // application order, so `src` can land BEFORE these two and loadVideo()
+    // runs on the ivar defaults (autoPlay=true, position=0). As plain stored
+    // props the later writes changed only ivars nobody re-read: the "don't
+    // autoplay" preference lost to an autoplaying video and history-resume
+    // started from zero. Each didSet re-applies the settled value to a LIVE
+    // player, mirroring Android's setAutoPlay/setStartPosition. Event grammar
+    // law (finding mobile-native-026, one cross-platform contract): 'pause'
+    // is emitted only when playback actually stopped — so the autoPlay=false
+    // arm stays silent on an already-paused player.
+    @objc var autoPlay: Bool = true {
+        didSet {
+            guard oldValue != autoPlay, let player else { return }
+            if autoPlay {
+                play()
+            } else if player.timeControlStatus != .paused {
+                // Running or stalled-while-waiting: honoring autoPlay=false
+                // means pausing. Already .paused (or waiting after an explicit
+                // pause): no edge, no event — pause() must not fabricate one.
+                pause()
+            }
+        }
+    }
+
+    @objc var startPosition: Double = 0 {
+        didSet {
+            guard oldValue != startPosition, let player, startPosition > 0 else { return }
+            player.seek(to: CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
+        }
+    }
 
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, "" = off.
     // AVPlayer cannot trivially side-load a remote sidecar WebVTT into a plain
@@ -234,14 +262,13 @@ class PhlixPlayerViewWrapper: UIView {
         }
 
         if autoPlay {
-            ensureAudioSession()
-            player?.play()
-            // S-mobile-once-12: the freshly created player runs at rate 1.0 —
-            // adopt the stored selection so a speed change survives a src
-            // swap without waiting for the next play()/ready re-arm.
-            if playbackRate != 1.0 {
-                player?.rate = playbackRate
-            }
+            // S-native-02 (finding mobile-native-026): autoplay routes through
+            // play() so it emits the 'play' event. The old bare player?.play()
+            // left the JS playing-flag false on an actually-playing video
+            // until the first onProgress tick, while Android's listener already
+            // spoke 'play' on autoplay. play() keeps the S-mobile-once-12 rate
+            // adoption and the M-MOBILE-02 audio-session arm as one source.
+            play()
         }
 
         // Observe playback end

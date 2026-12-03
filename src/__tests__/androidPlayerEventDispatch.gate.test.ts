@@ -80,7 +80,7 @@ function read(label: string, file: string): string {
 }
 
 /** Body slice between two anchors; throws (fail-loud) if anchors absent. */
-function slice(src: string, from: string, to: string, label: string): string {
+function slice(src: string, from: string, to: string, _label: string): string {
   const start = src.indexOf(from);
   expect(start).toBeGreaterThan(-1); // anchor (the construct must exist)
   const end = src.indexOf(to, start + from.length);

@@ -178,7 +178,16 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
                     putString("event", "play")
                 }
                 onPlaybackEvent?.invoke(map)
-            } else {
+            } else if (player?.playbackState != Player.STATE_BUFFERING) {
+                // S-native-02 (finding mobile-native-026): a network stall
+                // flips isPlaying false on its own (ExoPlayer enters
+                // STATE_BUFFERING without any user pause), and the old arm
+                // emitted 'pause' for it — driving the JS UI into a false
+                // "paused" state on every rebuffer while iOS, under the same
+                // stall, shows only 'buffering'. One cross-platform grammar
+                // now: 'pause' marks real stop edges only; stalls are voiced
+                // solely by the STATE_BUFFERING arm's 'buffering' event, and
+                // auto-resume at STATE_READY re-arms 'play' above.
                 val map = Arguments.createMap().apply {
                     putString("event", "pause")
                 }
@@ -330,8 +339,18 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
 
     fun setAutoPlay(autoPlay: Boolean) {
         currentAutoPlay = autoPlay
-        if (autoPlay && player != null) {
-            player?.play()
+        val p = player ?: return
+        if (autoPlay) {
+            p.play()
+        } else {
+            // S-native-02 (finding mobile-native-010): when the autoPlay=false
+            // prop settles AFTER setSrc already started playback, the flag used
+            // to be stored but never acted on — the false arm did nothing, so
+            // the "don't autoplay" preference lost the prop-order race. A live
+            // player must stop. The real stop surfaces 'pause' through
+            // onIsPlayingChanged; pausing an already-paused player is a
+            // no-edge no-op (no fabricated event — grammar law native-026).
+            p.pause()
         }
     }
 
