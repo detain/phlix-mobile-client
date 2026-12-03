@@ -17,6 +17,7 @@ import {
 import { useSheetBottomPad } from '../ui/ModalSheet'; // MOB-11
 import CloseGlyph from '../ui/CloseGlyph'; // MW-103
 import { useAppActiveInterval } from '../../utils/useAppActiveInterval';
+import { pluralize } from '../../utils/formatters';
 
 const PRESET_MINUTES = [15, 30, 45, 60, 90, 120];
 
@@ -70,7 +71,10 @@ export const SleepTimerMenu: React.FC<SleepTimerProps> = ({
                   onClose();
                 }}
                 accessibilityRole="button"
-                accessibilityLabel={`Set sleep timer for ${minutes} minutes`}
+                // S-ui-26 (phlix-mobile-ui-009): the count phrase comes from
+                // the app's real plural helper — a custom `minutes` of 1 used
+                // to be announced 'Set sleep timer for 1 minutes'.
+                accessibilityLabel={`Set sleep timer for ${pluralize(minutes, 'minute')}`}
               >
                 <Text style={styles.presetText}>{minutes}m</Text>
               </TouchableOpacity>

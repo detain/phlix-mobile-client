@@ -94,6 +94,27 @@ export const truncateText = (text: string, maxLength: number): string => {
 };
 
 /**
+ * The app's real plural helper (S-ui-26, phlix-mobile-ui-009): returns the
+ * complete English count phrase ('1 minute', '2 minutes') as one copy unit.
+ *
+ * Screens used to stitch this themselves with a naive `word + 's'` (or a
+ * local `count === 1` ternary), which rendered honest callers like a
+ * sleep-timer '1' as '1 minutes' and a one-item queue as '1 items'. The
+ * category now comes from Intl.PluralRules — shipped in Hermes on both
+ * platforms, and the same engine phlix-ui's src/utils/plural.ts drives —
+ * so the rule lives exactly once. Irregular nouns pass their plural form
+ * explicitly (`pluralize(2, 'person', 'people')`).
+ */
+const englishPlurals = new Intl.PluralRules('en');
+
+export const pluralize = (
+  count: number,
+  singular: string,
+  plural: string = `${singular}s`
+): string =>
+  `${count} ${englishPlurals.select(count) === 'one' ? singular : plural}`;
+
+/**
  * Shared short-label table for the cast transport controls (S-ui-40, review
  * phlix-mobile-ui-065). `visible` is the on-screen label and stays
  * byte-identical to what the chrome has always rendered (tests query these
