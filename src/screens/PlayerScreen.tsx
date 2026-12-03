@@ -6,7 +6,7 @@
  */
 
 // src/screens/PlayerScreen.tsx
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   StyleSheet,
@@ -25,6 +25,7 @@ import {
   ScrollView,
   GestureResponderEvent,
   LayoutChangeEvent,
+  UIManager,
 } from 'react-native';
 import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -41,6 +42,7 @@ import type { RootStackParamList } from '../types/navigation';
 import type { QualitySelection, Rendition } from '@phlix/contracts';
 import { AUTO_QUALITY } from '@phlix/contracts';
 import { SeekBar } from '../components/player/SeekBar';
+import PlaybackTicker, { createPlaybackTick, PlaybackTick } from '../components/player/PlaybackTicker';
 import {
   classifyVerticalSwipe,
   createTapController,
@@ -167,8 +169,16 @@ const dispatchPlayerCommand = (
   if (ref.current) {
     const nodeHandle = findNodeHandle(ref.current);
     if (nodeHandle) {
-      const { UIManager } = require('react-native');
-      UIManager.dispatchViewManagerCommand(nodeHandle, command, args);
+      // The RN typed surface wants a NUMERIC command id (legacy bridge); the
+      // new architecture dispatches by NAME (S-native-01) — S-ui-07 hoisted
+      // the module-scope require into a typed import, so name the string
+      // dispatch explicitly here instead of losing it to `any`.
+      const dispatch = UIManager.dispatchViewManagerCommand as unknown as (
+        reactTag: number,
+        commandName: string,
+        commandArgs?: unknown[],
+      ) => void;
+      dispatch(nodeHandle, command, args);
     }
   }
 };
@@ -198,8 +208,9 @@ const dispatchStagedPlayerCommand = (
 };
 
 // S293: SyncPlay wire positions are MILLISECONDS (phlix-syncplay SPEC.md:91).
-// `currentTime` is SECONDS — convert at the SEND boundary only; the internal
-// seconds state and the native player keep seconds.
+// The internal playback clock (currentPositionRef / the S-ui-07 tick) is
+// SECONDS — convert at the SEND boundary only; the seconds clock and the
+// native player keep seconds.
 const toSyncPlayPositionMs = (seconds: number): number => seconds * 1000;
 
 // S-mobile-once-12 (finding phlix-mobile-once-012): playback-speed menu.
@@ -467,16 +478,27 @@ const PlayerScreen: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(true);
-  const [currentTime, setCurrentTime] = useState(startPosition);
+  // S-ui-07: the 1 Hz native position is NOT screen state anymore. It lives in
+  // a plain observable tick that PlayerScreen publishes into synchronously;
+  // only the PlaybackTicker islands (skip buttons + seek bar) subscribe, so a
+  // progress tick re-renders a handful of elements instead of the whole
+  // screen. currentPositionRef remains the synchronous live clock readers
+  // (sync-play anchors, quality swaps, resume reports) use.
+  const currentPositionRef = useRef(startPosition);
+  const tickRef = useRef<PlaybackTick | null>(null);
+  if (!tickRef.current) {
+    tickRef.current = createPlaybackTick(startPosition);
+  }
+  const tick = tickRef.current;
+  const publishPosition = useCallback((position: number) => {
+    currentPositionRef.current = position;
+    tickRef.current?.set(position);
+  }, []);
   // G3 finding 1: the position the native player (re)starts from. Seeded from the
   // route param on mount, then re-pointed at the LIVE playback position on every
   // quality swap so swapping `src` resumes near the current spot instead of
   // restarting from 0 / the mount-time position.
   const [playerStartPosition, setPlayerStartPosition] = useState(startPosition);
-  // Mirror of the live playback clock. `handleQualitySelect` reads THIS (not the
-  // `currentTime` state) at swap time so it never captures a stale closure and
-  // the swap callback needn't re-create on every progress tick.
-  const currentPositionRef = useRef(startPosition);
   const [duration, setDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   // C17 (review mobile__gameux): live mirrors of duration/isPlaying so the
@@ -609,7 +631,22 @@ const PlayerScreen: React.FC = () => {
   const [qualityMasterUrl, setQualityMasterUrl] = useState('');
   const [selectedQuality, setSelectedQuality] = useState<QualitySelection>(AUTO_QUALITY);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
-  const qualityOptions = buildQualityOptions(qualityVariants, qualityMasterUrl);
+  // S-ui-07: the ladder rebuild and the marker bound-pairs were recomputed on
+  // EVERY render (including the old per-second position ticks). Memoized so
+  // the menu/skip elements keep stable prop identities while nothing relevant
+  // changed.
+  const qualityOptions = useMemo(
+    () => buildQualityOptions(qualityVariants, qualityMasterUrl),
+    [qualityVariants, qualityMasterUrl],
+  );
+  const introMarkerBounds = useMemo(
+    () => (introMarker ? { start: introMarker.start_seconds, end: introMarker.end_seconds } : null),
+    [introMarker],
+  );
+  const outroMarkerBounds = useMemo(
+    () => (outroMarker ? { start: outroMarker.start_seconds, end: outroMarker.end_seconds } : null),
+    [outroMarker],
+  );
 
   // ── E3 + S407: track rails — ONE source of truth: the player store ───────
   // S407 killed the dead local mirrors that used to sit here: the pickers read
@@ -781,7 +818,7 @@ const PlayerScreen: React.FC = () => {
         if (reanchorSeconds !== null) {
           const anchorTarget = clampSeekSeconds(reanchorSeconds, durationRef.current);
           dispatchPlayerCommand(playerRef, 'seekTo', [anchorTarget]);
-          setCurrentTime(anchorTarget);
+          publishPosition(anchorTarget);
         }
         switch (cmd.type) {
           case 'play':
@@ -806,7 +843,7 @@ const PlayerScreen: React.FC = () => {
             {
               const seekTarget = clampSeekSeconds(cmd.position, durationRef.current);
               dispatchPlayerCommand(playerRef, 'seekTo', [seekTarget]);
-              setCurrentTime(seekTarget);
+              publishPosition(seekTarget);
             }
             break;
         }
@@ -980,14 +1017,11 @@ const PlayerScreen: React.FC = () => {
     };
   }, [itemId]);
 
-  // G3 finding 1: keep the position ref in lockstep with the live playback clock
-  // (fed by every `setCurrentTime` source — progress, ready, seek, syncplay) so a
-  // quality swap can seed the new `src`'s start position from where the viewer
-  // actually is.
-  useEffect(() => {
-    currentPositionRef.current = currentTime;
-  }, [currentTime]);
-
+  // G3 finding 1 / S-ui-07: the position ref IS the live clock — publishPosition
+  // writes it synchronously on every source (progress, ready, seek, syncplay),
+  // so a quality swap can seed the new `src`'s start position from where the
+  // viewer actually is. No mirror effect: the 1 Hz value no longer exists as
+  // screen state to mirror.
   useEffect(() => {
     durationRef.current = duration;
   }, [duration]);
@@ -1037,7 +1071,10 @@ const PlayerScreen: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showControls, isPlaying]);
 
-  const loadPlaybackInfo = async () => {
+  // S-ui-07: referentially stable (was recreated on EVERY render). Reads only
+  // route/store inputs + stable setters; the effect below and the ErrorView
+  // retry both hold the same function across re-renders now.
+  const loadPlaybackInfo = useCallback(async () => {
     try {
       setIsLoading(true);
       setError(null);
@@ -1149,7 +1186,17 @@ const PlayerScreen: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [
+    itemId,
+    isLiveStream,
+    directStreamUrl,
+    navigation,
+    setPlayerStreamInfo,
+    setSubtitleTracks,
+    setAudioTracks,
+    setSelectedSubtitleId,
+    setSelectedAudioTrackId,
+  ]);
 
   /**
    * Fetch intro/outro markers (SECONDS) for the SkipButton overlay via the
@@ -1627,13 +1674,15 @@ const PlayerScreen: React.FC = () => {
         break;
     }
     if (ct !== undefined) {
-      setCurrentTime(ct);
+      // S-ui-07: publish instead of screen-state — the islands re-render, the
+      // screen does not.
+      publishPosition(ct);
     }
-  }, [isLiveStream, itemId, playerSetDuration, playerSetIsPlaying, playerSetIsBuffering, maybeAutoplayNextEpisode, updatePlaybackNotification, dismissPlaybackNotification]);
+  }, [isLiveStream, itemId, playerSetDuration, playerSetIsPlaying, playerSetIsBuffering, maybeAutoplayNextEpisode, updatePlaybackNotification, dismissPlaybackNotification, publishPosition]);
 
   const handleProgress = useCallback((event: NativeSyntheticEvent<{ currentTime: number; duration: number }>) => {
     const { currentTime: ct, duration: dur } = event.nativeEvent;
-    setCurrentTime(ct);
+    publishPosition(ct);
     if (dur > 0 && dur !== duration) {
       setDuration(dur);
       playerSetDuration(dur);
@@ -1657,7 +1706,7 @@ const PlayerScreen: React.FC = () => {
       // (S293: convert once at the send boundary).
       syncPlayService.noteLocalPosition(toSyncPlayPositionMs(ct));
     }
-  }, [duration, isLiveStream, itemId, playerSetDuration]);
+  }, [duration, isLiveStream, itemId, playerSetDuration, publishPosition]);
 
   const handlePlayerError = useCallback((event: NativeSyntheticEvent<{ error: string }>) => {
     const { error: errorMessage } = event.nativeEvent;
@@ -1702,12 +1751,12 @@ const PlayerScreen: React.FC = () => {
         dispatchPlayerCommand(playerRef, 'pause');
         setIsPlaying(false);
         playerSetIsPlaying(false);
-        syncPlayService.sendPause(toSyncPlayPositionMs(currentTime));
+        syncPlayService.sendPause(toSyncPlayPositionMs(currentPositionRef.current));
       } else {
         dispatchPlayerCommand(playerRef, 'play');
         setIsPlaying(true);
         playerSetIsPlaying(true);
-        syncPlayService.sendPlay(toSyncPlayPositionMs(currentTime));
+        syncPlayService.sendPlay(toSyncPlayPositionMs(currentPositionRef.current));
       }
     } else {
       // Non-hosts just control locally (playback is controlled by host)
@@ -1752,24 +1801,30 @@ const PlayerScreen: React.FC = () => {
       return;
     }
     dispatchPlayerCommand(playerRef, 'seekTo', [position]);
-    setCurrentTime(position);
+    // Capture the pre-seek position BEFORE publishing: publishPosition writes
+    // the ref synchronously (the old mirror effect lagged to the next commit,
+    // so the pre-seek value was still in it at this line — keep that law).
+    const preSeekPosition = currentPositionRef.current;
+    publishPosition(position);
     if (currentGroup && isHost) {
       syncPlayService.sendSeek(
-        toSyncPlayPositionMs(currentPositionRef.current),
+        toSyncPlayPositionMs(preSeekPosition),
         toSyncPlayPositionMs(position),
       );
     }
-  }, [currentGroup, isHost]);
+  }, [currentGroup, isHost, publishPosition]);
 
   // MOB-30: both skip legs go through stepSeekSeconds (the clampSeekSeconds
   // arm). The old forward `Math.min(duration, …)` jumped to 0 while the
-  // duration was still unknown (0) — and always on live streams.
+  // duration was still unknown (0) — and always on live streams. S-ui-07: the
+  // live position comes from currentPositionRef (synchronously published by
+  // every source), not from a screen-state value that would lag a tick.
   const handleSeekBackward = () => {
-    handleSeek(stepSeekSeconds(currentTime, -15, duration));
+    handleSeek(stepSeekSeconds(currentPositionRef.current, -15, durationRef.current));
   };
 
   const handleSeekForward = () => {
-    handleSeek(stepSeekSeconds(currentTime, 15, duration));
+    handleSeek(stepSeekSeconds(currentPositionRef.current, 15, durationRef.current));
   };
 
   // Resolve the absolute signed VTT URL for the selected subtitle track ('' = off).
@@ -1917,26 +1972,27 @@ const PlayerScreen: React.FC = () => {
         ]}
         pointerEvents="box-none"
       >
-        <SkipButton
-          type="intro"
-          marker={
-            introMarker
-              ? { start: introMarker.start_seconds, end: introMarker.end_seconds }
-              : null
-          }
-          currentTime={currentTime}
-          onSkip={handleSeek}
-        />
-        <SkipButton
-          type="outro"
-          marker={
-            outroMarker
-              ? { start: outroMarker.start_seconds, end: outroMarker.end_seconds }
-              : null
-          }
-          currentTime={currentTime}
-          onSkip={handleSeek}
-        />
+        {/* S-ui-07: the skip pills are the only children that care about the
+            playback clock — they ride the tick island so 1 Hz progress never
+            re-renders the screen around them. */}
+        <PlaybackTicker tick={tick}>
+          {(position) => (
+            <>
+              <SkipButton
+                type="intro"
+                marker={introMarkerBounds}
+                currentTime={position}
+                onSkip={handleSeek}
+              />
+              <SkipButton
+                type="outro"
+                marker={outroMarkerBounds}
+                currentTime={position}
+                onSkip={handleSeek}
+              />
+            </>
+          )}
+        </PlaybackTicker>
       </View>
 
       {/* Overlay Controls */}
@@ -2229,14 +2285,20 @@ const PlayerScreen: React.FC = () => {
           ]}
           pointerEvents={showControls ? 'auto' : 'none'}
         >
-          <SeekBar
-            currentTime={currentTime}
-            duration={duration}
-            onSeek={handleSeek}
-            // Members follow the host timeline (host-only wire command,
-            // SPEC §9) — the bar goes display-only for them.
-            canSeek={currentGroup === null || isHost}
-          />
+          {/* S-ui-07: the thumb position rides the tick island; the rail View,
+              padding law and member hint stay at screen level. */}
+          <PlaybackTicker tick={tick}>
+            {(position) => (
+              <SeekBar
+                currentTime={position}
+                duration={duration}
+                onSeek={handleSeek}
+                // Members follow the host timeline (host-only wire command,
+                // SPEC §9) — the bar goes display-only for them.
+                canSeek={currentGroup === null || isHost}
+              />
+            )}
+          </PlaybackTicker>
           {/* m4 (review mobile__gameux): the bar going dead for members was
            * explained only inside the SyncPlay modal — on the viewing surface
            * it read as a broken scrubber. One honest line at the bar itself. */}
@@ -2248,23 +2310,32 @@ const PlayerScreen: React.FC = () => {
         </View>
       )}
 
+      {/* S-ui-07: the six sheets below used to ride EVERY screen render as
+          always-mounted elements (the old 1 Hz tick churned them) and each
+          kept an RN <Modal> alive while closed. They now mount on demand —
+          the open transition IS the mount, and every internal effect keyed on
+          `visible` still runs on mount (visible is true from frame one). */}
       {/* SyncPlay Modal */}
-      <SyncPlayModal
-        visible={showSyncPlayOverlay}
-        onClose={() => setShowSyncPlayOverlay(false)}
-        itemId={itemId}
-      />
+      {showSyncPlayOverlay && (
+        <SyncPlayModal
+          visible
+          onClose={() => setShowSyncPlayOverlay(false)}
+          itemId={itemId}
+        />
+      )}
 
       {/* P3B-S7 + S407: Subtitle picker fed the SAME store rail the CC button gates on */}
-      <SubtitleTrackList
-        visible={showSubtitlePicker}
-        tracks={subtitleTracksState}
-        selected={selectedSubtitleId}
-        onSelect={(trackId) => {
-          setSelectedSubtitleId(trackId);
-        }}
-        onClose={() => setShowSubtitlePicker(false)}
-      />
+      {showSubtitlePicker && (
+        <SubtitleTrackList
+          visible
+          tracks={subtitleTracksState}
+          selected={selectedSubtitleId}
+          onSelect={(trackId) => {
+            setSelectedSubtitleId(trackId);
+          }}
+          onClose={() => setShowSubtitlePicker(false)}
+        />
+      )}
 
       {/* P3B-S7 + S407 + S-mobile-once-10/10b: Audio picker fed the store rail.
           LIVE since 10b: selecting a row both persists the choice for the
@@ -2276,53 +2347,73 @@ const PlayerScreen: React.FC = () => {
           than persisted (rails and player must not drift). No audio-bearing
           PROP may reach the native element: the switch rides the command
           channel only (NativeAudioSelectionBoundary.test.ts pins both). */}
-      <AudioTrackList
-        visible={showAudioPicker}
-        tracks={audioTracksState}
-        selected={selectedAudioTrackId}
-        onSelect={(trackId) => {
-          const track = audioTracksState.find((t) => t.id === trackId);
-          if (!track) {
-            return;
-          }
-          dispatchPlayerCommand(playerRef, 'setAudioTrack', [track.index]);
-          setSelectedAudioTrackId(trackId);
-        }}
-        onClose={() => setShowAudioPicker(false)}
-      />
+      {/* P3B-S7 + S407 + S-mobile-once-10/10b: Audio picker fed the store rail.
+          LIVE since 10b: selecting a row both persists the choice for the
+          loaded title AND dispatches setAudioTrack to the native player, keyed
+          by the track's numeric per-type ordinal `index` (the server's
+          media_a{index}.m3u8 numbering). The wire `id` is a DB uuid that never
+          reaches the manifest — dispatching it would select nothing, so the id
+          resolves to its rail row here, and an unknown id is ignored rather
+          than persisted (rails and player must not drift). No audio-bearing
+          PROP may reach the native element: the switch rides the command
+          channel only (NativeAudioSelectionBoundary.test.ts pins both).
+          S-ui-07: mount-gated — closed means unmounted. */}
+      {showAudioPicker && (
+        <AudioTrackList
+          visible
+          tracks={audioTracksState}
+          selected={selectedAudioTrackId}
+          onSelect={(trackId) => {
+            const track = audioTracksState.find((t) => t.id === trackId);
+            if (!track) {
+              return;
+            }
+            dispatchPlayerCommand(playerRef, 'setAudioTrack', [track.index]);
+            setSelectedAudioTrackId(trackId);
+          }}
+          onClose={() => setShowAudioPicker(false)}
+        />
+      )}
 
       {/* G3: Quality picker */}
-      <QualityMenu
-        visible={showQualityMenu}
-        options={qualityOptions}
-        selected={selectedQuality}
-        onSelect={handleQualitySelect}
-        onClose={() => setShowQualityMenu(false)}
-      />
+      {showQualityMenu && (
+        <QualityMenu
+          visible
+          options={qualityOptions}
+          selected={selectedQuality}
+          onSelect={handleQualitySelect}
+          onClose={() => setShowQualityMenu(false)}
+        />
+      )}
 
       {/* P3-S4: Sleep Timer picker. S-ui-09 (phlix-mobile-ui-012): 'Cancel
           Timer' rides the hook's clearTimer — a distinct path that disarms
           the countdown WITHOUT firing the terminal pause; expiry is the only
           route through the onFire callback. */}
-      <SleepTimerMenu
-        visible={showSleepTimer}
-        onSelect={(minutes) => {
-          startTimer(minutes);
-        }}
-        onCancel={clearTimer}
-        onClose={() => setShowSleepTimer(false)}
-      />
+      {showSleepTimer && (
+        <SleepTimerMenu
+          visible
+          onSelect={(minutes) => {
+            startTimer(minutes);
+          }}
+          onCancel={clearTimer}
+          onClose={() => setShowSleepTimer(false)}
+        />
+      )}
 
       {/* S-mobile-once-12: speed sheet (rows dispatch setPlaybackRate). */}
-      <SpeedMenu
-        visible={showSpeedMenu}
-        selectedRate={playbackRate}
-        onSelect={selectPlaybackRate}
-        onClose={() => setShowSpeedMenu(false)}
-      />
+      {showSpeedMenu && (
+        <SpeedMenu
+          visible
+          selectedRate={playbackRate}
+          onSelect={selectPlaybackRate}
+          onClose={() => setShowSpeedMenu(false)}
+        />
+      )}
 
       {/* S-mobile-once-55: aspect sheet (rows store the session mode and fire
-          the setVideoGravity command — arm live since S-mobile-once-55b). */}
+          the setVideoGravity command — arm live since S-mobile-once-55b).
+          NOT one of the S-ui-07 sheets — left mounted per its own lane. */}
       <AspectMenu
         visible={showAspectMenu}
         selected={aspect}

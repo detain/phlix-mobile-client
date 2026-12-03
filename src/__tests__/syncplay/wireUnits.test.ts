@@ -119,8 +119,10 @@ describe('stepSeekSeconds (MOB-30)', () => {
       path.resolve(__dirname, '../../screens/PlayerScreen.tsx'),
       'utf8'
     );
-    expect(source).toMatch(/handleSeek\(stepSeekSeconds\(currentTime, 15, duration\)\)/);
-    expect(source).toMatch(/handleSeek\(stepSeekSeconds\(currentTime, -15, duration\)\)/);
+    // S-ui-07: operands re-pinned — the skip legs read the synchronous live
+    // sources (position ref + duration ref); the removed screen state is gone.
+    expect(source).toMatch(/handleSeek\(stepSeekSeconds\(currentPositionRef\.current, 15, durationRef\.current\)\)/);
+    expect(source).toMatch(/handleSeek\(stepSeekSeconds\(currentPositionRef\.current, -15, durationRef\.current\)\)/);
     expect(source).not.toMatch(/Math\.min\(duration, currentTime \+ 15\)/);
   });
 });
