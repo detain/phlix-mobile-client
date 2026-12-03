@@ -112,8 +112,29 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
-    @objc var autoPlay: Bool = true
-    @objc var startPosition: Double = 0
+    // S-native-02 (finding mobile-native-010): these two props were a one-shot
+    // read inside loadVideo() — RN does NOT guarantee bridge prop order, so an
+    // autoPlay/startPosition that settled AFTER the src didSet had already
+    // built (and possibly started) the player was silently dropped until the
+    // next src change. They now re-apply to the LIVE player, mirroring the
+    // established volume/muted didSet family below and Android's
+    // setAutoPlay/setStartPosition parity.
+    @objc var autoPlay: Bool = true {
+        didSet {
+            guard oldValue != autoPlay else { return }
+            applyAutoPlayState()
+        }
+    }
+
+    @objc var startPosition: Double = 0 {
+        didSet {
+            // Android parity (setStartPosition): seek a live player on the
+            // settled value only. 0 means "start at the beginning" and
+            // loadVideo() never seeks back, so only positive settles act.
+            guard oldValue != startPosition, startPosition > 0 else { return }
+            player?.seek(to: CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
+        }
+    }
 
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, "" = off.
     // AVPlayer cannot trivially side-load a remote sidecar WebVTT into a plain
@@ -241,6 +262,32 @@ class PhlixPlayerViewWrapper: UIView {
         player?.volume = muted ? 0 : clamped
     }
 
+    // S-native-02 (finding mobile-native-010): the live re-application arm of
+    // the autoPlay prop. Media3 parity note: Android flips playWhenReady via
+    // Player.play()/pause() (events ride onIsPlayingChanged); AVPlayer has no
+    // such flag, so this mirrors the explicit play()/pause() commands' shape —
+    // including the S-native-02 grammar law that a deliberate start/stop edge
+    // announces itself as 'play'/'pause'. timeControlStatus guards make it
+    // idempotent: a true-settle while already playing/waiting does nothing, a
+    // false-settle while paused does not fire a duplicate 'pause'.
+    private func applyAutoPlayState() {
+        guard let player else { return }
+        if autoPlay {
+            if player.timeControlStatus == .paused {
+                ensureAudioSession()
+                player.play()
+                // S-mobile-once-12 law: every start arm re-adopts the rate.
+                if playbackRate != 1.0 {
+                    player.rate = playbackRate
+                }
+                onPlaybackEvent?(["event": "play"])
+            }
+        } else if player.timeControlStatus != .paused {
+            player.pause()
+            onPlaybackEvent?(["event": "pause"])
+        }
+    }
+
     // S-native-20 (finding mobile-native-037): AVFoundation's
     // localizedDescription can embed the failing media URL — and Phlix stream
     // URLs are signed, so the `?exp=…&sig=…` query is a delegation credential.
@@ -349,6 +396,15 @@ class PhlixPlayerViewWrapper: UIView {
             if playbackRate != 1.0 {
                 player?.rate = playbackRate
             }
+            // S-native-02 (finding mobile-native-026): ONE cross-platform
+            // event grammar. A deliberate start IS a 'play' edge: Android
+            // announces autoplay through onIsPlayingChanged when playback
+            // rolls, while AVPlayer has no KVO edge for play() — so the src
+            // arm announces it here, exactly like the explicit play()
+            // command does. Without it, a manual-pause-then-play UI state
+            // could never observe the autoplay start (JS isPlaying/store/
+            // notification/server-report all key off this event).
+            onPlaybackEvent?(["event": "play"])
         }
 
         // Observe playback end

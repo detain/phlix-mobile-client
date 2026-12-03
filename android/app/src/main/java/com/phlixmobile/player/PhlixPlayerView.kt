@@ -196,7 +196,21 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
                     putString("event", "play")
                 }
                 onPlaybackEvent?.invoke(map)
-            } else {
+            } else if (player?.playWhenReady != true) {
+                // S-native-02 (finding mobile-native-026): the blanket else
+                // emitted 'pause' on EVERY isPlaying=false edge — including
+                // the transient stalls of STATE_BUFFERING and the natural
+                // end. JS treats 'pause' as a deliberate stop: it flips the
+                // player store, the notification and force-reports
+                // paused=true to the server (the resume point), so a stall
+                // was masquerading as a user pause and corrupting watch
+                // progress. 'pause' now fires only when playback was
+                // actually stopped (playWhenReady == false covers the
+                // user-pause, the lifecycle onHostPause arm and the JS
+                // pause command — all Media3 pause() writes); stall edges
+                // stay 'buffering'/'ready' and the terminal edge stays
+                // 'ended'. iOS PhlixPlayerView.swift emits 'pause' the same
+                // deliberate-way — one cross-platform grammar.
                 val map = Arguments.createMap().apply {
                     putString("event", "pause")
                 }
@@ -362,9 +376,22 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     }
 
     fun setAutoPlay(autoPlay: Boolean) {
+        // S-native-02 (finding mobile-native-010): the old arm only played on
+        // a true-settle and ignored false entirely — an autoPlay=false that
+        // settled AFTER setSrc had already started the player left it playing
+        // while the JS props (and the settings store) said it was off; the
+        // user's Autoplay toggle silently did nothing to live media. Both
+        // halves now apply to the live player. Media3 play()/pause() flip
+        // playWhenReady, so the 'play'/'pause' events ride onIsPlayingChanged
+        // under the S-native-02 grammar — no direct emission here (that also
+        // keeps the false-settle quiet when nothing was playing, since the
+        // playWhenReady gate only reports actual stops).
         currentAutoPlay = autoPlay
-        if (autoPlay && player != null) {
-            player?.play()
+        val p = player ?: return
+        if (autoPlay) {
+            p.play()
+        } else {
+            p.pause()
         }
     }
 
