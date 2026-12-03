@@ -22,6 +22,20 @@
 // host (expectedRpId, hostOf of the API base) and refuse fail-closed
 // (rp_id_missing / rp_id_mismatch) before any sheet appears — the same
 // registrable-domain rule the JS service and the Android bridge apply.
+//
+// S-native-14 (findings phlix-mobile-native-009, phlix-mobile-native-033):
+// ceremony lifetime, made honest. Apple documents ASAuthorizationController
+// .delegate as WEAK, so a controller whose only strong owner is an async-
+// block local can be deallocated mid-ceremony and the JS promise never
+// settles — every in-flight ceremony now stores its (controller, delegate)
+// pair STRONGLY in a collection keyed by controller identity until the
+// didComplete callback fires, and a second concurrent ceremony runs beside
+// the first instead of orphaning its resolve/reject pair. An allowCredentials
+// array whose listed ids all fail to decode now fails the request
+// (allow_credentials_invalid) instead of silently unconstraining it. And
+// with no foreground window there is no fabricated off-screen anchor: the
+// ceremony is refused (presentation_unavailable). The JS service pairs this
+// with a bounded ceremony deadline (WebAuthnService.withCeremonyTimeout).
 import Foundation
 import React
 import AuthenticationServices
@@ -29,9 +43,27 @@ import AuthenticationServices
 @objc(PhlixWebAuthn)
 class PhlixWebAuthn: NSObject {
 
-    // Strong reference to the in-flight controller + its delegate so ARC does
-    // not deallocate them mid-ceremony. Only one ceremony runs at a time.
-    private var activeDelegate: CeremonyDelegate?
+    // S-native-14 (finding phlix-mobile-native-009): the old shape stored ONE
+    // optional delegate slot and no strong owner for the CONTROLLER at all.
+    // Both halves were wrong: Apple documents ASAuthorizationController
+    // .delegate as weak, so ARC can deallocate an unowned controller mid-
+    // ceremony and the JS promise never settles; and a second concurrent
+    // ceremony overwrote the slot, orphaning the first resolve/reject pair.
+    //
+    // Every in-flight ceremony now stores its (controller, delegate) pair
+    // strongly, keyed by controller identity — the object BOTH delegate
+    // callbacks hand back, so each completion removes exactly its own entry.
+    // Concurrent ceremonies run side by side instead of clobbering each
+    // other. Access is main-queue-confined (runCeremony dispatches there and
+    // the callbacks fire there), so no locking is needed.
+    @available(iOS 15.0, *)
+    private struct Ceremony {
+        let controller: ASAuthorizationController
+        let delegate: CeremonyDelegate
+    }
+
+    @available(iOS 15.0, *)
+    private var ceremonies: [ObjectIdentifier: Ceremony] = [:]
 
     // NOT `override`: this class subclasses NSObject directly (it is exported as
     // a plain RCT_EXTERN_MODULE, not an RCTViewManager/RCTEventEmitter), so
@@ -234,7 +266,14 @@ class PhlixWebAuthn: NSObject {
         let request = provider.createCredentialAssertionRequest(challenge: challenge)
 
         // Constrain to the server-supplied allowCredentials when present.
-        if let allow = options["allowCredentials"] as? [[String: Any]] {
+        // S-native-14 (finding phlix-mobile-native-009), honest handling: the
+        // server NAMING credentials and every listed id failing base64url
+        // decode is a corrupt request, not an absent constraint — the old
+        // `if !descriptors.isEmpty` sent an UNCONSTRAINED request in exactly
+        // that case, silently weakening "sign with one of these" to "sign
+        // with any". Only a missing or empty array means "no constraint".
+        if let allow = options["allowCredentials"] as? [[String: Any]],
+           !allow.isEmpty {
             let descriptors = allow.compactMap { entry -> ASAuthorizationPlatformPublicKeyCredentialDescriptor? in
                 guard
                     let idStr = entry["id"] as? String,
@@ -244,9 +283,15 @@ class PhlixWebAuthn: NSObject {
                     credentialID: idData
                 )
             }
-            if !descriptors.isEmpty {
-                request.allowedCredentials = descriptors
+            if descriptors.isEmpty {
+                reject(
+                    "allow_credentials_invalid",
+                    "The server's allowCredentials list carried no decodable credential id; refusing to run an unconstrained assertion.",
+                    nil
+                )
+                return
             }
+            request.allowedCredentials = descriptors
         }
 
         runCeremony(request: request, isRegistration: false, resolve: resolve, reject: reject)
@@ -260,19 +305,70 @@ class PhlixWebAuthn: NSObject {
         reject: @escaping RCTPromiseRejectBlock
     ) {
         DispatchQueue.main.async {
+            // S-native-14 (finding phlix-mobile-native-033): resolve a REAL
+            // on-screen presentation anchor BEFORE the ceremony starts. The
+            // old delegate fabricated a detached anchor window when no
+            // foreground scene/key window existed — the sheet attached to an
+            // invisible window, the ceremony hung, and with no visible prompt
+            // there was no user-cancel route. Honest posture: no anchor,
+            // refuse with presentation_unavailable.
+            guard let anchor = PhlixWebAuthn.currentPresentationAnchor() else {
+                reject(
+                    "presentation_unavailable",
+                    "No foreground window is available to present the passkey prompt.",
+                    nil
+                )
+                return
+            }
+
             let delegate = CeremonyDelegate(
                 isRegistration: isRegistration,
+                anchor: anchor,
                 resolve: resolve,
                 reject: { code, message, error in reject(code, message, error) },
-                onFinish: { [weak self] in self?.activeDelegate = nil }
+                onFinish: { [weak self] finishedController in
+                    // The completion callback hands back the controller that
+                    // finished, so this drops exactly that ceremony's strong
+                    // pair — a concurrent one stays untouched.
+                    let key = ObjectIdentifier(finishedController)
+                    DispatchQueue.main.async {
+                        self?.ceremonies[key] = nil
+                    }
+                }
             )
-            self.activeDelegate = delegate
 
             let controller = ASAuthorizationController(authorizationRequests: [request])
             controller.delegate = delegate
             controller.presentationContextProvider = delegate
+
+            // S-native-14: STRONG ownership of the pair until
+            // didCompleteWithAuthorization / didCompleteWithError fires (which
+            // is what the onFinish removal above performs). The weak-delegate
+            // controller cannot be swept by ARC mid-ceremony.
+            self.ceremonies[ObjectIdentifier(controller)] = Ceremony(
+                controller: controller,
+                delegate: delegate
+            )
+
             controller.performRequests()
         }
+    }
+
+    /// The active foreground window scene's key window — falling back to any
+    /// window of that scene while the key window is mid-transition, so the
+    /// sheet still lands on a visible surface. Returns nil when there is no
+    /// foreground-active window scene at all; the caller must then REFUSE the
+    /// ceremony rather than fabricate an off-screen anchor. (Multi-scene /
+    /// iPad safe; `UIApplication.shared.windows` is deprecated since iOS 15.)
+    @available(iOS 15.0, *)
+    private static func currentPresentationAnchor() -> ASPresentationAnchor? {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive })
+        else {
+            return nil
+        }
+        return scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
     }
 }
 
@@ -286,15 +382,26 @@ private class CeremonyDelegate: NSObject,
     private let isRegistration: Bool
     private let resolve: RCTPromiseResolveBlock
     private let reject: (String, String, Error?) -> Void
-    private let onFinish: () -> Void
+    // S-native-14: cleanup is keyed by the CONTROLLER that finished, so each
+    // ceremony removes exactly its own entry and a concurrent one is safe.
+    private let onFinish: (ASAuthorizationController) -> Void
+    // S-native-14 (finding phlix-mobile-native-033): the anchor is resolved
+    // (and held) BEFORE the ceremony starts — this delegate never hands the
+    // controller a fabricated off-screen window.
+    private let anchor: ASPresentationAnchor
+    // The JS promise settles at most once per ceremony, even if a completion
+    // callback pattern ever doubled up.
+    private var settled = false
 
     init(
         isRegistration: Bool,
+        anchor: ASPresentationAnchor,
         resolve: @escaping RCTPromiseResolveBlock,
         reject: @escaping (String, String, Error?) -> Void,
-        onFinish: @escaping () -> Void
+        onFinish: @escaping (ASAuthorizationController) -> Void
     ) {
         self.isRegistration = isRegistration
+        self.anchor = anchor
         self.resolve = resolve
         self.reject = reject
         self.onFinish = onFinish
@@ -318,7 +425,11 @@ private class CeremonyDelegate: NSObject,
         controller: ASAuthorizationController,
         didCompleteWithAuthorization authorization: ASAuthorization
     ) {
-        defer { onFinish() }
+        // S-native-14: settle once, then drop this ceremony's strong pair —
+        // the controller is released only AFTER the callback completes.
+        defer { onFinish(controller) }
+        guard !settled else { return }
+        settled = true
 
         if let reg = authorization.credential
             as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
@@ -373,7 +484,11 @@ private class CeremonyDelegate: NSObject,
         controller: ASAuthorizationController,
         didCompleteWithError error: Error
     ) {
-        defer { onFinish() }
+        // S-native-14: same once-only settle + keyed teardown as success path.
+        defer { onFinish(controller) }
+        guard !settled else { return }
+        settled = true
+
         let nsError = error as NSError
         if nsError.domain == ASAuthorizationError.errorDomain,
            nsError.code == ASAuthorizationError.canceled.rawValue {
@@ -386,13 +501,10 @@ private class CeremonyDelegate: NSObject,
     func presentationAnchor(
         for controller: ASAuthorizationController
     ) -> ASPresentationAnchor {
-        // Prefer the active foreground scene's key window (multi-scene / iPad
-        // safe; `UIApplication.shared.windows` is deprecated since iOS 15).
-        let keyWindow = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?
-            .windows
-            .first { $0.isKeyWindow }
-        return keyWindow ?? ASPresentationAnchor()
+        // S-native-14 (finding phlix-mobile-native-033): the anchor was
+        // resolved on the main queue when the ceremony started — the sheet
+        // presents on the visible window it was found on, never on a
+        // fabricated detached window.
+        return anchor
     }
 }

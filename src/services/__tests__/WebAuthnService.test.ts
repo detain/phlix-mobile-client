@@ -6,7 +6,11 @@
  */
 
 // src/services/__tests__/WebAuthnService.test.ts
-import { webAuthnService } from '../WebAuthnService';
+import {
+  webAuthnService,
+  CEREMONY_TIMEOUT_MS,
+  WEBAUTHN_TIMEOUT_CODE,
+} from '../WebAuthnService';
 import { webAuthnManager } from '../../api/WebAuthnManager';
 import { authManager } from '../../api/AuthManager';
 import { getApiBaseUrl } from '../../api/client';
@@ -254,6 +258,96 @@ describe('WebAuthnService', () => {
         JSON.stringify(options),
         'honeypot.phlix.is.cc'
       );
+    });
+  });
+
+  // S-native-14 (findings phlix-mobile-native-009 + phlix-mobile-native-033):
+  // the native ceremony is a promise JS does not control. Device-only fault
+  // modes — the ASAuthorizationController deallocated mid-ceremony under ARC,
+  // or the sheet attaching to an invisible anchor with no user cancel route —
+  // leave the bridge silent FOREVER, so the JS side must not wait forever.
+  // Every ceremony is raced against CEREMONY_TIMEOUT_MS and rejects with a
+  // typed WebAuthnTimeoutError when the bridge goes dark.
+  describe('ceremony timeout (S-native-14)', () => {
+    it('registerPasskey rejects with a typed timeout when the native bridge never settles', async () => {
+      jest.useFakeTimers();
+      try {
+        mockedManager.registerOptions.mockResolvedValue({
+          challenge: 'CHAL',
+          rp: { id: 'phlix.app' },
+        } as never);
+        mockedNative.register.mockReturnValue(new Promise<string>(() => {}));
+
+        const attempt = webAuthnService.registerPasskey('alice');
+        // Attach the capture handler SYNCHRONOUSLY: the rejection lands
+        // during the timer advance, and an unattached rejection would
+        // surface as an unhandled error rather than a test assertion.
+        const outcome = attempt.catch((error: unknown) => error);
+
+        await jest.advanceTimersByTimeAsync(CEREMONY_TIMEOUT_MS);
+
+        await expect(outcome).resolves.toMatchObject({
+          name: 'WebAuthnTimeoutError',
+          refusalCode: WEBAUTHN_TIMEOUT_CODE,
+        });
+        // A timed-out ceremony must never reach the verify endpoint —
+        // there is no credential to verify.
+        expect(mockedManager.registerVerify).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('loginWithPasskey rejects with a typed timeout when the native bridge never settles', async () => {
+      jest.useFakeTimers();
+      try {
+        mockedManager.loginOptions.mockResolvedValue({
+          challenge: 'REQCHAL',
+          rpId: 'phlix.app',
+        } as never);
+        mockedNative.authenticate.mockReturnValue(new Promise<string>(() => {}));
+
+        const attempt = webAuthnService.loginWithPasskey('alice');
+        const outcome = attempt.catch((error: unknown) => error);
+
+        await jest.advanceTimersByTimeAsync(CEREMONY_TIMEOUT_MS);
+
+        await expect(outcome).resolves.toMatchObject({
+          name: 'WebAuthnTimeoutError',
+          refusalCode: WEBAUTHN_TIMEOUT_CODE,
+        });
+        expect(mockedManager.loginVerify).not.toHaveBeenCalled();
+        expect(mockedAuth.savePasskeyLogin).not.toHaveBeenCalled();
+        expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('a ceremony that settles first clears its deadline timer (no dangling rejection / open handle)', async () => {
+      jest.useFakeTimers();
+      try {
+        mockedManager.registerOptions.mockResolvedValue({
+          challenge: 'CHAL',
+          rp: { id: 'phlix.app' },
+        } as never);
+        mockedNative.register.mockResolvedValue(
+          JSON.stringify({ id: 'x', type: 'public-key' })
+        );
+        mockedManager.registerVerify.mockResolvedValue({
+          credential_id: 'x',
+          message: 'ok',
+        } as never);
+
+        await webAuthnService.registerPasskey('alice');
+
+        // The race's cleanup ran: no live timer survives the settled
+        // ceremony, so a late sheet completion can neither race-reject nor
+        // hold the event loop open.
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 

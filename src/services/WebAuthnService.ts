@@ -21,6 +21,18 @@
 // strings: the server's options object → JSON string → native → response JSON
 // string → parsed object → verify endpoint.
 //
+// S-native-14 (findings phlix-mobile-native-009, phlix-mobile-native-033):
+// the native ceremony is a promise JS does not control. Device-only fault
+// modes — an ASAuthorizationController deallocated mid-ceremony under ARC,
+// or a passkey sheet attaching to an invisible anchor with no user cancel
+// route — leave the bridge SILENT forever, hanging the passkey UI on a
+// pending spinner. Every native ceremony here is therefore raced against a
+// generous deadline (CEREMONY_TIMEOUT_MS): if the bridge goes dark, the
+// caller receives a typed WebAuthnTimeoutError instead of an eternal wait.
+// The iOS bridge pairs this with strong ceremony retention, honest
+// allowCredentials handling and an anchor refusal (see
+// ios/LocalPods/PhlixPlayer/PhlixWebAuthn.swift).
+//
 // S-native-15 (finding phlix-mobile-native-021): the server's rpId is
 // CONSUMED, not believed. Before a ceremony reaches the authenticator — on
 // the JS side AND again on each native bridge — the options' relying party
@@ -66,6 +78,64 @@ export class WebAuthnRpIdError extends Error {
     this.name = 'WebAuthnRpIdError';
     this.refusalCode = code;
   }
+}
+
+/**
+ * S-native-14: how long the JS side waits for a native passkey ceremony to
+ * settle before calling it dead. Deliberately generous — a real ceremony can
+ * legitimately idle on biometrics, a passcode prompt, or an iCloud Keychain
+ * sync sheet. The point is a BOUNDED wait, not a snappy error: without it, a
+ * silent bridge (ARC dealloc mid-ceremony, sheet on an invisible anchor)
+ * hangs the passkey screens forever with no cancel route.
+ */
+export const CEREMONY_TIMEOUT_MS = 180_000;
+export const WEBAUTHN_TIMEOUT_CODE = 'WEBAUTHN_CEREMONY_TIMEOUT';
+export const WEBAUTHN_TIMEOUT_MESSAGE =
+  'The passkey ceremony did not complete in time.';
+
+/**
+ * A dead native ceremony. Same typed-refusal shape as WebAuthnRpIdError so
+ * UI + logs name the law that fired instead of guessing from prose.
+ */
+export class WebAuthnTimeoutError extends Error {
+  readonly refusalCode: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'WebAuthnTimeoutError';
+    this.refusalCode = code;
+  }
+}
+
+/**
+ * S-native-14: race a native ceremony against the CEREMONY_TIMEOUT_MS
+ * deadline. Whichever leg settles first wins, and the cleanup pass cancels
+ * the live timer either way — a ceremony that settles normally leaves no
+ * dangling rejection behind and no open handle keeping the loop alive.
+ *
+ * A late native settle after the timeout is simply ignored: the JS promise
+ * has already rejected, and the verify endpoints never see a half-dead
+ * ceremony's credential.
+ */
+function withCeremonyTimeout<T>(ceremony: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new WebAuthnTimeoutError(
+            WEBAUTHN_TIMEOUT_CODE,
+            WEBAUTHN_TIMEOUT_MESSAGE
+          )
+        ),
+      CEREMONY_TIMEOUT_MS
+    );
+  });
+  return Promise.race([ceremony, deadline]).finally(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  });
 }
 
 /**
@@ -146,9 +216,10 @@ class WebAuthnService {
 
     // 3. Run the on-device attestation ceremony. The native module takes the
     //    options as a JSON string and returns the attestation credential JSON.
-    const credentialJson = await PhlixWebAuthn.register(
-      JSON.stringify(options),
-      expectedRpId
+    //    S-native-14: raced against the ceremony deadline — a bridge that
+    //    goes silent mid-ceremony must reject, not hang the caller forever.
+    const credentialJson = await withCeremonyTimeout(
+      PhlixWebAuthn.register(JSON.stringify(options), expectedRpId)
     );
     const credential = parseCredentialJson(credentialJson);
 
@@ -172,10 +243,10 @@ class WebAuthnService {
     // 2. S-native-15: same relying-party bind check before the authenticator.
     const expectedRpId = assertRpIdBound(options.rpId);
 
-    // 3. Run the on-device assertion ceremony.
-    const assertionJson = await PhlixWebAuthn.authenticate(
-      JSON.stringify(options),
-      expectedRpId
+    // 3. Run the on-device assertion ceremony. S-native-14: same deadline
+    //    race as registration — no eternal wait on a silent bridge.
+    const assertionJson = await withCeremonyTimeout(
+      PhlixWebAuthn.authenticate(JSON.stringify(options), expectedRpId)
     );
     const credential = parseCredentialJson(assertionJson);
 
