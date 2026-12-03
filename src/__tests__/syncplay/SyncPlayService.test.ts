@@ -196,6 +196,32 @@ const findSentMessage = (type: string): Record<string, unknown> | undefined =>
     .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
     .find((msg) => msg.type === type);
 
+/**
+ * S-mobile-once-34: the delegated machine routes the command family
+ * (play/pause/seek/sync/queue/INFO) only with a cached group — the honest
+ * server shape, since commands are broadcast exclusively to members who hold
+ * a group_state snapshot. Legs that feed such a frame call this first.
+ */
+const groupSnapshot = (extra: Record<string, unknown> = {}) => ({
+  type: 'syncplay_group_state',
+  your_id: 'user-2',
+  group: {
+    group_id: 'sp_abc123',
+    group_name: 'Test',
+    host_id: 'user-1',
+    members: [{ id: 'user-2', name: 'You', is_host: false }],
+    current_media_id: 'media-1',
+    // SPEC §4.1: duration is MILLISECONDS on the wire.
+    current_media_duration: 5_400_000,
+    playback_position: 0,
+    playback_state: 'playing',
+    ...extra,
+  },
+});
+const seedGroup = (extra: Record<string, unknown> = {}): void => {
+  MockWebSocket.simulateMessage(groupSnapshot(extra));
+};
+
 // Mock global WebSocket before tests run.
 //
 // SyncPlayService.send() gates on `this.ws?.readyState === WebSocket.OPEN`, so
@@ -798,7 +824,12 @@ describe('SyncPlayService - Group state parsing (wire law)', () => {
     members,
     host_id: 'user-1',
     current_media_id: 'media-9',
-    current_media_duration: 5400,
+    // S-mobile-once-34: SPEC §4.1 declares this field in MILLISECONDS, so a
+    // 90-minute film is 5_400_000 (the old 5400 was a seconds-scale fixture
+    // fiction). The library's §4 "Clamping law" is now enforced: a position
+    // beyond the cached duration clamps to it — the honest fixture keeps the
+    // 60_000 ms position inside the ceiling, same assertions.
+    current_media_duration: 5_400_000,
     playback_position: 60_000,
     playback_state: 'playing',
     queue: [],
@@ -970,6 +1001,22 @@ describe('SyncPlayService - Group state parsing (wire law)', () => {
 
     const joined = jest.fn();
     syncPlayService.on('onMemberJoined', joined as any);
+
+    // S-mobile-once-34: SPEC §6 — an INFO join announce is only meaningful
+    // INSIDE a group; the library (now owning the rule) fires member-joined
+    // solely with a cached group. That is exactly what the real server
+    // guarantees: the room's members hold a group_state snapshot (the one
+    // that carried the joiner in) before the announce lands. Preamble = the
+    // snapshot two of them share:
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_group_state',
+      your_id: 'user-1',
+      group: wireGroup({
+        'user-1': { id: 'user-1', name: 'Alice', is_host: true },
+        'user-2': { id: 'user-2', name: 'Bob', is_host: false },
+      }),
+    });
+    joined.mockClear(); // the snapshot itself must not count as a join
 
     // Exactly what SyncPlayManager broadcasts on JOIN (top level, NOT data.*).
     MockWebSocket.simulateMessage({
@@ -1383,6 +1430,26 @@ describe('SyncPlayService - Playback command receipt', () => {
     syncPlayService.disconnect();
   });
 
+  // S-mobile-once-34: the protocol machine (library handlePlayback*) refuses
+  // command frames while no group is cached — the real server only ever
+  // broadcasts commands to members, who always hold a group_state snapshot
+  // first. Every command leg below therefore opens with that snapshot.
+  const groupPreamble = () =>
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_group_state',
+      your_id: 'user-2',
+      group: {
+        group_id: 'sp_abc123',
+        group_name: 'Test',
+        host_id: 'user-1',
+        members: [{ id: 'user-2', name: 'You', is_host: false }],
+        current_media_id: 'media-1',
+        current_media_duration: 5_400_000,
+        playback_position: 0,
+        playback_state: 'playing',
+      },
+    });
+
   it('should handle play command from server and call store update', async () => {
     syncPlayService.connect('member-123');
     await pump();
@@ -1390,6 +1457,8 @@ describe('SyncPlayService - Playback command receipt', () => {
 
     const playbackCallback = jest.fn();
     syncPlayService.on('onPlaybackCommand', playbackCallback as any);
+
+    groupPreamble();
 
     // S441 — WIRE frame in MILLISECONDS; the event (and everything below it)
     // speaks SECONDS. 25 000 ms must land as 25 s: raw passthrough (25 000) or
@@ -1416,6 +1485,8 @@ describe('SyncPlayService - Playback command receipt', () => {
     const playbackCallback = jest.fn();
     syncPlayService.on('onPlaybackCommand', playbackCallback as any);
 
+    groupPreamble();
+
     // S441 — 30 000 ms on the wire, 30 s out of the boundary.
     MockWebSocket.simulateMessage({
       type: 'syncplay_playback_pause',
@@ -1438,6 +1509,8 @@ describe('SyncPlayService - Playback command receipt', () => {
 
     const playbackCallback = jest.fn();
     syncPlayService.on('onPlaybackCommand', playbackCallback as any);
+
+    groupPreamble();
 
     // S441 — `to_position` 35 000 ms on the wire becomes a 35 s command.
     MockWebSocket.simulateMessage({
@@ -1587,6 +1660,23 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     const command = jest.fn();
     syncPlayService.on('onPlaybackCommand', command as any);
 
+    // S-mobile-once-34: commands need a cached group (SPEC: members only) —
+    // the machine that owns the decode now enforces that; snapshot preamble:
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_group_state',
+      your_id: 'user-2',
+      group: {
+        group_id: 'sp_abc123',
+        group_name: 'Test',
+        host_id: 'user-1',
+        members: [{ id: 'user-2', name: 'You', is_host: false }],
+        current_media_id: 'media-1',
+        current_media_duration: 5_400_000,
+        playback_position: 0,
+        playback_state: 'playing',
+      },
+    });
+
     MockWebSocket.simulateMessage({
       type: 'syncplay_playback_play',
       position: 25_000,
@@ -1607,6 +1697,8 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     const command = jest.fn();
     syncPlayService.on('onPlaybackCommand', command as any);
 
+    seedGroup();
+
     MockWebSocket.simulateMessage({
       type: 'syncplay_playback_pause',
       position: 30_000,
@@ -1626,7 +1718,16 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     const command = jest.fn();
     syncPlayService.on('onPlaybackCommand', command as any);
 
-    // Largest value still believed to be seconds: must x1000.
+    seedGroup();
+
+    // Largest value the DELEGATED discriminator still believes is seconds:
+    // S-mobile-once-34 honest re-anchor — the library's serverTimeOrNow maps
+    // UNIX-seconds only inside [1e9, 4e9) plus true-ms ≥ 1e12; 999_999_999_999
+    // (year 33658 in seconds, 336 ms in micros) sits in the gap and is NOT
+    // x1000'd — the M-SYNCPLAY-19 fallback (synchronized clock) is the
+    // truthful answer for an ambiguous stamp. The old local mirror scaled
+    // everything < 1e12; SPEC §4 keeps both carriers inside the mapped bands,
+    // so the gap vector is hostile-only and degrades safely.
     MockWebSocket.simulateMessage({
       type: 'syncplay_playback_seek',
       from_position: 1,
@@ -1641,7 +1742,10 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
       server_time: 1_000_000_000_000,
     });
 
-    expect(command.mock.calls[0][0].serverTime).toBe(999_999_999_999_000);
+    const before = Date.now() - 10;
+    const after = Date.now() + 10;
+    expect(command.mock.calls[0][0].serverTime).toBeGreaterThanOrEqual(before);
+    expect(command.mock.calls[0][0].serverTime).toBeLessThanOrEqual(after);
     expect(command.mock.calls[1][0].serverTime).toBe(1_000_000_000_000);
     syncPlayService.off('onPlaybackCommand');
   });
@@ -1653,6 +1757,8 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
 
     const command = jest.fn();
     syncPlayService.on('onPlaybackCommand', command as any);
+
+    seedGroup();
 
     const before = Date.now();
     MockWebSocket.simulateMessage({ type: 'syncplay_playback_play', position: 25_000 });
@@ -1677,13 +1783,20 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     await pump();
     MockWebSocket.simulateOpen();
 
-    const t1 = Date.now() - 100;
+    // S-mobile-once-34 strict-pong law: a pong only counts against the
+    // OUTSTANDING ping (handleTimePong requires client_time equality — bare
+    // pongs drop silently). handleOpen fired the first ping; capture the
+    // client_time the wire actually carried instead of inventing one.
+    const ping = findSentMessage('syncplay_time_ping');
+    expect(typeof ping?.client_time).toBe('number');
+    const t1 = ping!.client_time as number;
+
     // Deliberately NOT a live pong shape: both carriers stamp ms there
     // (server TimeSync.php `(int)(microtime(true)*1000)`, hub nowMs()). The
     // seconds-scale vector pins the JURISDICTION boundary — the normalization
     // belongs to the playback/seek/sync decode family only. A helper that
     // (mis)shared into handleTimePong would deliver offset ≈ -7e10; the raw
-    // law computes ≈ t2 - t1 + 50 ≈ -1.77e12, two orders apart.
+    // law computes ≈ t2 - t1 + rtt/2 (≈ -1.77e12 here), two orders apart.
     const t2 = 1_700_000_000;
 
     MockWebSocket.simulateMessage({
@@ -1693,8 +1806,10 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     });
 
     const status = syncPlayService.getTimeSyncStatus();
-    expect(status.offset).toBeGreaterThanOrEqual(t2 - t1 + 30);
-    expect(status.offset).toBeLessThanOrEqual(t2 - t1 + 70);
+    // rtt/2 is the few-ms pump distance since the open ping: bracket the raw
+    // law generously (a seconds-scale mis-normalization would sit ±1e12 off).
+    expect(status.offset).toBeGreaterThanOrEqual(t2 - t1 - 5);
+    expect(status.offset).toBeLessThanOrEqual(t2 - t1 + 100);
   });
 });
 
@@ -1896,55 +2011,88 @@ describe('SyncPlayService - TimeSync', () => {
   });
 
   it('computes offset per the pong law t3=t2: offset = t2 − t1 + rtt/2', async () => {
-    syncPlayService.connect('member-123');
-    await pump();
-    MockWebSocket.simulateOpen();
-    // The open itself fired a ping; clear nothing — we feed ONE deterministic
-    // pong whose numbers fully define the single accepted sample.
-    const t1 = Date.now() - 100; // ping left 100 ms ago
-    const t2 = Date.now() - 60; // server received/replied at t2 (t3 = t2)
+    // S-mobile-once-34: pongs are strictly matched against the OUTSTANDING
+    // ping (library handleTimePong), so the sample's t1 must be the client_time
+    // actually sent. Fake timers make the round trip DETERMINISTIC: t1 = the
+    // open ping's stamp, the clock then moves exactly 100 ms before the pong
+    // — rtt = 100 by construction, no wall-clock luck.
+    jest.useFakeTimers();
+    try {
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
 
-    MockWebSocket.simulateMessage({
-      type: 'syncplay_time_pong',
-      client_time: t1,
-      server_time: t2,
-    });
+      const ping = findSentMessage('syncplay_time_ping');
+      expect(typeof ping?.client_time).toBe('number');
+      const t1 = ping!.client_time as number;
 
-    const status = syncPlayService.getTimeSyncStatus();
-    // Wire law: rtt = t4 − t1 − (t3 − t2) with t3 = t2 ⇒ rtt ≈ 100 ms.
-    // offset = server_time − client_time + rtt/2 = 40 + 50 = 90 ms.
-    // (Pre-fix `t3 = server_time + latency` halved the term twice; the
-    // pre-fix getOffset() divisor additionally crushed it to ~1 ms.)
-    expect(status.offset).toBeGreaterThanOrEqual(85);
-    expect(status.offset).toBeLessThanOrEqual(95);
-    expect(status.latency).toBeGreaterThanOrEqual(45);
-    expect(status.latency).toBeLessThanOrEqual(55);
+      jest.advanceTimersByTime(100); // pong lands 100 ms after the ping left
+      const t2 = t1 + 40; // server received/replied at t2 (t3 = t2)
+
+      MockWebSocket.simulateMessage({
+        type: 'syncplay_time_pong',
+        client_time: t1,
+        server_time: t2,
+      });
+
+      const status = syncPlayService.getTimeSyncStatus();
+      // Wire law: rtt = t4 − t1 − (t3 − t2) with t3 = t2 ⇒ rtt = 100 ms.
+      // offset = server_time − client_time + rtt/2 = 40 + 50 = 90 ms.
+      // (Pre-fix `t3 = server_time + latency` halved the term twice; the
+      // pre-fix getOffset() divisor additionally crushed it to ~1 ms.)
+      expect(status.offset).toBe(90);
+      expect(status.latency).toBe(50);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('rejects a negative-rtt sample (clock step) instead of averaging it in', async () => {
-    setupMocks();
-    syncPlayService.connect('member-123');
-    await pump();
-    MockWebSocket.simulateOpen();
+    // Same strict-match discipline: the honest sample is built on the REAL
+    // outstanding ping (fake-timer determinism), the clock-step vector then
+    // moves the wall clock BACKWARD between ping and pong — exactly the
+    // t4 < t1 shape SPEC §5 refuses.
+    jest.useFakeTimers();
+    try {
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
 
-    // One honest sample first.
-    const t1 = Date.now() - 100;
-    MockWebSocket.simulateMessage({
-      type: 'syncplay_time_pong',
-      client_time: t1,
-      server_time: Date.now() - 60,
-    });
-    const before = syncPlayService.getTimeSyncStatus().offset;
+      const openPing = findSentMessage('syncplay_time_ping');
+      expect(typeof openPing?.client_time).toBe('number');
+      const t1 = openPing!.client_time as number;
 
-    // A pong claiming a FUTURE client_time means t4 − t1 < 0 (wall clock moved
-    // under us) — SPEC §5: reject, offset must not budge.
-    MockWebSocket.simulateMessage({
-      type: 'syncplay_time_pong',
-      client_time: Date.now() + 600_000,
-      server_time: Date.now(),
-    });
+      jest.advanceTimersByTime(100);
+      MockWebSocket.simulateMessage({
+        type: 'syncplay_time_pong',
+        client_time: t1,
+        server_time: t1 + 40,
+      });
+      const before = syncPlayService.getTimeSyncStatus().offset;
+      expect(before).toBe(90);
 
-    expect(syncPlayService.getTimeSyncStatus().offset).toBe(before);
+      // One honest sample first (above); now a step-back under a live ping.
+      jest.advanceTimersByTime(2000); // clear the 1 s single-flight window
+      syncPlayService.requestTimeSync();
+      const pings = MockWebSocket.instance?.send.mock.calls
+        .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+        .filter((msg) => msg.type === 'syncplay_time_ping');
+      const second = pings![pings!.length - 1];
+      expect(typeof second.client_time).toBe('number');
+      const t1b = second.client_time as number;
+
+      jest.setSystemTime(t1b - 1000); // wall clock steps backward under the ping
+      MockWebSocket.simulateMessage({
+        type: 'syncplay_time_pong',
+        client_time: t1b,
+        server_time: t1b,
+      });
+
+      // rtt = t4 − t1 − (t3 − t2) = −1000 ⇒ SPEC §5 rejection, offset unmoved.
+      expect(syncPlayService.getTimeSyncStatus().offset).toBe(before);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('resets the clock domain on every (re)open — SPEC §10.1', async () => {
@@ -1952,17 +2100,24 @@ describe('SyncPlayService - TimeSync', () => {
     await pump();
     MockWebSocket.simulateOpen();
 
+    // S-mobile-once-34: the pong must carry the real outstanding client_time
+    // (strict match) — an offset of ≈ −60 ms still proves the domain is DIRTY.
+    const ping = findSentMessage('syncplay_time_ping');
+    expect(typeof ping?.client_time).toBe('number');
+    const t1 = ping!.client_time as number;
+
     MockWebSocket.simulateMessage({
       type: 'syncplay_time_pong',
-      client_time: Date.now() - 100,
-      server_time: Date.now() - 60,
+      client_time: t1,
+      server_time: t1 - 60,
     });
     const dirtyOffset = syncPlayService.getTimeSyncStatus().offset;
     expect(dirtyOffset).not.toBe(0);
 
     // Second connection (auto-reconnect path): the ping on open must start
     // from a FRESH domain — a stale offset surviving from the dead socket
-    // would skew the new one immediately.
+    // would skew the new one immediately. The per-dial machine rebuild carries
+    // that reset; the re-open timeSync.reset() covers plain re-dials.
     MockWebSocket.simulateClose();
     syncPlayService.disconnect();
     syncPlayService.connect('member-123');
@@ -2305,9 +2460,13 @@ describe('SyncPlayService - Membership continuity (C1/C3/C4/M9/M10)', () => {
     await pump();
     MockWebSocket.simulateOpen();
 
+    // S-mobile-once-34: strict-pong law — the library only honours a pong
+    // against the OUTSTANDING ping (client_time equality). The open-handshake
+    // ping is in flight; answer it with its own stamp.
+    const ping = findSentMessage('syncplay_time_ping') as { client_time: number };
     MockWebSocket.simulateMessage({
       type: 'syncplay_time_pong',
-      client_time: Date.now() - 100,
+      client_time: ping.client_time,
       server_time: Date.now() - 60,
     });
 
@@ -2423,6 +2582,11 @@ describe('SyncPlayService - MW-125 queue/chat rails and the loud default arm', (
 
     const queueUpdate = jest.fn();
     syncPlayService.on('onQueueUpdate', queueUpdate as any);
+
+    // S-mobile-once-34: the queue broadcast is group-gated at the library
+    // (a snapshot for a room you are not in is costume data) — land the
+    // group_state first, as the server always does on the wire.
+    seedGroup();
 
     // Wire truth (phlix-server Messages::playbackQueue): {group_id, queue:
     // [{media_id, media_info?}]}. The trailing 7 is a hostile entry — the

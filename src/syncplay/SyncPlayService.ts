@@ -10,8 +10,18 @@
  * SyncPlay Service
  *
  * WebSocket-based service for synchronized group playback.
- * Implements NTP-style time synchronization and handles all SyncPlay
- * protocol messages with the server.
+ *
+ * ## Protocol ownership (S-mobile-once-34)
+ *
+ * The wire protocol, the NTP time-sync machine, the roster diff and the frame
+ * routing are owned by `@phlix/syncplay`'s `SyncPlayClient` — reached through
+ * the RN transport adapter in `./SyncPlayTransport`. This class keeps the
+ * React-Native shell the library deliberately does not own: the socket
+ * lifecycle (endpoint resolution, generation guards, the capped equal-jitter
+ * reconnect ladder with park-at-cap re-arm), the 30 s sync cadence with the
+ * pong watchdog, background/foreground handling, the group-gate cache, and the
+ * app-facing event/store surface (the decode seams below keep SECONDS law
+ * S441 and the identity law H4 intact for consumers).
  *
  * ## Transport law (audit H1/M7)
  *
@@ -39,45 +49,41 @@
  * and IGNORES client-claimed `member_id` fields (S289). The authoritative
  * "who am I in this group" answer arrives as `your_id` on the group_state
  * frame — the service keeps it (`yourId`) and compares host ids against it, so
- * host gating works no matter what string the screens pass in.
+ * host gating works no matter what string the screens pass in. The library
+ * matches its ctor id for `isHost()`/echo suppression, which is the pre-join
+ * claim; every LOCAL host decision here runs on `yourId || memberId` exactly
+ * as before.
  *
- * ## TimeSync Protocol (SPEC §5, server TimeSync.php)
+ * ## TimeSync Protocol (SPEC §5, server TimeSync.php — library-owned)
  *
- * 1. Client sends syncplay_time_ping with local timestamp t1
- * 2. Server replies syncplay_time_pong with `{client_time: t1, server_time: t2}`
- *    — the pong carries NO separate t3; the server's compute law treats the
- *    response time as equal to the receive time, so t3 = t2 and rtt = t4 − t1.
- * 3. Client computes: offset = t2 − t1 + rtt/2
- * 4. Rolling average of last OFFSET_SAMPLE_COUNT samples (rtt < 0 or above
- *    MAX_ACCEPTABLE_RTT is rejected, SPEC §5)
- * 5. adjustedTime = Date.now() + averageOffset
+ * The library's `TimeSync` runs the same NTP law the server does (t3 = t2,
+ * offset = t2 − t1 + rtt/2, `MAX_ACCEPTABLE_RTT` rejection, rolling weighted
+ * mean, stability variance). One strictness arrives with the delegation: a
+ * pong is only honored against the OUTSTANDING ping (`client_time` equality,
+ * an omitted `client_time` auto-matches); bare pongs drop silently — the pong
+ * watchdog arms off the actual ping egress, so the zombie-socket rail keeps
+ * its full teeth.
  */
 
 import { useSyncplayStore } from '../store/syncplayStore';
 import { useHubStore } from '../store/hubStore';
-import { serverTimeToMs, wireMsToSeconds } from './wireUnits';
-import { MAX_INBOUND_FRAME_BYTES } from './frameLimits';
+import { wireMsToSeconds } from './wireUnits';
 import {
   resolveSyncPlayWsEndpoint,
   SyncPlayHostPinError,
   type SyncPlayWsEndpoint,
 } from './wsEndpoint';
 import { hashGroupPassword } from './sha256';
-import {
-  SYNCPLAY_MESSAGE_TYPES,
-  PROTOCOL_VERSION,
-  OFFSET_SAMPLE_COUNT,
-  MAX_ACCEPTABLE_RTT,
-  STABILITY_VARIANCE_THRESHOLD,
+import { SyncPlayTransport, type SyncPlayBridgeOptions } from './SyncPlayTransport';
+import { SYNCPLAY_MESSAGE_TYPES } from '@phlix/syncplay';
+import type {
+  PlaybackState,
+  GroupListSummaryRow,
+  PlaybackSyncNudge,
+  SyncPlayGroup as LibrarySyncPlayGroup,
+  PlaybackQueueItem,
+  TimeSyncStatus,
 } from '@phlix/syncplay';
-import type { PlaybackState, SyncPlayMessageType } from '@phlix/syncplay';
-
-// ---------------------------------------------------------------------------
-// Message Types — canonical map + protocol version come from @phlix/syncplay.
-// (mirrors src/Session/SyncPlay/Messages.php). NOTE: the package keys are
-// `CHAT`/`TYPING` (mobile previously used `CHAT_MESSAGE`/`CHAT_TYPING`); the
-// wire string values are identical, so only the key references change.
-// ---------------------------------------------------------------------------
 
 const MSG = SYNCPLAY_MESSAGE_TYPES;
 
@@ -122,159 +128,7 @@ const PONG_TIMEOUT_MS = 10_000;
  */
 const POSITION_REPORT_INTERVAL_MS = 2000;
 
-// ---------------------------------------------------------------------------
-// TimeSync - NTP-style clock offset calculation
-//
-// The numeric tuning constants (OFFSET_SAMPLE_COUNT, MAX_ACCEPTABLE_RTT,
-// STABILITY_VARIANCE_THRESHOLD) are imported from @phlix/syncplay so client and
-// server agree. The local TimeSync class is retained (rather than swapped for
-// the package's `TimeSync`) because the package class requires an injected
-// `now` clock and uses second-based drift timestamps — adopting it fully would
-// change observable timing behavior. See E1 worklog for the chosen path.
-// ---------------------------------------------------------------------------
-
 const SYNC_INTERVAL_MS = 30000;
-
-interface OffsetSample {
-  offset: number;
-  rtt: number;
-  timestamp: number;
-}
-
-class TimeSync {
-  private samples: OffsetSample[] = [];
-
-  /**
-   * Get the current estimated time offset from server (ms).
-   * Add this to local time to get server-synchronized time.
-   */
-  getOffset(): number {
-    if (this.samples.length === 0) {
-      return 0;
-    }
-
-    const recent = this.samples.slice(-OFFSET_SAMPLE_COUNT);
-    let weightedSum = 0;
-    let weightSum = 0;
-
-    for (const sample of recent) {
-      const weight = 1 / Math.max(1, sample.rtt);
-      weightedSum += sample.offset * weight;
-      weightSum += weight;
-    }
-
-    // Each weight is positive (1 / max(1, rtt)), so weightSum > 0 whenever a
-    // sample exists. Dividing by max(1, weightSum) here silently crushed every
-    // realistic sample (rtt ≈ 50-100 ms ⇒ weightSum ≈ 0.01-0.02) toward zero —
-    // a single 90 ms offset read back as 1 ms. Plain weighted mean it is.
-    return Math.round(weightedSum / weightSum);
-  }
-
-  /**
-   * Get estimated one-way latency to server (ms).
-   */
-  getLatency(): number {
-    if (this.samples.length === 0) {
-      return 0;
-    }
-
-    const recent = this.samples.slice(-OFFSET_SAMPLE_COUNT);
-    let totalLatency = 0;
-
-    for (const sample of recent) {
-      totalLatency += sample.rtt / 2;
-    }
-
-    return Math.round(totalLatency / recent.length);
-  }
-
-  /**
-   * Check if time sync has collected enough stable samples.
-   */
-  isStable(): boolean {
-    if (this.samples.length < OFFSET_SAMPLE_COUNT) {
-      return false;
-    }
-
-    const recent = this.samples.slice(-OFFSET_SAMPLE_COUNT);
-    const offsets = recent.map((s) => s.offset);
-    const mean = offsets.reduce((a, b) => a + b, 0) / offsets.length;
-
-    let varianceSum = 0;
-    for (const offset of offsets) {
-      const diff = offset - mean;
-      varianceSum += diff * diff;
-    }
-    const variance = varianceSum / offsets.length;
-
-    return variance < STABILITY_VARIANCE_THRESHOLD;
-  }
-
-  /**
-   * Add a time sync sample from a pong response.
-   *
-   * @param t1 Client send time (ms)
-   * @param t2 Server receive time (ms)
-   * @param t3 Server response time (ms) — the server pong law makes this t2
-   * @param t4 Client receive time (ms)
-   */
-  addSample(t1: number, t2: number, t3: number, t4: number): void {
-    const rtt = t4 - t1 - (t3 - t2);
-
-    // SPEC §5 (audit LOW): a negative rtt means the clocks moved backwards
-    // mid-exchange (NTP step, suspend/resume); a sample above the ceiling is
-    // transport noise. Both must be REJECTED, never averaged in.
-    if (!Number.isFinite(rtt) || rtt < 0 || rtt > MAX_ACCEPTABLE_RTT) {
-      return;
-    }
-
-    const latency = rtt / 2;
-    // offset = server_time - client_time + latency
-    //
-    // LW-099-d (review syncplay__crossfe #10, ruling 2026-11-06): the PLUS
-    // one-way term is the ESTATE WIRE LAW, not a porting slip — this line
-    // byte-matches the server's own compute (phlix-server
-    // src/Session/SyncPlay/TimeSync.php:153
-    // `$offset = $serverTime - $clientSendTime + (int)$oneWayLatency;`) and
-    // phlix-syncplay SPEC §5. Textbook NTP's local-lead convention
-    // (t2 − t1 − rtt/2) would DISAGREE with the server on the sign of the
-    // latency correction; every estate port (this class, @phlix/syncplay's
-    // TimeSync, the web client) copies the + law. If the estate ever flips
-    // the convention, it flips as one lockstep wire change — never here
-    // alone. Correct-to-law; recorded, behavior untouched.
-    const offset = Math.round(t2 - t1 + latency);
-
-    this.samples.push({
-      offset,
-      rtt,
-      timestamp: Date.now(),
-    });
-
-    // Keep rolling buffer
-    if (this.samples.length > OFFSET_SAMPLE_COUNT * 2) {
-      this.samples.shift();
-    }
-  }
-
-  /**
-   * Reset all time sync samples.
-   */
-  reset(): void {
-    this.samples = [];
-  }
-
-  /**
-   * Get current sync status.
-   */
-  getStatus(): { offset: number; latency: number; isStable: boolean; sampleCount: number } {
-    return {
-      offset: this.getOffset(),
-      latency: this.getLatency(),
-      isStable: this.isStable(),
-      sampleCount: this.samples.length,
-    };
-  }
-}
 
 // ---------------------------------------------------------------------------
 // SyncPlayService
@@ -344,15 +198,6 @@ export interface SyncPlayChatMessage {
   message: string;
 }
 
-type WsMessage = {
-  /** A SyncPlay wire message type (one of @phlix/syncplay's 19), or any other
-   * string the server may emit; unknown types are named in a console warning
-   * by routeMessage — a silent drop is how MW-125 went unnoticed (the phone
-   * had been ignoring the server's queue/chat broadcasts for its whole life). */
-  type: SyncPlayMessageType | string;
-  [key: string]: unknown;
-};
-
 /** Parse a wire field into a usable string at the boundary; anything else
  * (number, object, missing) becomes undefined so `??` chains fall through. */
 function wireString(value: unknown): string | undefined {
@@ -374,22 +219,16 @@ function wireNumber(value: unknown): number | undefined {
  * (@phlix/syncplay src/client.ts:1259-1280) — mobile keeps only the BOOLEAN
  * verdict because the native bridge exposes no rate command (S407 refusal);
  * the authoritative position the same frame carries IS the mobile answer.
+ *
+ * The library's normalizer admits an array literal typed as an object with
+ * every field undefined (JSON `[]` is an object too); this boundary requires
+ * at least one materialized field before it flips the force-reanchor verdict.
  */
 function wireNudgePresent(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/**
- * Boundary composition for the decode sites: parse a wire `server_time` with
- * `wireNumber` (non-numeric stays undefined so the consumer's `?? fallback`
- * keeps deciding — the M-SYNCPLAY-19 law), then normalize the unit via
- * `serverTimeToMs`. The unit law itself (mixed carriers, 1e12 threshold, v0.1.7
- * retirement, pong/advisory scope) lives in ./wireUnits next to its siblings.
- * handleTimePong deliberately does NOT use this — it reads `wireNumber` raw.
- */
-function wireServerTimeMs(value: unknown): number | undefined {
-  const raw = wireNumber(value);
-  return raw === undefined ? undefined : serverTimeToMs(raw);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value as Record<string, unknown>).some((v) => v !== undefined);
 }
 
 /**
@@ -433,7 +272,9 @@ interface SyncPlayServiceEvents {
    * has already been replaced with the new snapshot when this fires, so a
    * consumer reading the roster would only find "the id that vanished".
    * The name comes from the previous snapshot's roster (wire default
-   * 'Unknown' when the frame never carried one).
+   * 'Unknown' when the frame never carried one). Since S-mobile-once-34 the
+   * diff itself is the library's (roster comparison of successive accepted
+   * group_state snapshots — same law, one implementation).
    */
   onMemberLeft: (memberId: string, memberName: string) => void;
   onHostChanged: (newHostId: string) => void;
@@ -451,11 +292,30 @@ interface SyncPlayServiceEvents {
   onChatMessage: (chat: SyncPlayChatMessage) => void;
   onError: (code: string, message: string) => void;
   onTimeSyncUpdate: (status: { offset: number; latency: number; isStable: boolean }) => void;
+  /**
+   * S-mobile-once-34: the server's reply to a `requestGroupList()` bare
+   * `syncplay_group_list` — the room picker's feed. Additive; the library's
+   * `GroupListSummaryRow` crosses unchanged because the wire shape is the
+   * model shape.
+   */
+  onGroupListUpdate: (groups: GroupListSummaryRow[]) => void;
 }
 
-class SyncPlayService {
+/**
+ * Exported as a class in addition to the app-wide singleton below:
+ * S-mobile-once-34's acceptance calls for a two-device (two-socket) unit
+ * proof of the delegated protocol, which needs two independent machines.
+ * Screens keep using `syncPlayService`.
+ */
+export class SyncPlayService {
   private ws: WebSocket | null = null;
-  private timeSync = new TimeSync();
+  /**
+   * The protocol machine (library client + RN socket adapter), rebuilt on
+   * every explicit connect()/foreground re-dial: each dial starts in a fresh
+   * clock and identity domain (SPEC §10.1). A plain socket close clears its
+   * state through `onSocketClosed()` and the re-dial reuses the instance.
+   */
+  private transport: SyncPlayTransport | null = null;
   private syncInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private memberId: string = '';
@@ -471,11 +331,6 @@ class SyncPlayService {
   private connectionGeneration = 0;
   /** Room to join once the socket opens (connectWithRoom); null = re-join current. */
   private pendingJoinRoomId: string | null = null;
-  /**
-   * Last group_state roster (id → name) — the basis of join/left diffs.
-   * MW-101: it carries names precisely so the left-event can say WHO.
-   */
-  private lastRoster = new Map<string, string>();
   private reconnectAttempts = 0;
   /**
    * Cached GROUP GATE digest for the room we intend to be in (review
@@ -499,7 +354,9 @@ class SyncPlayService {
    * paused viewer sends nothing only holds when this delta-checks. */
   private lastSentPositionMs: number | null = null;
   /** When the outstanding `time_ping` was sent; null = no ping awaiting a
-   * pong. Basis of the zombie-socket watchdog (M10). */
+   * pong. Basis of the zombie-socket watchdog (M10). Stamped at the SEND
+   * SINK (frame actually egressed) since S-mobile-once-34 — a coalesced
+   * no-op ping must not arm a watchdog for a frame that never left. */
   private pongPendingAt: number | null = null;
 
   /**
@@ -563,11 +420,10 @@ class SyncPlayService {
     this.stopReconnect();
 
     this.closeSocketQuietly();
+    this.destroyTransport();
 
     this.setConnectionState('disconnected');
-    this.timeSync.reset();
     this.yourId = '';
-    this.lastRoster.clear();
     this.pendingJoinRoomId = null;
     this.reconnectAttempts = 0;
     this.groupGate = null;
@@ -626,22 +482,14 @@ class SyncPlayService {
    * interoperates with either spelling).
    */
   createGroup(groupName: string, password?: string): void {
-    const payload: Record<string, unknown> = {
-      type: MSG.GROUP_CREATE,
-      protocol_version: PROTOCOL_VERSION,
-      group_name: groupName,
-      member_id: this.memberId,
-      member_name: this.getMemberName(),
-      timestamp: Date.now(),
-    };
+    let digest: string | undefined;
 
     // Absent/empty gate = the field is OMITTED entirely: the server would read
     // a hash-of-empty-string as a SET (empty) group gate. This call site owns
     // the omission decision; `hashGroupPassword` carries the matching
     // fail-loud tripwire for any future caller that skips this guard.
     if (password !== undefined && password !== '') {
-      const digest = hashGroupPassword(password);
-      payload.password_hash = digest;
+      digest = hashGroupPassword(password);
       // A group you just created over WS is the group you will rejoin on
       // every reconnect — cache the gate UNBOUND (the server has not named
       // the group yet; handleGroupState binds it on the first snapshot) so
@@ -649,21 +497,14 @@ class SyncPlayService {
       this.groupGate = { groupId: '', digest };
     }
 
-    this.send(payload);
+    this.transport?.createGroup(groupName, digest);
   }
 
   /**
    * Join an existing SyncPlay group (see {@link createGroup} on the gate field).
    */
   joinGroup(groupId: string, password?: string): void {
-    const payload: Record<string, unknown> = {
-      type: MSG.GROUP_JOIN,
-      protocol_version: PROTOCOL_VERSION,
-      group_id: groupId,
-      member_id: this.memberId,
-      member_name: this.getMemberName(),
-      timestamp: Date.now(),
-    };
+    let digest: string | undefined;
 
     // Same gate-omission law as createGroup (no hash-of-empty on the wire;
     // the tripwire lives in hashGroupPassword). A caller that supplies the
@@ -672,14 +513,13 @@ class SyncPlayService {
     // belongs to THIS group — the C1 cure for "auto-rejoin drops you from a
     // gated room".
     if (password !== undefined && password !== '') {
-      const fresh = hashGroupPassword(password);
-      payload.password_hash = fresh;
-      this.groupGate = { groupId, digest: fresh };
+      digest = hashGroupPassword(password);
+      this.groupGate = { groupId, digest };
     } else if (this.groupGate?.groupId === groupId) {
-      payload.password_hash = this.groupGate.digest;
+      digest = this.groupGate.digest;
     }
 
-    this.send(payload);
+    this.transport?.joinGroup(groupId, digest);
   }
 
   /**
@@ -691,16 +531,9 @@ class SyncPlayService {
       return;
     }
 
-    this.send({
-      type: MSG.GROUP_LEAVE,
-      protocol_version: PROTOCOL_VERSION,
-      group_id: store.currentGroup.id,
-      member_id: this.memberId,
-      timestamp: Date.now(),
-    });
+    this.transport?.leaveGroup(store.currentGroup, this.yourId);
 
     useSyncplayStore.getState().setCurrentGroup(null);
-    this.lastRoster.clear();
     this.stopSyncInterval();
     // Leaving is a decision to not come back — the cached gate dies with the
     // membership so a later auto-rejoin can't sneak back in (C1) and nothing
@@ -724,20 +557,10 @@ class SyncPlayService {
       return;
     }
 
-    const serverTime = this.getSynchronizedTime();
-
-    const sent = this.send({
-      type: MSG.PLAYBACK_PLAY,
-      protocol_version: PROTOCOL_VERSION,
-      group_id: store.currentGroup.id,
-      member_id: this.memberId,
-      position,
-      server_time: serverTime,
-      timestamp: Date.now(),
-    });
+    const sent = this.transport?.sendPlay(position, store.currentGroup, this.yourId) ?? false;
 
     // phlix-mobile-data-021: the local mirror moves only on a confirmed send
-    // (the SEND_FAILED onError above is the loud half of that contract).
+    // (the SEND_FAILED onError at the sink is the loud half of that contract).
     if (!sent) {
       return;
     }
@@ -757,17 +580,7 @@ class SyncPlayService {
       return;
     }
 
-    const serverTime = this.getSynchronizedTime();
-
-    const sent = this.send({
-      type: MSG.PLAYBACK_PAUSE,
-      protocol_version: PROTOCOL_VERSION,
-      group_id: store.currentGroup.id,
-      member_id: this.memberId,
-      position,
-      server_time: serverTime,
-      timestamp: Date.now(),
-    });
+    const sent = this.transport?.sendPause(position, store.currentGroup, this.yourId) ?? false;
 
     // phlix-mobile-data-021: no local mirror movement without a confirmed send.
     if (!sent) {
@@ -789,18 +602,7 @@ class SyncPlayService {
       return;
     }
 
-    const serverTime = this.getSynchronizedTime();
-
-    const sent = this.send({
-      type: MSG.PLAYBACK_SEEK,
-      protocol_version: PROTOCOL_VERSION,
-      group_id: store.currentGroup.id,
-      member_id: this.memberId,
-      from_position: fromPosition,
-      to_position: toPosition,
-      server_time: serverTime,
-      timestamp: Date.now(),
-    });
+    const sent = this.transport?.sendSeek(fromPosition, toPosition, store.currentGroup, this.yourId) ?? false;
 
     // phlix-mobile-data-021: no local mirror movement without a confirmed send.
     if (!sent) {
@@ -832,16 +634,12 @@ class SyncPlayService {
     // The one true send site: whatever reaches the wire becomes the baseline
     // the movement gate (phlix-mobile-data-035) compares the next note to.
     this.lastSentPositionMs = position;
-    this.send({
-      type: MSG.PLAYBACK_SYNC,
-      protocol_version: PROTOCOL_VERSION,
-      group_id: store.currentGroup.id,
-      member_id: this.memberId,
+    this.transport?.reportPosition(
       position,
-      is_playing: store.currentGroup.playbackState === 'playing',
-      server_time: this.getSynchronizedTime(),
-      timestamp: Date.now(),
-    });
+      store.currentGroup.playbackState === 'playing',
+      store.currentGroup,
+      this.yourId,
+    );
   }
 
   /**
@@ -927,39 +725,64 @@ class SyncPlayService {
 
   /**
    * Request time synchronization with the server.
+   *
+   * The library ping is single-flight (M-SYNCPLAY-13): a ping already in the
+   * air within the last second is not re-sent. The watchdog stamp lands at
+   * the SEND SINK (onSendResult), so a coalesced no-op never arms a timeout
+   * for a frame that did not leave.
    */
   requestTimeSync(): void {
-    const t1 = Date.now();
+    if (this.transport === null) {
+      this.events.onError?.('SEND_FAILED', `Socket not open — dropped ${String(MSG.TIME_PING)}`);
+      return;
+    }
+    this.transport.pingTime();
+  }
 
-    // The pong is routed back through handleMessage → handleTimePong, which adds
-    // the completed sample and fires onTimeSyncUpdate. We only send the ping here.
-    // Stamping the pending moment arms the zombie-socket watchdog (M10): if no
-    // pong answers within PONG_TIMEOUT_MS, the socket is declared dead even
-    // though its readyState still says OPEN.
-    this.send({
-      type: MSG.TIME_PING,
-      protocol_version: PROTOCOL_VERSION,
-      client_time: t1,
-      timestamp: t1,
-    });
-    this.pongPendingAt = t1;
+  /**
+   * Ask the server for the open-room list (bare `syncplay_group_list`; the
+   * answer arrives as onGroupListUpdate). The library has no sender for this
+   * verb; the transport frames it identically.
+   */
+  requestGroupList(): void {
+    this.transport?.requestGroupList();
+  }
+
+  /**
+   * Host handoff offer (S-mobile-once-34 acceptance): ask the server to elect
+   * `targetMemberId` as the new host. The server answers with host_elect and
+   * a host-flipped group_state — the CURRENT host stays host until then, so
+   * no local state moves here.
+   */
+  requestHostTransfer(targetMemberId: string): void {
+    const store = useSyncplayStore.getState();
+    if (!store.currentGroup || !store.isHost) {
+      return;
+    }
+    // Ensure the library cache exists (the offer frame carries the group id).
+    this.transport?.requestHostTransfer(targetMemberId, store.currentGroup, this.yourId);
   }
 
   /**
    * Get current synchronized time (local time + offset).
    */
   getSynchronizedTime(): number {
-    return Date.now() + this.timeSync.getOffset();
+    const client = this.transport?.getLibrary();
+    return client ? client.getSynchronizedTime() : Date.now();
   }
 
   /**
    * Get TimeSync status.
    */
   getTimeSyncStatus(): { offset: number; latency: number; isStable: boolean } {
+    const ts = this.transport?.getLibrary().getTimeSync();
+    if (!ts) {
+      return { offset: 0, latency: 0, isStable: false };
+    }
     return {
-      offset: this.timeSync.getOffset(),
-      latency: this.timeSync.getLatency(),
-      isStable: this.timeSync.isStable(),
+      offset: ts.getOffset(),
+      latency: ts.getLatency(),
+      isStable: ts.isStable(),
     };
   }
 
@@ -969,7 +792,8 @@ class SyncPlayService {
 
   /**
    * Begin (or restart) a connection: cancel any armed ladder, replace the
-   * live socket, and open asynchronously — the endpoint resolve reads the
+   * live socket AND the protocol machine (fresh clock/identity domain per
+   * SPEC §10.1), and open asynchronously — the endpoint resolve reads the
    * token vault, which is a Promise API on both lanes.
    */
   private startConnection(): void {
@@ -977,11 +801,348 @@ class SyncPlayService {
     this.stopSyncInterval();
     this.stopReconnect();
     this.closeSocketQuietly();
+    this.destroyTransport();
+    this.buildTransport();
     this.setConnectionState('connecting');
 
     const generation = this.connectionGeneration;
     this.openSocket(generation);
   }
+
+  /**
+   * Build the per-dial protocol machine. The member name is read at build
+   * time (one auth-store touch per dial; the create/join frames stamp it).
+   */
+  private buildTransport(): void {
+    const transport = new SyncPlayTransport(
+      this.memberId,
+      this.getMemberName(),
+      {
+        getSocket: () => this.ws,
+        onSendResult: (frame, ok) => {
+          if (!ok) {
+            const detail = String(frame.type ?? 'frame');
+            this.events.onError?.('SEND_FAILED', `Socket not open — dropped ${detail}`);
+            return;
+          }
+          if (frame.type === MSG.TIME_PING) {
+            // Watchdog arm: only an egressed ping may time out (M10).
+            this.pongPendingAt = Date.now();
+          }
+        },
+      },
+      this.clientCallbacks(),
+    );
+    this.transport = transport;
+  }
+
+  private destroyTransport(): void {
+    if (this.transport !== null) {
+      const dying = this.transport;
+      this.transport = null;
+      dying.destroy();
+    }
+  }
+
+  private clientCallbacks(): SyncPlayBridgeOptions {
+    return {
+      onState: (group, yourId) => this.guard('group_state', () => this.bridgeState(group, yourId)),
+      onSync: (status) => this.guard('time_pong', () => this.bridgeSync(status)),
+      onSyncDegraded: (rejections) =>
+        this.guard('time_pong(rejected)', () => this.bridgeSyncDegraded(rejections)),
+      onPlaybackCommand: (command) => this.guard('playback_command', () => this.bridgeCommand(command)),
+      onMemberJoined: (member) =>
+        this.guard('info', () =>
+          this.events.onMemberJoined?.({
+            id: member.id,
+            name: member.name,
+            isHost: false,
+            joinedAt: Date.now(),
+          }),
+        ),
+      onMemberLeft: (member) =>
+        this.guard('member_left', () => this.events.onMemberLeft?.(member.id, member.name)),
+      onHostChanged: (newHostId) => this.guard('host_elect', () => this.bridgeHostChanged(newHostId)),
+      onHostTransfer: (_currentHostId, newHostId) =>
+        this.guard('host_transfer', () => this.bridgeHostChanged(newHostId)),
+      onError: (code, message) => this.guard('error', () => this.bridgeError(code, message)),
+      // SPEC §6: the INFO human-event rail; the join announce crosses through
+      // onMemberJoined above, the bare message has no mobile surface.
+      onInfo: () => {},
+      // MW-125: refused BY NAME, not by silence. The typing indicator is a
+      // per-keystroke frame with no mobile surface (the phone shows no
+      // composer state), so there is nothing to render — but the refusal is
+      // a documented decision, and the server's broadcast genuinely
+      // reaches us here. Adding a chat composer later means handling this
+      // arm, tripping the reader's eye, not spelunking a dropped frame.
+      onMemberTyping: () => {},
+      onChat: (memberId, _memberName, message) =>
+        this.guard('chat', () => this.events.onChatMessage?.({ memberId, message })),
+      onPlaybackSync: (memberId, position, isPlaying, serverTime, nudge) =>
+        this.guard('playback_sync', () => this.bridgePlaybackSync(memberId, position, isPlaying, serverTime, nudge)),
+      onTimeSync: (state) =>
+        this.guard('time_sync', () => {
+          const status = { offset: state.offsetMs, latency: state.latencyMs, isStable: state.isStable };
+          useSyncplayStore.getState().setTimeSyncStatus(status);
+          this.events.onTimeSyncUpdate?.(status);
+        }),
+      onGroupList: (groups) => this.guard('group_list', () => this.events.onGroupListUpdate?.(groups)),
+      onQueueChanged: (queue) => this.guard('playback_queue', () => this.bridgeQueue(queue)),
+      onUnknownFrame: (frame) =>
+        // MW-125: the silent `break` that swallowed the queue/chat rails for
+        // the client's whole life. A frame we cannot route is a gap in this
+        // file — name it so the gap is loud in the console and the next
+        // register audit finds a statement, not an absence.
+        console.warn(`SyncPlay: frame type '${String(frame.type)}' has no mobile handler — dropped`),
+      onFrameDropped: (reason, frame) => this.guard('frame_dropped', () => this.bridgeDrop(reason, frame)),
+      // The library transport-exception path (send throw on the coalesced-seek
+      // timer flush) cannot happen: seekThrottleMs=0 schedules no timers.
+    };
+  }
+
+  /**
+   * Consumer handlers are third-party code; a throwing screen used to be
+   * contained by the old routeMessage catch. The library forbids throwing
+   * callbacks, so every bridge leg runs through this trap with the SAME
+   * boundary log wording the reducer switch used (audit H2: handler failures
+   * are loud, and the socket keeps running).
+   */
+  private guard(label: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (error) {
+      console.error(`SyncPlay: handler for '${label}' threw`, error);
+    }
+  }
+
+  // --- bridge: library model → app store/events (SECONDS law S441) ---------
+
+  /**
+   * Apply one authoritative group snapshot (library-normalized model).
+   *
+   * The library has already run the wire law this file used to own: members
+   * dict-or-array normalization onto an array model, position clamping at the
+   * duration ceiling (M-MOBILE-27), playback_state whitelist degradation, and
+   * the SPEC §6 roster diff that emits onMemberLeft with LAST KNOWN names
+   * (MW-101). What stays HERE: the `your_id` adoption (audit H4), the gate
+   * bind (C1), the auto-rejoin confirmation, and the store/event mirrors.
+   */
+  private bridgeState(group: LibrarySyncPlayGroup, rawYourId: string | undefined): void {
+    const groupData = group;
+    const yourId = wireString(rawYourId);
+    if (yourId !== undefined) {
+      this.yourId = yourId;
+    }
+    // Pre-first-snapshot fallback: the id we claimed (real user id per H4).
+    const you = this.yourId !== '' ? this.yourId : this.memberId;
+
+    const members: SyncPlayMember[] = groupData.members.map((m) => ({
+      id: m.id,
+      // The library model defaults a nameless member to '' (parse-not-cast);
+      // the app surface kept its 'Unknown' wire convention for the roster.
+      name: wireString(m.name) ?? 'Unknown',
+      isHost: m.is_host,
+      // Wire joined_at is Unix SECONDS; the app model keeps epoch ms. The
+      // library's normalizer defaults an absent stamp to 0 — keep the old
+      // "as if now" fallback for that case.
+      joinedAt: (m.joined_at > 0 ? m.joined_at : Math.floor(Date.now() / 1000)) * 1000,
+    }));
+
+    const groupOut: SyncPlayGroup = {
+      id: groupData.group_id,
+      name: groupData.group_name,
+      members,
+      currentMediaId: groupData.current_media_id ?? null,
+      playbackState: wirePlaybackState(groupData.playback_state),
+      // S441 — the snapshot anchor arrives in WIRE ms; the group (and every
+      // consumer below it) speaks SECONDS. M-MOBILE-27: floored at the decode
+      // like the command handlers.
+      playbackPosition: Math.max(0, wireMsToSeconds(groupData.playback_position) ?? 0),
+      hostId: groupData.host_id ?? '',
+      hasPassword: groupData.has_password === true,
+    };
+
+    // A WS-created group learns its server-assigned id only here; bind the
+    // unbound gate cache so reconnects can replay it (createGroup, C1).
+    if (this.groupGate !== null && this.groupGate.groupId === '' && groupOut.id !== '') {
+      this.groupGate = { groupId: groupOut.id, digest: this.groupGate.digest };
+    }
+    // The snapshot is the proof the (auto-)join succeeded — the error arm
+    // stops treating failures as "membership lost" from here (C1).
+    this.awaitingAutoRejoin = false;
+
+    useSyncplayStore.getState().setCurrentGroup(groupOut);
+    useSyncplayStore.getState().setIsHost(you !== '' && you === groupOut.hostId);
+
+    this.events.onGroupStateUpdate?.(groupOut);
+  }
+
+  private bridgeCommand(command: { type: 'play' | 'pause' | 'seek'; position: number; serverTime: number }): void {
+    // S441 — the frame carried MILLISECONDS; the store and the event speak
+    // SECONDS. M-MOBILE-27: floored at the decode (the library clamps at the
+    // duration ceiling before it ever reaches this boundary).
+    const position = Math.max(0, wireMsToSeconds(command.position) ?? 0);
+    const serverTime = command.serverTime;
+
+    if (command.type === 'play') {
+      useSyncplayStore.getState().updatePlaybackState('playing', position);
+    } else if (command.type === 'pause') {
+      useSyncplayStore.getState().updatePlaybackState('paused', position);
+    } else {
+      useSyncplayStore.getState().updatePlaybackState(
+        useSyncplayStore.getState().currentGroup?.playbackState ?? 'paused',
+        position,
+      );
+    }
+    this.events.onPlaybackCommand?.({ type: command.type, position, serverTime });
+  }
+
+  /**
+   * Handle the host-stamped `playback_sync` rebroadcast (SPEC §9.1, audit LOW).
+   *
+   * The server answers EVERY playback_sync — including the sender's own
+   * request — with the host's current media, position (WIRE ms) and playing
+   * flag (S291). Followers treat it as a re-anchor command.
+   *
+   * MW-118: the same family also carries the server's DIRECTED out-of-sync
+   * nudge — the mobile answer is the authoritative position this frame
+   * carries, marked `forceReanchor` (the S407 refusal stands: the native
+   * bridge has no rate command). Self-echo suppression of the PLAY/PAUSE/SEEK
+   * family (member_id === own id) is library law since S-mobile-once-34;
+   * playback_sync deliberately has NO suppression — every member's report
+   * must keep landing, this member's own included (S291 re-anchor semantics).
+   */
+  private bridgePlaybackSync(
+    _memberId: string,
+    position: number,
+    isPlaying: boolean,
+    serverTime: number,
+    nudge?: PlaybackSyncNudge,
+  ): void {
+    // M-MOBILE-27: floored at the decode (see bridgeCommand).
+    const positionSeconds = Math.max(0, wireMsToSeconds(position) ?? 0);
+
+    useSyncplayStore.getState().updatePlaybackState(isPlaying ? 'playing' : 'paused', positionSeconds);
+    const command: PlaybackCommand = {
+      type: isPlaying ? 'play' : 'pause',
+      position: positionSeconds,
+      serverTime,
+    };
+    if (wireNudgePresent(nudge)) {
+      command.forceReanchor = true;
+    }
+    this.events.onPlaybackCommand?.(command);
+  }
+
+  /**
+   * Host change (host_elect broadcast or the defensive host_transfer fold).
+   *
+   * Old mobile parity: only a NAMED new host moves the local rails (a null
+   * election under a cached group keeps the library's own host-id fold; the UI
+   * follows the next group_state anyway).
+   */
+  private bridgeHostChanged(newHostId: string | null): void {
+    if (newHostId === null || newHostId === '') {
+      return;
+    }
+    const you = this.yourId !== '' ? this.yourId : this.memberId;
+    useSyncplayStore.getState().setIsHost(newHostId === you);
+    this.events.onHostChanged?.(newHostId);
+  }
+
+  private bridgeError(code: string, message: string): void {
+    // C1 tail: if the refused moment is the auto-rejoin, the room no longer
+    // accepts our (possibly expired) membership — wipe the group so the UI
+    // stops presenting a watch party we are not in, and drop the gate cache
+    // so we cannot hammer a dead key. The onError emit below still alerts.
+    if (code === 'syncplay.invalid_password' && this.awaitingAutoRejoin) {
+      this.awaitingAutoRejoin = false;
+      this.groupGate = null;
+      const store = useSyncplayStore.getState();
+      if (store.currentGroup) {
+        store.setCurrentGroup(null);
+        store.setIsHost(false);
+      }
+    }
+
+    this.events.onError?.(code, message);
+  }
+
+  /**
+   * A matched, accepted pong completed its round trip: the library hands the
+   * recomputed status here. Mirror it into the store (M9: the modal's "Time
+   * sync: …" row reads these fields) and disarm the watchdog.
+   */
+  private bridgeSync(status: TimeSyncStatus): void {
+    this.pongPendingAt = null;
+    useSyncplayStore.getState().setTimeSyncStatus(status);
+    this.events.onTimeSyncUpdate?.(status);
+  }
+
+  /**
+   * A matched pong whose sample was REJECTED (rtt window, SPEC §5): the round
+   * trip still happened, so the watchdog must still disarm — a deaf socket and
+   * a noisy-but-alive one are different failures and only the first is a kill
+   * candidate. The streak is named in the log; the library's `onSync` will
+   * carry a healthy sample again the moment one passes.
+   */
+  private bridgeSyncDegraded(rejections: number): void {
+    this.pongPendingAt = null;
+    console.warn(
+      `SyncPlay: time_pong sample rejected (rtt outside the SPEC §5 window) — streak ${rejections}`,
+    );
+  }
+
+  private bridgeQueue(queue: readonly PlaybackQueueItem[]): void {
+    const entries: SyncPlayQueueEntry[] = [];
+    for (const item of queue as readonly unknown[]) {
+      // An entry without a media_id cannot be resolved or played — it is not
+      // a queue line, whatever the host's DB held when the frame was built.
+      if (typeof item !== 'object' || item === null) {
+        continue;
+      }
+      const record = item as { media_id?: unknown; media_info?: unknown };
+      const mediaId = wireString(record.media_id);
+      if (mediaId === undefined) {
+        continue;
+      }
+      const info = record.media_info;
+      const name =
+        typeof info === 'object' && info !== null
+          ? wireString((info as { name?: unknown }).name) ?? null
+          : null;
+      entries.push({ mediaId, name });
+    }
+    useSyncplayStore.getState().setPlaybackQueue(entries);
+    this.events.onQueueUpdate?.(entries);
+  }
+
+  /**
+   * A frame the library refused. Keep the boundary's legacy wording at the
+   * sites the old reducer logged loudly (a register audit reads the phrases):
+   * the group_state-without-payload line and the queue/chat pair lines.
+   */
+  private bridgeDrop(reason: string, frame: unknown): void {
+    const type =
+      typeof frame === 'object' && frame !== null
+        ? String((frame as { type?: unknown }).type ?? '')
+        : '';
+    if (reason === 'malformed' && type === String(MSG.GROUP_STATE)) {
+      console.error('SyncPlay: group_state frame without a group payload');
+      return;
+    }
+    if (reason === 'malformed' && type === String(MSG.PLAYBACK_QUEUE)) {
+      console.error('SyncPlay: syncplay_playback_queue frame carries a non-array `queue` — dropped whole');
+      return;
+    }
+    if (reason === 'malformed' && type === String(MSG.CHAT)) {
+      console.error('SyncPlay: syncplay_chat frame without a usable member_id/message pair — dropped');
+      return;
+    }
+    console.error(`SyncPlay: dropped frame (reason '${reason}', type '${type || 'unknown'}')`);
+  }
+
+  // --- transport shell (unchanged laws) ------------------------------------
 
   /**
    * Resolve the endpoint and construct the socket.
@@ -1094,43 +1255,6 @@ class SyncPlayService {
       return username;
     }
     return 'Mobile User';
-  }
-
-  /**
-   * Serialize and send one frame.
-   *
-   * A frame that cannot go out is LOUD (audit LOW): the old silent drop let
-   * hosts believe their commands had propagated while the socket sat closed.
-   * `SEND_FAILED` flows through the same onError channel the UI already
-   * surfaces, and the socket-not-open case is logged at the boundary.
-   *
-   * The boolean return is the SEND CONFIRMATION (phlix-mobile-data-021): the
-   * host's playback commands mirror their effect into the store optimistically,
-   * and that mirror may only move when the frame actually went out — a failed
-   * send must leave playback state at its pre-command value instead of letting
-   * the host present a state the group was never told about. The shape chosen
-   * here is the plan's snapshot-and-revert option, tightened to gate-before-
-   * write (write-then-revert would flicker through the false value; nothing
-   * downstream may observe it); echo-convergence — the host applying state
-   * only from the server's rebroadcast — is the rejected alternative, as it
-   * would cost every host action a full round trip for effect.
-   */
-  private send(payload: Record<string, unknown>): boolean {
-    const detail = String(payload.type ?? 'frame');
-    if (this.ws?.readyState !== WebSocket.OPEN) {
-      this.events.onError?.('SEND_FAILED', `Socket not open — dropped ${detail}`);
-      return false;
-    }
-    try {
-      this.ws.send(JSON.stringify(payload));
-    } catch (error) {
-      this.events.onError?.(
-        'SEND_FAILED',
-        `Send of ${detail} failed: ${error instanceof Error ? error.message : String(error)}`
-      );
-      return false;
-    }
-    return true;
   }
 
   private setConnectionState(state: ConnectionState): void {
@@ -1253,7 +1377,7 @@ class SyncPlayService {
     // SPEC §10.1 (audit M5): every established connection — first or
     // auto-reconnect — starts in a fresh clock domain. Old offsets measured
     // against a dead process must not skew the new one.
-    this.timeSync.reset();
+    this.transport?.getLibrary().getTimeSync().reset();
     this.startSyncInterval();
 
     if (this.pendingJoinRoomId !== null) {
@@ -1283,8 +1407,11 @@ class SyncPlayService {
     this.ws = null;
     this.setConnectionState('disconnected');
     this.stopSyncInterval();
-    this.timeSync.reset();
-    this.lastRoster.clear();
+    // The protocol machine clears its transport state with the socket: the
+    // group cache, the pong clock, and the outstanding-ping bookkeeping all
+    // belong to a dead connection (the store keeps the session truth; the
+    // adapter re-primes the cache when frames start landing again).
+    this.transport?.onSocketClosed();
     // Same re-anchor law as disconnect() (phlix-mobile-data-035): the server's
     // onConnectionClose → removeMember drops our membership record on EVERY
     // socket death, not just the explicit disconnect() — and auto-reconnect
@@ -1306,405 +1433,20 @@ class SyncPlayService {
   }
 
   /**
-   * Parse and route one inbound frame.
+   * Deliver one inbound frame to the protocol machine.
    *
-   * Handler errors used to vanish into a single silent catch (audit H2 — a
-   * TypeError inside handleGroupState meant live state NEVER landed and nothing
-   * said so). Both the JSON parse and the routed handler now fail LOUD at the
-   * boundary: logged, and the socket keeps running.
-   *
-   * The event is typed structurally ({ data }) so the DOM MessageEvent and
-   * RN's WebSocketMessageEvent shapes both satisfy the handler.
+   * The size cap before the parse (M-MOBILE-28), the JSON boundary, the
+   * routing switch, and the per-type handlers moved into
+   * `SyncPlayTransport.handleInbound` + `SyncPlayClient` (S-mobile-once-34);
+   * handler failures stay contained by the bridge's own guard traps and the
+   * socket keeps running.
    */
   private handleMessage(event: { data?: unknown }): void {
-    // M-MOBILE-28: admission is size-capped BEFORE the parse — JSON.parse is
-    // the resource the cap protects (drop-loud; the socket keeps running).
-    const text = String(event.data);
-    if (text.length > MAX_INBOUND_FRAME_BYTES) {
-      console.error(
-        `SyncPlay: dropping oversize frame (${text.length} chars > ${MAX_INBOUND_FRAME_BYTES} cap)`
-      );
-      return;
-    }
-    let msg: WsMessage;
-    try {
-      msg = JSON.parse(text) as WsMessage;
-    } catch (error) {
-      console.error('SyncPlay: dropping malformed frame', error);
-      return;
-    }
-    try {
-      this.routeMessage(msg);
-    } catch (error) {
-      console.error(`SyncPlay: handler for '${String(msg.type)}' threw`, error);
-    }
-  }
-
-  private routeMessage(msg: WsMessage): void {
-    switch (msg.type) {
-      case MSG.GROUP_STATE:
-        this.handleGroupState(msg);
-        break;
-
-      case MSG.PLAYBACK_PLAY:
-        this.handlePlaybackPlay(msg);
-        break;
-
-      case MSG.PLAYBACK_PAUSE:
-        this.handlePlaybackPause(msg);
-        break;
-
-      case MSG.PLAYBACK_SEEK:
-        this.handlePlaybackSeek(msg);
-        break;
-
-      case MSG.PLAYBACK_SYNC:
-        this.handlePlaybackSync(msg);
-        break;
-
-      case MSG.HOST_ELECT:
-        this.handleHostElect(msg);
-        break;
-
-      case MSG.INFO:
-        this.handleInfo(msg);
-        break;
-
-      case MSG.ERROR:
-        this.handleErrorMsg(msg);
-        break;
-
-      case MSG.TIME_PONG:
-        this.handleTimePong(msg);
-        break;
-
-      case MSG.PLAYBACK_QUEUE:
-        this.handlePlaybackQueue(msg);
-        break;
-
-      case MSG.CHAT:
-        this.handleChatMessage(msg);
-        break;
-
-      case MSG.TYPING:
-        // MW-125: refused BY NAME, not by silence. The typing indicator is a
-        // per-keystroke frame with no mobile surface (the phone shows no
-        // composer state), so there is nothing to render — but the refusal is
-        // a documented decision, and the server's broadcast genuinely
-        // reaches us here. Adding a chat composer later means handling this
-        // arm, tripping the reader's eye, not spelunking a dropped frame.
-        break;
-
-      default:
-        // MW-125: the silent `break` that swallowed the queue/chat rails for
-        // the client's whole life. A frame we cannot route is a gap in this
-        // file — name it so the gap is loud in the console and the next
-        // register audit finds a statement, not an absence.
-        console.warn(`SyncPlay: frame type '${String(msg.type)}' has no mobile handler — dropped`);
-        break;
-    }
-  }
-
-  /**
-   * Apply one authoritative group snapshot.
-   *
-   * Wire law (audit H2/H3, SPEC §4): `members` rides as a DICTIONARY keyed by
-   * member id (an array `for...of` threw on every real snapshot — state never
-   * landed), and the group fields are `group_id`/`group_name`. Member LEFT has
-   * no frame type (SPEC §6): it is diffed out of successive snapshots, so the
-   * old prose sniff on the INFO message is gone.
-   */
-  private handleGroupState(msg: WsMessage): void {
-    const groupData = msg.group as Record<string, unknown> | undefined;
-
-    if (!groupData) {
-      console.error('SyncPlay: group_state frame without a group payload');
-      return;
-    }
-
-    const yourId = wireString(msg.your_id);
-    if (yourId !== undefined) {
-      this.yourId = yourId;
-    }
-    // Pre-first-snapshot fallback: the id we claimed (real user id per H4).
-    const you = this.yourId !== '' ? this.yourId : this.memberId;
-
-    const hostId = wireString(groupData.host_id) ?? '';
-    const members: SyncPlayMember[] = [];
-    const rawMembers = groupData.members;
-    const entries: [string, Record<string, unknown>][] = Array.isArray(rawMembers)
-      ? (rawMembers as Record<string, unknown>[]).map((m, index) => [
-          wireString(m?.id) ?? String(index),
-          m ?? {},
-        ])
-      : Object.entries((rawMembers as Record<string, Record<string, unknown>> | undefined) ?? {});
-
-    for (const [key, raw] of entries) {
-      const id = wireString(raw.id) ?? key;
-      members.push({
-        id,
-        name: wireString(raw.name) ?? 'Unknown',
-        isHost: id === hostId,
-        // Wire joined_at is Unix SECONDS; the app model keeps epoch ms.
-        joinedAt: (wireNumber(raw.joined_at) ?? Math.floor(Date.now() / 1000)) * 1000,
-      });
-    }
-
-    const group: SyncPlayGroup = {
-      id: wireString(groupData.group_id) ?? wireString(groupData.id) ?? '',
-      name: wireString(groupData.group_name) ?? wireString(groupData.name) ?? '',
-      members,
-      currentMediaId: wireString(groupData.current_media_id) ?? null,
-      playbackState: wirePlaybackState(groupData.playback_state),
-      // S441 — the snapshot anchor arrives in WIRE ms; the group (and every
-      // consumer below it) speaks SECONDS.
-      // M-MOBILE-27: floored at the decode like the command handlers.
-      playbackPosition: Math.max(0, wireMsToSeconds(wireNumber(groupData.playback_position)) ?? 0),
-      hostId,
-      hasPassword: groupData.has_password === true,
-    };
-
-    // A WS-created group learns its server-assigned id only here; bind the
-    // unbound gate cache so reconnects can replay it (createGroup, C1).
-    if (this.groupGate !== null && this.groupGate.groupId === '' && group.id !== '') {
-      this.groupGate = { groupId: group.id, digest: this.groupGate.digest };
-    }
-    // The snapshot is the proof the (auto-)join succeeded — the error arm
-    // stops treating failures as "membership lost" from here (C1).
-    this.awaitingAutoRejoin = false;
-
-    useSyncplayStore.getState().setCurrentGroup(group);
-    useSyncplayStore.getState().setIsHost(you !== '' && you === group.hostId);
-
-    // SPEC §6: a member is gone when a snapshot simply lacks them — emit the
-    // left events from the diff (this replaces the prose `message.includes`
-    // sniff that never matched the server's actual INFO wording pattern).
-    const currentIds = new Set(members.map((m) => m.id));
-    for (const [memberId, memberName] of this.lastRoster) {
-      if (!currentIds.has(memberId)) {
-        this.events.onMemberLeft?.(memberId, memberName);
-      }
-    }
-    this.lastRoster = new Map(members.map((m) => [m.id, m.name]));
-
-    this.events.onGroupStateUpdate?.(group);
-  }
-
-  private handlePlaybackPlay(msg: WsMessage): void {
-    // S441 — the frame carries MILLISECONDS; the store and the event speak SECONDS.
-    // M-MOBILE-27: floored at the decode — a negative position is malformed,
-    // never a time machine (upper bounds belong to the consumer that knows
-    // the duration: PlayerScreen's clamped seek arm).
-    const position = Math.max(0, wireMsToSeconds(wireNumber(msg.position)) ?? 0);
-    const serverTime = wireServerTimeMs(msg.server_time) ?? this.getSynchronizedTime();
-
-    useSyncplayStore.getState().updatePlaybackState('playing', position);
-    this.events.onPlaybackCommand?.({ type: 'play', position, serverTime });
-  }
-
-  private handlePlaybackPause(msg: WsMessage): void {
-    // S441 — the frame carries MILLISECONDS; the store and the event speak SECONDS.
-    // M-MOBILE-27: floored at the decode (see handlePlaybackPlay).
-    const position = Math.max(0, wireMsToSeconds(wireNumber(msg.position)) ?? 0);
-    const serverTime = wireServerTimeMs(msg.server_time) ?? this.getSynchronizedTime();
-
-    useSyncplayStore.getState().updatePlaybackState('paused', position);
-    this.events.onPlaybackCommand?.({ type: 'pause', position, serverTime });
-  }
-
-  private handlePlaybackSeek(msg: WsMessage): void {
-    // S441 — `to_position` arrives in MILLISECONDS; store + event get SECONDS.
-    // M-MOBILE-27: floored at the decode (see handlePlaybackPlay).
-    const toPosition = Math.max(0, wireMsToSeconds(wireNumber(msg.to_position)) ?? 0);
-    const serverTime = wireServerTimeMs(msg.server_time) ?? this.getSynchronizedTime();
-
-    useSyncplayStore.getState().updatePlaybackState(
-      useSyncplayStore.getState().currentGroup?.playbackState ?? 'paused',
-      toPosition
+    this.transport?.handleInbound(
+      String(event.data),
+      useSyncplayStore.getState().currentGroup,
+      this.yourId,
     );
-    this.events.onPlaybackCommand?.({ type: 'seek', position: toPosition, serverTime });
-  }
-
-  /**
-   * Handle the host-stamped `playback_sync` rebroadcast (SPEC §9.1, audit LOW).
-   *
-   * The server answers EVERY playback_sync — including the sender's own
-   * request — with the host's current media, position (WIRE ms) and playing
-   * flag (S291). Followers treat it as a re-anchor command; it is the frame
-   * that keeps drifted members honest, and it used to fall through unrouted.
-   *
-   * MW-118: the same family also carries the server's DIRECTED out-of-sync
-   * nudge (SyncPlayManager::sendOutOfSyncNudge, phlix-server
-   * src/Session/SyncPlay/SyncPlayManager.php:1593-1630) — an additive
-   * `nudge` object aimed at exactly this member. The web client answers it
-   * with `suggested_rate`; the mobile native bridge exposes no rate command
-   * (the S407 refusal), so the mobile answer is the authoritative position
-   * this same frame already carries: mark the command `forceReanchor` and
-   * let the consumer apply it past the group-echo tolerance window. A
-   * `nudge` that is not a non-null object degrades to absent (plain echo
-   * shape) — see wireNudgePresent.
-   */
-  private handlePlaybackSync(msg: WsMessage): void {
-    // M-MOBILE-27: floored at the decode (see handlePlaybackPlay).
-    const position = Math.max(0, wireMsToSeconds(wireNumber(msg.position)) ?? 0);
-    const isPlaying = msg.is_playing === true;
-    const serverTime = wireServerTimeMs(msg.server_time) ?? this.getSynchronizedTime();
-
-    useSyncplayStore.getState().updatePlaybackState(
-      isPlaying ? 'playing' : 'paused',
-      position
-    );
-    const command: PlaybackCommand = {
-      type: isPlaying ? 'play' : 'pause',
-      position,
-      serverTime,
-    };
-    if (wireNudgePresent(msg.nudge)) {
-      command.forceReanchor = true;
-    }
-    this.events.onPlaybackCommand?.(command);
-  }
-
-  private handleHostElect(msg: WsMessage): void {
-    const newHostId = wireString(msg.elected_id);
-
-    if (newHostId) {
-      const you = this.yourId !== '' ? this.yourId : this.memberId;
-      useSyncplayStore.getState().setIsHost(newHostId === you);
-      this.events.onHostChanged?.(newHostId);
-    }
-  }
-
-  /**
-   * MW-125 (review mobile__crossfe #2): `syncplay_playback_queue` carries the
-   * FULL queue (phlix-server Messages::playbackQueue,
-   * src/Session/SyncPlay/Messages.php:500 — an array
-   * of {media_id, media_info}, the projection's `name` optional); the wire
-   * sends snapshots, never deltas, so
-   * the store rail is replaced wholesale. A frame whose `queue` is not an
-   * array is dropped whole and loudly — half-parsing a corrupted snapshot
-   * would show members a queue the host never had.
-   */
-  private handlePlaybackQueue(msg: WsMessage): void {
-    const raw = msg.queue;
-    if (!Array.isArray(raw)) {
-      console.error('SyncPlay: syncplay_playback_queue frame carries a non-array `queue` — dropped whole');
-      return;
-    }
-    const entries: SyncPlayQueueEntry[] = [];
-    for (const item of raw as readonly unknown[]) {
-      // An entry without a media_id cannot be resolved or played — it is not
-      // a queue line, whatever the host's DB held when the frame was built.
-      if (typeof item !== 'object' || item === null) {
-        continue;
-      }
-      const record = item as { media_id?: unknown; media_info?: unknown };
-      const mediaId = wireString(record.media_id);
-      if (mediaId === undefined) {
-        continue;
-      }
-      const info = record.media_info;
-      const name =
-        typeof info === 'object' && info !== null
-          ? wireString((info as { name?: unknown }).name) ?? null
-          : null;
-      entries.push({ mediaId, name });
-    }
-    useSyncplayStore.getState().setPlaybackQueue(entries);
-    this.events.onQueueUpdate?.(entries);
-  }
-
-  /**
-   * MW-125: `syncplay_chat` (phlix-server Messages::chatMessage,
-   * src/Session/SyncPlay/Messages.php:562)
-   * carries {member_id, message}. Both parts are required for a renderable
-   * line — a frame missing either drops loudly rather than showing an
-   * anonymous orphan or an ownerless blob.
-   */
-  private handleChatMessage(msg: WsMessage): void {
-    const memberId = wireString(msg.member_id);
-    const message = wireString(msg.message);
-    if (memberId === undefined || message === undefined) {
-      console.error('SyncPlay: syncplay_chat frame without a usable member_id/message pair — dropped');
-      return;
-    }
-    this.events.onChatMessage?.({ memberId, message });
-  }
-
-  /**
-   * INFO frames carry the group's human events. SPEC §6: a member join arrives
-   * with TOP-LEVEL `member_id`/`member_name` (the old code read a nested
-   * `data` object that the server never sends, so join toasts never fired).
-   * Departures are NOT here — they diff out of group_state snapshots.
-   */
-  private handleInfo(msg: WsMessage): void {
-    const memberId = wireString(msg.member_id);
-    const memberName = wireString(msg.member_name);
-
-    if (memberId !== undefined && memberName !== undefined) {
-      this.events.onMemberJoined?.({
-        id: memberId,
-        name: memberName,
-        isHost: false,
-        joinedAt: Date.now(),
-      });
-    }
-  }
-
-  private handleErrorMsg(msg: WsMessage): void {
-    // phlix-syncplay SPEC read order: `error_code` (Messages::error) first,
-    // then the legacy `code` (SyncPlayManager::sendError), then the sentinel.
-    // `code` is parsed, not cast: a non-string wire value must not poison the
-    // event signature (doctrine: boundary parses, internals trust).
-    const code = wireString(msg.error_code) ?? wireString(msg.code) ?? 'UNKNOWN';
-    const message = wireString(msg.message) ?? 'Unknown error';
-
-    // C1 tail: if the refused moment is the auto-rejoin, the room no longer
-    // accepts our (possibly expired) membership — wipe the group so the UI
-    // stops presenting a watch party we are not in, and drop the gate cache
-    // so we cannot hammer a dead key. The onError emit below still alerts.
-    if (code === 'syncplay.invalid_password' && this.awaitingAutoRejoin) {
-      this.awaitingAutoRejoin = false;
-      this.groupGate = null;
-      const store = useSyncplayStore.getState();
-      if (store.currentGroup) {
-        store.setCurrentGroup(null);
-        store.setIsHost(false);
-      }
-    }
-
-    this.events.onError?.(code, message);
-  }
-
-  /**
-   * Complete one NTP sample from the pong.
-   *
-   * The server pong wire is `{client_time, server_time}` ONLY (TimeSync.php) —
-   * its compute law treats the response time t3 as EQUAL to the receive time
-   * t2. Passing `t2 + latency` for t3 (the old code) double-subtracted half
-   * the round trip and skewed every offset (audit LOW).
-   */
-  private handleTimePong(msg: WsMessage): void {
-    const t1 = wireNumber(msg.client_time) ?? Date.now();
-    const t2 = wireNumber(msg.server_time) ?? t1;
-    const t4 = Date.now();
-
-    this.timeSync.addSample(t1, t2, t2, t4);
-    this.pongPendingAt = null;
-
-    const status = {
-      offset: this.timeSync.getOffset(),
-      latency: this.timeSync.getLatency(),
-      isStable: this.timeSync.isStable(),
-    };
-
-    // M9 (review mobile__asphp): the store's time-sync fields were write-
-    // never — the modal's "Time sync: …" row read a constant. The pong is
-    // the only honest source, so mirror it into the store here (and the
-    // event rail keeps serving live subscribers).
-    useSyncplayStore.getState().setTimeSyncStatus(status);
-
-    this.events.onTimeSyncUpdate?.(status);
   }
 }
 
