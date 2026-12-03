@@ -37,6 +37,12 @@ export type RootStackParamList = {
   AdminBackup: undefined;
   AdminLogs: undefined;
   AdminFsBrowse: { mode?: 'browse' | 'pick' } | undefined;
+  // S-mobile-once-37b (admin parity slice, part 2): the phone-shaped
+  // health/streams/tasks screens from part 1 (S-mobile-once-37). Routes carry
+  // no params — each screen self-guards on the signed-in user's is_admin.
+  AdminHealth: undefined;
+  AdminStreams: undefined;
+  AdminTasks: undefined;
   LiveTv: undefined;
   LiveTvRecordings: undefined;
   // E9a (Music). Music aggregates across all music libs server-side, so

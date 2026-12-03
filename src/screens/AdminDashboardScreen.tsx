@@ -12,12 +12,16 @@ import {
   Text,
   StyleSheet,
   ScrollView,
+  TouchableOpacity,
   RefreshControl,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeContainer } from '../components/layout';
 import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useAdminStore } from '../stores/useAdminStore';
+import type { RootStackParamList } from '../types/navigation';
 import type {
   NowPlayingSession,
   TopUser,
@@ -54,6 +58,7 @@ const activityLabel = (a: ActivityEntry): string => {
 };
 
 const AdminDashboardScreen: React.FC = () => {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const user = useAuthStore((state) => state.user);
   const isAdmin = !!user?.is_admin;
 
@@ -148,6 +153,53 @@ const AdminDashboardScreen: React.FC = () => {
           <View style={styles.tile}>
             <Text style={styles.tileValue}>{formatFileSize(totalStorage)}</Text>
             <Text style={styles.tileLabel}>Storage</Text>
+          </View>
+        </View>
+
+        {/* Server tools — admin parity slice entry cards (S-mobile-once-37b).
+            The screens themselves ship from part 1 (S-mobile-once-37). */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Server tools</Text>
+          <View style={styles.card}>
+            <TouchableOpacity
+              style={styles.entryRow}
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('AdminHealth')}
+            >
+              <View style={styles.entryText}>
+                <Text style={styles.rowPrimary}>Health &amp; Metrics</Text>
+                <Text style={styles.rowSecondary}>
+                  Relay + network health, read-mostly metrics, relay controls
+                </Text>
+              </View>
+              <Text style={styles.entryChevron}>›</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.entryRow}
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('AdminStreams')}
+            >
+              <View style={styles.entryText}>
+                <Text style={styles.rowPrimary}>Active Streams</Text>
+                <Text style={styles.rowSecondary}>
+                  Who is watching what, right now
+                </Text>
+              </View>
+              <Text style={styles.entryChevron}>›</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.entryRow}
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('AdminTasks')}
+            >
+              <View style={styles.entryText}>
+                <Text style={styles.rowPrimary}>Tasks</Text>
+                <Text style={styles.rowSecondary}>
+                  Maintenance quick actions with job status
+                </Text>
+              </View>
+              <Text style={styles.entryChevron}>›</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -296,6 +348,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingHorizontal: 16,
     marginBottom: 8,
+  },
+  entryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2d2d44',
+  },
+  entryText: {
+    flex: 1,
+    paddingRight: 12,
+  },
+  entryChevron: {
+    color: '#888',
+    fontSize: 20,
   },
   tile: {
     flex: 1,
