@@ -309,4 +309,55 @@ describe('NotificationService — S-mobile-once-56 notifyRecentlyAdded high-wate
     ]);
     expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
   });
+
+  // S-mobile-once-56 r1 (review MAJOR): the documented "re-enabling
+  // RE-BASELINES silently" behavior must actually ship. HomeScreen's
+  // disable-edge wiring is structurally pinned in
+  // src/__tests__/screens/recentlyAddedPollPins.test.ts; what this suite
+  // owns is the SEQUENCE the reset exists to serve.
+  it('a disable-edge reset re-baselines silently — the OFF-period backlog never announces', () => {
+    // ON period, live baseline (mark is 'q1' from the sequence above): a
+    // title lands while the poll runs and IS announced.
+    notificationService.notifyRecentlyAdded([
+      item('n1', 'Landed During ON'),
+      item('q1', 'Q1'),
+      item('p1', 'P1'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+
+    // The user flips **Notifications** OFF: HomeScreen's effect calls the
+    // service's reset (this line is the r1 cure — without it the singleton
+    // watermark freezes at 'n1' across the OFF window).
+    notificationService.resetNewArrivalsBaseline();
+
+    // Time passes OFF-period; the library grows. The switch flips back ON
+    // and the first post-re-enable observation is the GROWN rail.
+    jest.clearAllMocks();
+    notificationService.notifyRecentlyAdded([
+      item('g2', 'Grew During OFF 2'),
+      item('g1', 'Grew During OFF 1'),
+      item('n1', 'Landed During ON'),
+      item('q1', 'Q1'),
+    ]);
+    // RED without the reset: the stale mark finds g2/g1 above it and
+    // displays the "New on Phlix" summary for the OFF-period backlog.
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+
+    // Control: the reset is a SILENT RE-BASELINE, not amnesia — an arrival
+    // after the new baseline is still news.
+    jest.clearAllMocks();
+    notificationService.notifyRecentlyAdded([
+      item('n2', 'Landed After Re-enable'),
+      item('g2', 'Grew During OFF 2'),
+      item('g1', 'Grew During OFF 1'),
+      item('n1', 'Landed During ON'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'phlix-new-arrivals',
+        body: '"Landed After Re-enable" was recently added to your library.',
+      })
+    );
+  });
 });

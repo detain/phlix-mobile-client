@@ -203,6 +203,19 @@ class NotificationService {
     });
   }
 
+  /**
+   * S-mobile-once-56 r1 (review MAJOR): drop the high-water mark back to an
+   * unestablished state. HomeScreen calls this on the Notifications-switch
+   * disable edge, so re-enabling takes the silent-baseline arm of
+   * notifyRecentlyAdded above: rows that landed while notifications were OFF
+   * are treated as history, never announced as a backlog summary — which is
+   * exactly the documented "re-enabling RE-BASELINES silently" contract.
+   */
+  resetNewArrivalsBaseline(): void {
+    this.newArrivalsBaselineEstablished = false;
+    this.newArrivalsHighWaterId = null;
+  }
+
   // Playback notification (Android)
   showPlaybackNotification(title: string, isPlaying: boolean): void {
     void notifee.displayNotification({

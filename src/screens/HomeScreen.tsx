@@ -179,13 +179,26 @@ const HomeScreen: React.FC = () => {
 
   // S-mobile-once-56: the interim push substitute. The poll gate is the same
   // **Notifications** switch every other notification honours — flipping it
-  // OFF disarms the interval reactively (and the service's watermark then
-  // stops advancing, so re-enabling RE-BASELINES silently instead of firing
-  // a backlog burst). The OS permission itself is asked by the Settings
+  // OFF disarms the interval AND resets the service's high-water mark (the
+  // effect below). That reset is what makes re-enabling RE-BASELINE silently:
+  // the first observation after re-enable hits the service's unestablished
+  // arm and treats the OFF-period backlog as history, so no summary burst
+  // fires (r1 review MAJOR cure — a frozen watermark would have announced it).
+  // The OS permission itself is asked by the Settings
   // toggle, never from this background path (M-MOBILE-72 discipline).
   const enableNotifications = useSettingsStore(
     (state) => state.enableNotifications
   );
+
+  useEffect(() => {
+    if (!enableNotifications) {
+      // Disable edge: drop the watermark so the next first observation after
+      // re-enabling re-baselines silently instead of announcing everything
+      // that landed while notifications were off. Runs harmlessly on mount
+      // with the switch off (nothing to reset; the poll never ticks).
+      notificationService.resetNewArrivalsBaseline();
+    }
+  }, [enableNotifications]);
 
   const pollRecentlyAdded = useCallback(async () => {
     // currentGeneration (not nextGeneration): the tick must not SUPERSEDE a

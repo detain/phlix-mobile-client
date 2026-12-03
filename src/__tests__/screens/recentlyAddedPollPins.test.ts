@@ -63,6 +63,20 @@ describe('S-mobile-once-56 — interim new-arrivals poll wiring', () => {
     expect(notifications).toContain('newArrivalsBaselineEstablished');
   });
 
+  // S-mobile-once-56 r1 (review MAJOR): the silent re-baseline on RE-ENABLE
+  // requires a reset at the disable edge — HomeScreen cannot be rendered in
+  // this repo's harness, so the wiring is pinned structurally (the WIRING is
+  // the law the r1 verdict found missing; the behavior it produces is pinned
+  // as a sequence in src/services/__tests__/NotificationService.test.ts).
+  it('the Notifications disable edge resets the service baseline', () => {
+    expect(notifications).toMatch(
+      /resetNewArrivalsBaseline\(\): void \{[\s\S]*?newArrivalsBaselineEstablished = false;[\s\S]*?newArrivalsHighWaterId = null;/
+    );
+    expect(home).toMatch(
+      /useEffect\(\(\) => \{[\s\S]*?if \(!enableNotifications\) \{[\s\S]*?notificationService\.resetNewArrivalsBaseline\(\);[\s\S]*?\}, \[enableNotifications\]\);/
+    );
+  });
+
   it('the docs state the deliberate skip (README + DEVELOPER)', () => {
     const readme = fs.readFileSync(
       path.resolve(__dirname, '..', '..', '..', 'README.md'),
