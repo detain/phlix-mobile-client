@@ -191,26 +191,28 @@ jest.mock('react', () => {
 // real SearchState; the browse round-trip lives in `search`/`loadLetterIndex`
 // (like PlayerScreen's round-tripping fake) so a rerender observes results
 // landing end-to-end through the REAL screen gating (showRail law).
-const mockSearchState: {
+// S-ui-44 (phlix-mobile-ui-068): the fake's shape is pinned to the REAL store
+// types (MediaFilters / MediaItem / LetterIndex via fixtures + src/types) so
+// the mirror cannot drift from useSearchStore the way the loose blobs did.
+interface FakeSearchState {
   query: string;
-  filters: Record<string, unknown>;
-  results: Array<{ id: string }>;
+  filters: MediaFilters;
+  results: MediaItem[];
   total: number;
   loading: boolean;
   error: string | null;
-  letterIndex: {
-    letters: Array<{ letter: string; offset: number; count: number }>;
-    total: number;
-  } | null;
+  letterIndex: LetterIndex | null;
   setQuery: jest.Mock;
   setFilters: jest.Mock;
   search: jest.Mock;
   loadLetterIndex: jest.Mock;
   jumpToLetter: jest.Mock;
   reset: jest.Mock;
-} = {
+}
+
+const mockSearchState: FakeSearchState = {
   query: '',
-  filters: {},
+  filters: makeFilters(),
   results: [],
   total: 0,
   loading: false,
@@ -226,7 +228,7 @@ const mockSearchState: {
   }),
   setFilters: jest.fn(),
   search: jest.fn(async () => {
-    mockSearchState.results = [{ id: 'm1' }];
+    mockSearchState.results = [makeMediaItem({ id: 'm1' })];
     mockSearchState.total = 1;
     mockSearchState.loading = false;
   }),
@@ -235,10 +237,7 @@ const mockSearchState: {
       '#',
       ...Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i)),
     ];
-    mockSearchState.letterIndex = {
-      letters: letters.map((letter, i) => ({ letter, offset: i, count: 1 })),
-      total: letters.length,
-    };
+    mockSearchState.letterIndex = makeLetterIndex(letters);
   }),
   jumpToLetter: jest.fn(),
   reset: jest.fn(),
@@ -281,12 +280,27 @@ import {
   KeyboardAvoidingView,
   Modal,
   ScrollView,
-  StyleSheet,
   TouchableOpacity,
   View,
 } from 'react-native';
 import SearchScreen from '../SearchScreen';
 import { railLetterTouchRect, RAIL_LETTERS } from '../search/searchScreenHelpers';
+import type { MediaItem } from '../../types/media';
+import type { MediaFilters, LetterIndex } from '../../types/search';
+// S-ui-44 (phlix-mobile-ui-068): shared tree vocabulary + typed factories.
+import {
+  findEl,
+  findEls,
+  flatStyle,
+  isEl,
+  type TreeEl,
+} from '../../__tests__/fixtures/elementTree';
+import { flush } from '../../__tests__/fixtures/async';
+import {
+  makeFilters,
+  makeLetterIndex,
+  makeMediaItem,
+} from '../../__tests__/fixtures/screens';
 
 const SearchBarStub = (
   jest.requireMock('../../components/ui/SearchBar') as { SearchBar: unknown }
@@ -300,48 +314,23 @@ const MediaCardStub = (
 const PLATFORM_MIN_TOUCH_PT = 44;
 const SMALLEST_SUPPORTED_VIEWPORT_PT = 320;
 
-// ── tree helpers (PlayerScreen.test.tsx vocabulary) ────────────────────────
-type El = { type: unknown; props: Record<string, unknown> };
-
-const isEl = (n: unknown): n is El =>
-  !!n && typeof n === 'object' && 'props' in (n as object);
-
-function findEls(node: unknown, pred: (el: El) => boolean, acc: El[] = []): El[] {
-  if (Array.isArray(node)) {
-    for (const c of node) findEls(c, pred, acc);
-    return acc;
-  }
-  if (isEl(node)) {
-    if (pred(node)) acc.push(node);
-    findEls(node.props.children, pred, acc);
-  }
-  return acc;
-}
-
-const findEl = (node: unknown, pred: (el: El) => boolean): El | null =>
-  findEls(node, pred)[0] ?? null;
-
-/** Fold any StyleSheet value (registered id | object | array | falsy). */
-const flat = (style: unknown): Record<string, unknown> =>
-  (StyleSheet.flatten(style as never) ?? {}) as Record<string, unknown>;
+// ── tree helpers / style folding: shared via src/__tests__/fixtures (S-ui-44)
 
 // The rail's ScrollView: the ONLY fast-decelerating scroller the screen
 // builds (the filter modal's ScrollView has no decelerationRate).
-const isRailScroll = (el: El): boolean =>
+const isRailScroll = (el: TreeEl): boolean =>
   el.type === ScrollView && el.props.decelerationRate === 'fast';
 
 // Rail letter buttons: role + single-glyph label + press handler — the a11y
 // contract r1 shipped, reused here as the identity hook for geometry law.
-const isRailLetter = (el: El): boolean =>
+const isRailLetter = (el: TreeEl): boolean =>
   el.type === TouchableOpacity &&
   el.props.accessibilityRole === 'button' &&
   typeof el.props.accessibilityLabel === 'string' &&
   /^[A-Z#]$/.test(el.props.accessibilityLabel as string) &&
   typeof el.props.onPress === 'function';
 
-const railLetters = (tree: unknown): El[] => findEls(tree, isRailLetter);
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+const railLetters = (tree: unknown): TreeEl[] => findEls(tree, isRailLetter);
 
 function mount() {
   const host = new HookHost();
@@ -370,7 +359,7 @@ async function bootBrowseWithResults() {
 
 function resetSearchState() {
   mockSearchState.query = '';
-  mockSearchState.filters = {};
+  mockSearchState.filters = makeFilters();
   mockSearchState.results = [];
   mockSearchState.total = 0;
   mockSearchState.loading = false;
@@ -396,8 +385,8 @@ describe('SearchScreen A–Z rail — screen-level law (M-MOBILE-19 r2 / MAJOR-1
       h.host.tree,
       (el) =>
         el.type === View &&
-        flat(el.props.style).flex === 1 &&
-        flat(el.props.style).flexDirection === 'row'
+        flatStyle(el.props.style).flex === 1 &&
+        flatStyle(el.props.style).flexDirection === 'row'
     );
     expect(rows).toHaveLength(1);
     const kids = (Array.isArray(rows[0].props.children)
@@ -420,7 +409,7 @@ describe('SearchScreen A–Z rail — screen-level law (M-MOBILE-19 r2 / MAJOR-1
 
     const seamRect = railLetterTouchRect();
     for (const l of letters) {
-      const style = flat(l.props.style);
+      const style = flatStyle(l.props.style);
       // Screen-path floor against the LITERAL platform minimum (r1 M2b
       // mutation — minHeight:15 — reddens exactly here):
       expect(style.width).toBeGreaterThanOrEqual(PLATFORM_MIN_TOUCH_PT);
@@ -460,7 +449,7 @@ describe('SearchScreen A–Z rail — screen-level law (M-MOBILE-19 r2 / MAJOR-1
     // margins, and the screen ships neither.
     const rect = railLetterTouchRect();
     for (const l of letters) {
-      const style = flat(l.props.style);
+      const style = flatStyle(l.props.style);
       expect(style.height).toBeUndefined(); // flexible column: pitch == minHeight == rect height
       expect(style.minHeight).toBe(rect.height);
       expect(style.marginTop ?? 0).toBe(0);
@@ -488,14 +477,14 @@ describe('SearchScreen A–Z rail — screen-level law (M-MOBILE-19 r2 / MAJOR-1
     const rail = findEl(h.host.tree, isRailScroll)!;
     // Horizontal slop is unnecessary because the column itself is the
     // minimum width — the same seam output that sizes the letters.
-    expect(flat(rail.props.style).width).toBe(railLetterTouchRect().width);
-    expect(flat(rail.props.style).width).toBe(PLATFORM_MIN_TOUCH_PT);
+    expect(flatStyle(rail.props.style).width).toBe(railLetterTouchRect().width);
+    expect(flatStyle(rail.props.style).width).toBe(PLATFORM_MIN_TOUCH_PT);
   });
 });
 
 describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => {
-  type RenderItem = (info: { item: { id: string } }) => El;
-  const resultsList = (tree: unknown): El => {
+  type RenderItem = (info: { item: MediaItem }) => TreeEl;
+  const resultsList = (tree: unknown): TreeEl => {
     const list = findEl(tree, (el) => el.type === FlatList);
     expect(list).not.toBeNull();
     return list!;
@@ -513,8 +502,8 @@ describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => 
   it('hands MediaCard the UNBOUND onPressItem seam — no per-cell onPress arrow', async () => {
     const h = await bootBrowseWithResults();
     const renderItem = resultsList(h.host.tree).props.renderItem as RenderItem;
-    const a = renderItem({ item: { id: 'm1' } });
-    const b = renderItem({ item: { id: 'm2' } });
+    const a = renderItem({ item: makeMediaItem({ id: 'm1' }) });
+    const b = renderItem({ item: makeMediaItem({ id: 'm2' }) });
 
     expect(a.type).toBe(MediaCardStub);
     expect(a.props.onPress).toBeUndefined();
@@ -526,7 +515,7 @@ describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => 
     // MediaCard prop is Object.is-equal and React.memo bails out.
     h.rerender();
     const again = (resultsList(h.host.tree).props.renderItem as RenderItem)({
-      item: { id: 'm1' },
+      item: makeMediaItem({ id: 'm1' }),
     });
     expect(again.props.onPressItem).toBe(a.props.onPressItem);
   });
@@ -534,9 +523,9 @@ describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => 
   it('routes the unbound handler to MediaDetail for the pressed item', async () => {
     const h = await bootBrowseWithResults();
     const cell = (resultsList(h.host.tree).props.renderItem as RenderItem)({
-      item: { id: 'm1' },
+      item: makeMediaItem({ id: 'm1' }),
     });
-    (cell.props.onPressItem as (item: { id: string }) => void)({ id: 'm42' });
+    (cell.props.onPressItem as (item: MediaItem) => void)(makeMediaItem({ id: 'm42' }));
     expect(mockNavigation.navigate).toHaveBeenCalledWith('MediaDetail', {
       itemId: 'm42',
     });
@@ -566,13 +555,13 @@ describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => 
 describe('SearchScreen filter modal + memoized rail — late-mount law (S-ui-43 / phlix-mobile-ui-074)', () => {
   const SHEET_ONLY_LABEL = 'Genres (comma-separated)'; // lives ONLY in the sheet
 
-  const modalEl = (tree: unknown): El => {
+  const modalEl = (tree: unknown): TreeEl => {
     const modal = findEl(tree, (el) => el.type === Modal);
     expect(modal).not.toBeNull();
     return modal!;
   };
 
-  const filtersButton = (tree: unknown): El => {
+  const filtersButton = (tree: unknown): TreeEl => {
     const btn = findEl(
       tree,
       (el) =>
@@ -590,7 +579,7 @@ describe('SearchScreen filter modal + memoized rail — late-mount law (S-ui-43 
 
   // Rating chips carry no a11y role; the rail letters DO (isRailLetter), so
   // the role check keeps a single-glyph letter like 'G' from shadowing 'PG'.
-  const ratingChip = (tree: unknown, label: string): El => {
+  const ratingChip = (tree: unknown, label: string): TreeEl => {
     const chip = findEl(
       tree,
       (el) =>
@@ -602,7 +591,7 @@ describe('SearchScreen filter modal + memoized rail — late-mount law (S-ui-43 
     return chip!;
   };
 
-  const cancelButton = (tree: unknown): El => {
+  const cancelButton = (tree: unknown): TreeEl => {
     const btn = findEl(
       tree,
       (el) =>

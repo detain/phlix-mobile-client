@@ -30,5 +30,8 @@ module.exports = {
     '!src/**/*.d.ts',
     '!src/**/index.ts',
   ],
-  testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/'],
+  // `src/__tests__/fixtures/` holds shared typed factories/helpers (S-ui-44);
+  // jest's default testMatch collects every *.ts under any __tests__ dir, so
+  // without this the fixtures would run as (failing) empty suites.
+  testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/', '/__tests__/fixtures/'],
 };
