@@ -13,6 +13,10 @@
 // renderer, so the pins hold the three laws each site needed: an accessible
 // NAME on a destructive control, the slop/minHeight arithmetic that reaches
 // 44pt, and button role + selected state on the connection-mode rail.
+//
+// S-ui-14 (phlix-mobile-ui-016): the same floor now pins the seven small
+// controls the MW-102 pass left uncovered — five in ParentalControls and
+// two in the Settings connection-mode rail.
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -96,5 +100,54 @@ describe('skip-pill layer geometry rides the live insets (MOB-29)', () => {
     expect(siteAt).toBeGreaterThan(-1);
     const window = source.slice(siteAt, siteAt + 300);
     expect(window).toContain('{ top: insets.top + 60, right: insets.right + 20 }');
+  });
+});
+
+/**
+ * S-ui-14 (phlix-mobile-ui-016): every style block named below must carry
+ * the 44pt floor itself — `minHeight: 44` on the control, with the ink
+ * centred so the extra hit area is not dead space at the bottom. One
+ * helper, seven call sites, same arithmetic law as the MW-102 pins above.
+ */
+const expectCarries44 = (source: string, styleName: string) => {
+  expect(source).toMatch(new RegExp(`${styleName}: \\{[^}]*minHeight: 44,`, 's'));
+  expect(source).toMatch(
+    new RegExp(`${styleName}: \\{[^}]*justifyContent: 'center',`, 's')
+  );
+};
+
+describe('parental controls rail clears the 44pt floor (S-ui-14)', () => {
+  const source = read('src/screens/ParentalControlsScreen.tsx');
+
+  it('the three section tabs are 44pt rows', () => {
+    expectCarries44(source, 'tab');
+  });
+
+  it('the + Add / Edit section buttons are 44pt', () => {
+    expectCarries44(source, 'addButton');
+  });
+
+  it('the per-schedule Edit button is 44pt', () => {
+    expectCarries44(source, 'editButton');
+  });
+
+  it('the destructive Delete button is 44pt', () => {
+    expectCarries44(source, 'deleteButton');
+  });
+
+  it('the day-of-week picker buttons are 44pt', () => {
+    expectCarries44(source, 'dayButton');
+  });
+});
+
+describe('settings rail controls clear the 44pt floor (S-ui-14)', () => {
+  const source = read('src/screens/SettingsScreen.tsx');
+
+  it('the connection-mode segments are 44pt (match the ServerSwitcher rail)', () => {
+    expectCarries44(source, 'modeOption');
+  });
+
+  it('the hub Sign out button is 44pt', () => {
+    expectCarries44(source, 'hubSignOutButton');
   });
 });

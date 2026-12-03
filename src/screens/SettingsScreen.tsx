@@ -1091,6 +1091,10 @@ const styles = StyleSheet.create({
   hubSignOutButton: {
     paddingHorizontal: 12,
     paddingVertical: 6,
+    // S-ui-14 (phlix-mobile-ui-016): sign-out of the hub is a destructive
+    // mode control — 44pt floor, ink centred.
+    minHeight: 44,
+    justifyContent: 'center',
   },
   hubSignOutText: {
     color: '#dc3545',
@@ -1135,6 +1139,10 @@ const styles = StyleSheet.create({
   modeOption: {
     paddingHorizontal: 12,
     paddingVertical: 6,
+    // S-ui-14 (phlix-mobile-ui-016): match the ServerSwitcher mode-rail
+    // (MW-102) — both segments clear 44pt with centred ink.
+    minHeight: 44,
+    justifyContent: 'center',
     borderRadius: 6,
   },
   modeOptionActive: {

@@ -802,6 +802,10 @@ const styles = StyleSheet.create({
   tab: {
     paddingHorizontal: 16,
     paddingVertical: 12,
+    // S-ui-14 (phlix-mobile-ui-016): tab row must clear the 44pt floor
+    // with the ink centred in the extra hit area.
+    minHeight: 44,
+    justifyContent: 'center',
     marginRight: 4,
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
@@ -839,6 +843,9 @@ const styles = StyleSheet.create({
   addButton: {
     paddingHorizontal: 12,
     paddingVertical: 6,
+    // S-ui-14 (phlix-mobile-ui-016): 44pt floor on the + Add / Edit controls.
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#0066cc',
     borderRadius: 6,
@@ -926,6 +933,9 @@ const styles = StyleSheet.create({
   editButton: {
     paddingHorizontal: 12,
     paddingVertical: 6,
+    // S-ui-14 (phlix-mobile-ui-016): 44pt floor on the per-row Edit control.
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#52525b',
     borderRadius: 6,
@@ -937,6 +947,10 @@ const styles = StyleSheet.create({
   deleteButton: {
     paddingHorizontal: 12,
     paddingVertical: 6,
+    // S-ui-14 (phlix-mobile-ui-016): the destructive control must be the
+    // EASIEST to hit accurately, not the hardest — 44pt floor.
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: 'rgba(239, 68, 68, 0.5)',
     borderRadius: 6,
@@ -995,6 +1009,10 @@ const styles = StyleSheet.create({
   dayButton: {
     paddingHorizontal: 14,
     paddingVertical: 8,
+    // S-ui-14 (phlix-mobile-ui-016): seven day chips in a wrapping row,
+    // each under 40pt before — every one now clears the floor.
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#52525b',
     borderRadius: 6,
