@@ -62,7 +62,11 @@
 // pause-nil kPaused lie reddens both pause tests [2 failed]; moving
 // isExcludedFromBackupKey above moveItem reddens (5) [1 failed]; stripping
 // the didFinish '?? downloadTask.taskDescription' relaunch fallback reddens
-// (4) [1 failed].
+// (4) [1 failed]. r1 addition: neutering the size-gate source at line 622
+// (`let expected = -1`, which disables the gate entirely) reddens (5a)
+// [1 failed] — conviction measured in the r1 replay clone; the reviewer's
+// r1 verdict proved the shape-only pin survived that mutation, so the pin
+// now names the source property verbatim.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -258,6 +262,15 @@ describe('PhlixDownloader.swift — honest completion + backup exclusion (S-nati
     expect(finish).toContain('(200...299).contains(status)');
     expect(finish).toContain('attributesOfItem(atPath: location.path)');
     expect(finish).toContain('guard size > 0, expected == 0 || size == expected');
+    // The SOURCE of `expected` is part of the law: a stale JS hint, a
+    // hardcoded constant, or a wrong property silently kills the size gate
+    // and revives the completion-lie class this leg exists to prevent.
+    // countOfBytesExpectedToReceive is the real Foundation task property
+    // (the S-native-09 crown correction swapped out the nonexistent
+    // ...ExpectedToWrite name) and tracks the full lifetime size across
+    // resume stitches, so the equality check above only means anything
+    // while it stays sourced here.
+    expect(finish).toContain('let expected = max(0, downloadTask.countOfBytesExpectedToReceive)');
     // Ordering is the whole law: gate first, move second.
     const statusGate = finish.indexOf('(200...299).contains(status)');
     const sizeGate = finish.indexOf('guard size > 0');
