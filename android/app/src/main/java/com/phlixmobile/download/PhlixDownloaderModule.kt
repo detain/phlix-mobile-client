@@ -16,6 +16,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -37,6 +38,10 @@ class PhlixDownloaderModule(
         private const val EVENT_ERROR = "PhlixDownloadError"
         private const val EVENT_PAUSED = "PhlixDownloadPaused"
         private const val PROGRESS_THROTTLE_BYTES = 512 * 1024L
+        // phlix-mobile-native-003: the single-range response form
+        // "bytes <start>-<end>/<total>" (total may be *). Parsed only to
+        // honour/measure a resume — never to fabricate one.
+        private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)")
     }
 
     override fun getName(): String = "PhlixDownloader"
@@ -136,6 +141,21 @@ class PhlixDownloaderModule(
             return
         }
 
+        // phlix-mobile-native-004: validate the URL on the caller thread,
+        // BEFORE the bare thread{} below exists. OkHttp's builder throws
+        // IllegalArgumentException (NOT an IOException) for a non-http(s)
+        // scheme or an unparsable URL, and an uncaught exception on a plain
+        // Kotlin thread reaches the default handler — which kills the app
+        // process. A bad URL is therefore a refused task, same shape as the
+        // 036 path guard: an EVENT_ERROR contract, no control registered.
+        // toHttpUrlOrNull folds the IllegalArgumentException into null
+        // (okhttp3.HttpUrl.Companion, OkHttp 4.x).
+        val httpUrl = url.toHttpUrlOrNull()
+        if (httpUrl == null) {
+            finishError(taskId, "Download rejected: not a valid http(s) URL")
+            return
+        }
+
         // Replace any prior control for this taskId.
         controls[taskId]?.cancelled = true
         val control = Control().apply { downloadedBytes = resumeOffset.toLong() }
@@ -146,9 +166,18 @@ class PhlixDownloaderModule(
                 // `dest` is the validated canonical file from above — the
                 // writer touches nothing that did not contain first.
                 dest.parentFile?.mkdirs()
-                val offset = if (resumeOffset.toLong() > 0 && dest.exists()) dest.length() else 0L
+                // phlix-mobile-native-002: the stream NEVER writes the final
+                // path in place. Bytes land on `<dest>.part`; a file at the
+                // real name appears only via the validated atomic rename at
+                // completion. A crash mid-stream leaves a resumable .part,
+                // never a half-written "downloaded" file.
+                val part = File(dest.path + ".part")
+                // The store treats resumeOffset as "already downloaded";
+                // trust the on-disk .part length for where to continue
+                // writing (the final path is not a resume source anymore).
+                var offset = if (resumeOffset.toLong() > 0 && part.exists()) part.length() else 0L
 
-                val builder = Request.Builder().url(url)
+                val builder = Request.Builder().url(httpUrl)
                 if (offset > 0) {
                     builder.header("Range", "bytes=$offset-")
                 }
@@ -162,10 +191,37 @@ class PhlixDownloaderModule(
                         finishError(taskId, "Empty response body")
                         return@thread
                     }
+                    // phlix-mobile-native-003: the resume arm is trusted ONLY
+                    // when the server actually honored the Range — a 206 whose
+                    // Content-Range starts at exactly our offset. A 200 carries
+                    // the whole representation again: restart from 0 and let
+                    // the body rewrite from the top (setLength truncates any
+                    // stale .part tail). A 206 for some OTHER range is bytes
+                    // that fit nowhere honest — fail closed rather than seek
+                    // into corruption and inflate the total.
+                    val contentRange = response.header("Content-Range")
+                    if (offset > 0L) {
+                        val resumeValid = response.code == 206 &&
+                            contentRangeStartsAt(contentRange, offset)
+                        if (!resumeValid) {
+                            if (response.code == 206) {
+                                finishError(
+                                    taskId,
+                                    "Server returned a content range we did not ask for"
+                                )
+                                return@thread
+                            }
+                            offset = 0L
+                        }
+                    }
                     val bodyLength = body.contentLength()
-                    // Total = (bytes already on disk) + (bytes the server will send).
+                    val rangeTotal = contentRangeTotal(contentRange)
+                    // Total = the caller's hint when it has one; else the
+                    // server-declared full-entity length (Content-Range);
+                    // else (bytes already validly on disk) + (bytes sent).
                     val totalBytes = when {
                         totalBytesHint.toLong() > 0 -> totalBytesHint.toLong()
+                        rangeTotal > 0 -> rangeTotal
                         bodyLength > 0 -> offset + bodyLength
                         else -> 0L
                     }
@@ -174,7 +230,11 @@ class PhlixDownloaderModule(
                     control.downloadedBytes = written
                     var lastEmitted = written
 
-                    RandomAccessFile(dest, "rw").use { raf ->
+                    RandomAccessFile(part, "rw").use { raf ->
+                        // Discard any bytes past the (validated) resume point
+                        // — stale tail from a previous attempt must not ride
+                        // into the published file.
+                        raf.setLength(offset)
                         raf.seek(offset)
                         body.byteStream().use { input ->
                             val buffer = ByteArray(64 * 1024)
@@ -207,6 +267,28 @@ class PhlixDownloaderModule(
                         }
                     }
 
+                    // phlix-mobile-native-002: EOF is not completion.
+                    // COMPLETE requires the byte count to validate against
+                    // the known total; a shortfall (truncated stream,
+                    // mismatched Range bookkeeping) is an honest EVENT_ERROR.
+                    // totalBytes <= 0 means the total was genuinely unknown
+                    // (no hint, no length, chunked) — the only case that may
+                    // complete unvalidated. The .part STAYS on disk for a
+                    // later resume; orphan cleanup is the cancel/delete lane.
+                    val validated = totalBytes <= 0L || written == totalBytes
+                    if (!validated) {
+                        finishError(taskId, "Incomplete download: $written of $totalBytes bytes")
+                        return@thread
+                    }
+
+                    // phlix-mobile-native-002: atomic publish — rename(2)
+                    // within one private directory is atomic on Android, so
+                    // the final path is whole-or-absent at every moment.
+                    if (!part.renameTo(dest)) {
+                        finishError(taskId, "Could not publish download file")
+                        return@thread
+                    }
+
                     controls.remove(taskId)
                     emit(EVENT_PROGRESS, Arguments.createMap().apply {
                         putString("taskId", taskId)
@@ -218,12 +300,34 @@ class PhlixDownloaderModule(
                         putString("localPath", localPath)
                     })
                 }
-            } catch (e: IOException) {
+            } catch (e: Throwable) {
+                // phlix-mobile-native-004: the sole catch used to be
+                // IOException; any RuntimeException or Error on this bare
+                // thread{} reached Kotlin's default handler and killed the
+                // app process. Every escape now lands as an EVENT_ERROR task
+                // failure the JS lane can show. Cancel/pause stay silent
+                // lanes (JS owns their UX, the control flags prove intent).
                 if (controls[taskId]?.cancelled != true && controls[taskId]?.paused != true) {
                     finishError(taskId, e.message ?: "Download failed")
                 }
             }
         }
+    }
+
+    // phlix-mobile-native-003: a resume is honoured only when the server
+    // said 206 AND the declared range starts exactly at the offset we
+    // asked to continue from. Group 1 is the range start.
+    private fun contentRangeStartsAt(header: String?, offset: Long): Boolean {
+        val match = header?.let { CONTENT_RANGE.matchEntire(it) } ?: return false
+        val start = match.groupValues[1].toLongOrNull() ?: return false
+        return start == offset
+    }
+
+    // Full-entity length from the Content-Range `/<total>` field; -1 when
+    // the header is absent, malformed, or the total is unknown (`*`).
+    private fun contentRangeTotal(header: String?): Long {
+        val match = header?.let { CONTENT_RANGE.matchEntire(it) } ?: return -1L
+        return match.groupValues[3].toLongOrNull() ?: -1L
     }
 
     private fun finishError(taskId: String, message: String) {
