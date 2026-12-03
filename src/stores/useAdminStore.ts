@@ -37,6 +37,19 @@ import type {
   LogFile,
   LogTail,
   FsListing,
+  RelayHealth,
+  NetworkHealth,
+  ActiveStream,
+  MaintenanceTaskEntry,
+  MaintenanceJob,
+  MaintenanceActionResult,
+  MetricsSnapshot,
+  MetricsHistoryBucket,
+  LiveConnection,
+  RouteStat,
+  RelayStatus,
+  RelayToggleResult,
+  RelayPingResult,
 } from '../types/admin';
 import type {
   CreateUserResult,
@@ -116,6 +129,36 @@ interface AdminState {
   // pick mode, read + cleared by AdminLibraries to append to its paths input.
   fsPickedPath: string | null;
 
+  // Health (S-mobile-once-37)
+  relayHealth: RelayHealth | null;
+  networkHealth: NetworkHealth | null;
+  healthLoading: boolean;
+  healthError: string | null;
+
+  // Active streams (S-mobile-once-37) — per-profile view
+  activeStreams: ActiveStream[];
+  activeStreamsLoading: boolean;
+  activeStreamsError: string | null;
+
+  // Maintenance (S-mobile-once-37)
+  maintenanceTasks: MaintenanceTaskEntry[];
+  maintenanceJobs: MaintenanceJob[];
+  maintenanceLoading: boolean;
+  maintenanceError: string | null;
+
+  // Metrics (S-mobile-once-37)
+  metricsSnapshot: MetricsSnapshot | null;
+  metricsHistory: MetricsHistoryBucket[];
+  metricsConnections: LiveConnection[];
+  metricsRoutes: RouteStat[];
+  metricsLoading: boolean;
+  metricsError: string | null;
+
+  // Relay control (S-mobile-once-37)
+  relayStatus: RelayStatus | null;
+  relayStatusLoading: boolean;
+  relayStatusError: string | null;
+
   // Dashboard actions
   loadDashboard: () => Promise<void>;
 
@@ -190,6 +233,34 @@ interface AdminState {
   browseFs: (path?: string) => Promise<void>;
   setFsPickedPath: (path: string) => void;
   clearFsPickedPath: () => void;
+
+  // Health actions (S-mobile-once-37)
+  loadHealth: () => Promise<void>;
+
+  // Active streams actions (S-mobile-once-37)
+  loadActiveStreams: (profileId: string) => Promise<void>;
+
+  // Maintenance actions (S-mobile-once-37) — loaders swallow, run* rethrow
+  loadMaintenanceTasks: () => Promise<void>;
+  loadMaintenanceJobs: (limit?: number, task?: string) => Promise<void>;
+  runMaintenanceAction: (
+    action: () => Promise<MaintenanceActionResult>,
+    fallback: string
+  ) => Promise<MaintenanceActionResult>;
+  runStorageSnapshot: () => Promise<MaintenanceActionResult>;
+  runReapScanJobs: (olderThanSeconds?: number) => Promise<MaintenanceActionResult>;
+  runReapTranscodeJobs: (olderThanSeconds?: number) => Promise<MaintenanceActionResult>;
+  runCleanupOrphanedStats: (limit?: number) => Promise<MaintenanceActionResult>;
+  runDedupePaths: (input?: { apply?: boolean; batch_size?: number }) => Promise<MaintenanceActionResult>;
+
+  // Metrics actions (S-mobile-once-37)
+  loadMetrics: () => Promise<void>;
+
+  // Relay control actions (S-mobile-once-37) — ping/toggle rethrow
+  loadRelayStatus: () => Promise<void>;
+  enableRelay: () => Promise<RelayToggleResult>;
+  disableRelay: () => Promise<RelayToggleResult>;
+  pingRelay: () => Promise<RelayPingResult>;
 }
 
 export const useAdminStore = create<AdminState>((set, get) => ({
@@ -242,6 +313,31 @@ export const useAdminStore = create<AdminState>((set, get) => ({
   fsLoading: false,
   fsError: null,
   fsPickedPath: null,
+
+  relayHealth: null,
+  networkHealth: null,
+  healthLoading: false,
+  healthError: null,
+
+  activeStreams: [],
+  activeStreamsLoading: false,
+  activeStreamsError: null,
+
+  maintenanceTasks: [],
+  maintenanceJobs: [],
+  maintenanceLoading: false,
+  maintenanceError: null,
+
+  metricsSnapshot: null,
+  metricsHistory: [],
+  metricsConnections: [],
+  metricsRoutes: [],
+  metricsLoading: false,
+  metricsError: null,
+
+  relayStatus: null,
+  relayStatusLoading: false,
+  relayStatusError: null,
 
   // ── Dashboard ──
   loadDashboard: async () => {
@@ -843,4 +939,180 @@ export const useAdminStore = create<AdminState>((set, get) => ({
   setFsPickedPath: (path: string) => set({ fsPickedPath: path }),
 
   clearFsPickedPath: () => set({ fsPickedPath: null }),
+
+  // ── Health (S-mobile-once-37) ──
+  loadHealth: async () => {
+    set({ healthLoading: true, healthError: null });
+    try {
+      const [relayHealth, networkHealth] = await Promise.all([
+        adminManager.getRelayHealth(),
+        adminManager.getNetworkHealth(),
+      ]);
+      set({ relayHealth, networkHealth, healthLoading: false });
+    } catch (error) {
+      set({
+        healthError: apiErrorMessage(error, 'Failed to load server health'),
+        healthLoading: false,
+      });
+    }
+  },
+
+  // ── Active streams (S-mobile-once-37) ──
+  loadActiveStreams: async (profileId: string) => {
+    set({ activeStreamsLoading: true, activeStreamsError: null });
+    try {
+      const res = await adminManager.getActiveStreams(profileId);
+      set({ activeStreams: res.active_streams, activeStreamsLoading: false });
+    } catch (error) {
+      set({
+        activeStreamsError: apiErrorMessage(error, 'Failed to load active streams'),
+        activeStreamsLoading: false,
+      });
+    }
+  },
+
+  // ── Maintenance (S-mobile-once-37) ──
+  loadMaintenanceTasks: async () => {
+    set({ maintenanceLoading: true, maintenanceError: null });
+    try {
+      const maintenanceTasks = await adminManager.getMaintenanceTasks();
+      set({ maintenanceTasks, maintenanceLoading: false });
+    } catch (error) {
+      set({
+        maintenanceError: apiErrorMessage(error, 'Failed to load maintenance tasks'),
+        maintenanceLoading: false,
+      });
+    }
+  },
+
+  loadMaintenanceJobs: async (limit?: number, task?: string) => {
+    set({ maintenanceLoading: true, maintenanceError: null });
+    try {
+      const maintenanceJobs = await adminManager.getMaintenanceJobs(limit, task);
+      set({ maintenanceJobs, maintenanceLoading: false });
+    } catch (error) {
+      set({
+        maintenanceError: apiErrorMessage(error, 'Failed to load maintenance jobs'),
+        maintenanceLoading: false,
+      });
+    }
+  },
+
+  // Shared runner for the five quick actions: clear error, fire, surface
+  // failures via maintenanceError AND rethrow (mutator law), then refresh the
+  // job list so queued runs become visible without a manual reload.
+  runMaintenanceAction: async (
+    action: () => Promise<MaintenanceActionResult>,
+    fallback: string
+  ): Promise<MaintenanceActionResult> => {
+    set({ maintenanceError: null });
+    try {
+      const result = await action();
+      await get().loadMaintenanceJobs();
+      return result;
+    } catch (error) {
+      set({ maintenanceError: apiErrorMessage(error, fallback) });
+      throw error;
+    }
+  },
+
+  runStorageSnapshot: async () =>
+    get().runMaintenanceAction(
+      () => adminManager.runStorageSnapshot(),
+      'Failed to queue storage snapshot'
+    ),
+
+  runReapScanJobs: async (olderThanSeconds?: number) =>
+    get().runMaintenanceAction(
+      () => adminManager.runReapScanJobs(olderThanSeconds),
+      'Failed to reap scan jobs'
+    ),
+
+  runReapTranscodeJobs: async (olderThanSeconds?: number) =>
+    get().runMaintenanceAction(
+      () => adminManager.runReapTranscodeJobs(olderThanSeconds),
+      'Failed to reap transcode jobs'
+    ),
+
+  runCleanupOrphanedStats: async (limit?: number) =>
+    get().runMaintenanceAction(
+      () => adminManager.runCleanupOrphanedStats(limit),
+      'Failed to clean up orphaned stats'
+    ),
+
+  runDedupePaths: async (input?: { apply?: boolean; batch_size?: number }) =>
+    get().runMaintenanceAction(
+      () => adminManager.dedupePaths(input),
+      'Failed to queue path dedupe'
+    ),
+
+  // ── Metrics (S-mobile-once-37) ──
+  loadMetrics: async () => {
+    set({ metricsLoading: true, metricsError: null });
+    try {
+      const [metricsSnapshot, metricsHistory, metricsConnections, metricsRoutes] =
+        await Promise.all([
+          adminManager.getMetricsSnapshot(),
+          adminManager.getMetricsHistory(),
+          adminManager.getMetricsConnections(),
+          adminManager.getMetricsRoutes(),
+        ]);
+      set({ metricsSnapshot, metricsHistory, metricsConnections, metricsRoutes, metricsLoading: false });
+    } catch (error) {
+      set({
+        metricsError: apiErrorMessage(error, 'Failed to load metrics'),
+        metricsLoading: false,
+      });
+    }
+  },
+
+  // ── Relay control (S-mobile-once-37) ──
+  loadRelayStatus: async () => {
+    set({ relayStatusLoading: true, relayStatusError: null });
+    try {
+      const relayStatus = await adminManager.getRelayStatus();
+      set({ relayStatus, relayStatusLoading: false });
+    } catch (error) {
+      set({
+        relayStatusError: apiErrorMessage(error, 'Failed to load relay status'),
+        relayStatusLoading: false,
+      });
+    }
+  },
+
+  enableRelay: async () => {
+    set({ relayStatusError: null });
+    try {
+      const result = await adminManager.enableRelay();
+      await get().loadRelayStatus();
+      return result;
+    } catch (error) {
+      set({ relayStatusError: apiErrorMessage(error, 'Failed to enable relay') });
+      throw error;
+    }
+  },
+
+  disableRelay: async () => {
+    set({ relayStatusError: null });
+    try {
+      const result = await adminManager.disableRelay();
+      await get().loadRelayStatus();
+      return result;
+    } catch (error) {
+      set({ relayStatusError: apiErrorMessage(error, 'Failed to disable relay') });
+      throw error;
+    }
+  },
+
+  // A down relay answers 409 and the api client rejects it: callers see a
+  // thrown error whose message is the server's, plus relayStatusError set.
+  pingRelay: async () => {
+    set({ relayStatusError: null });
+    try {
+      return await adminManager.pingRelay();
+    } catch (error) {
+      set({ relayStatusError: apiErrorMessage(error, 'Relay ping failed') });
+      throw error;
+    }
+  },
 }));

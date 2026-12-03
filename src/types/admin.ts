@@ -326,3 +326,235 @@ export interface FsListing {
   parent: string | null;
   entries: FsEntry[];
 }
+
+// ── Health (admin parity slice S-mobile-once-37) — `HealthController` ──
+//
+// BARE payloads (no success/data envelope); server shapes are camelCase here
+// (they read worker-shared state, not DB rows), unlike the snake_case
+// maintenance/metrics payloads below.
+
+/** The `relay` block of `GET /health/relay` (worker-shared relay snapshot). */
+export interface RelayHealthSnapshot {
+  connected: boolean;
+  active: boolean;
+  reconnectAttempts: number;
+  lastDisconnectTime: string | null;
+  activeSessions: number;
+  lastConnectError: string | null;
+  lastConnectErrorAt: string | null;
+  stale: boolean;
+}
+
+/** The `hub` block of `GET /health/relay` (hub-side enrollment/heartbeat view). */
+export interface RelayHubHealth {
+  lastSuccessfulHeartbeat: string | null;
+  consecutiveFailures: number;
+  lastLatencyMs: number | null;
+  stale: boolean;
+  isEnrolled: boolean;
+  enrollmentExpiresAt: string | null;
+}
+
+/** Body of `GET /health/relay`. */
+export interface RelayHealth {
+  relay: RelayHealthSnapshot;
+  hub: RelayHubHealth;
+}
+
+/** `GET /health/network` status ladder: <100ms healthy, <=500ms degraded, else offline. */
+export type NetworkStatus = 'healthy' | 'degraded' | 'offline';
+
+/** Body of `GET /health/network` (`stale`/`error` only on the not-measured arms). */
+export interface NetworkHealth {
+  latencyMs: number | null;
+  status: NetworkStatus;
+  measuredAt: string;
+  stale?: boolean;
+  error?: string;
+}
+
+// ── Active streams (S-mobile-once-37) — `StreamLimitController` (admin group) ──
+//
+// BARE payload; snake_case DB rows verbatim.
+
+/** One live stream row from `GET /admin/profiles/{id}/active-streams`. */
+export interface ActiveStream {
+  id: number;
+  profile_id: string;
+  device_id: string;
+  session_id: string;
+  started_at: string;
+  last_heartbeat_at: string;
+  /** Server default `'direct'`; transcode arms vary by deployment. */
+  stream_type: string;
+}
+
+/** Body of `GET /admin/profiles/{id}/active-streams`. */
+export interface ActiveStreamsResponse {
+  active_streams: ActiveStream[];
+  count: number;
+}
+
+// ── Maintenance (S-mobile-once-37) — `MaintenanceController` ──
+//
+// Lists are ENVELOPED `{success, data, count}`; a single job is
+// `{success, data}`; actions answer with `{success, task, mode, ...}`.
+
+/** Execution mode declared by the server task catalogue. */
+export type MaintenanceMode = 'sync' | 'queued';
+
+/** One entry of `GET /admin/maintenance/tasks` (the quick-action catalogue). */
+export interface MaintenanceTaskEntry {
+  task: string;
+  mode: MaintenanceMode;
+  label: string;
+  description: string;
+  destructive: boolean;
+}
+
+/** Job lifecycle: queued → running → completed | failed. */
+export type MaintenanceJobStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+/**
+ * A maintenance job row (`decodeRow`). `id` is a server minted UUID string.
+ * `params` is `{}`-or-`[]` on the wire for an empty parameter set (PHP
+ * json_decode assoc quirk) — never dereference an index blindly.
+ */
+export interface MaintenanceJob {
+  id: string;
+  task: string;
+  status: MaintenanceJobStatus;
+  params: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  requested_by: string | null;
+  queued_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+/** Response of a SYNC quick action (`mode: 'sync'`, 200). */
+export interface MaintenanceSyncResult {
+  success: boolean;
+  task: string;
+  mode: 'sync';
+  data: Record<string, unknown>;
+}
+
+/**
+ * Response of a QUEUED quick action — 202 when a job was created, 200 when
+ * one was already pending; `created` carries the distinction.
+ */
+export interface MaintenanceQueuedResult {
+  success: boolean;
+  task: string;
+  mode: 'queued';
+  created: boolean;
+  data: { job: MaintenanceJob };
+}
+
+/** Union returned by every `POST /admin/maintenance/*` quick action. */
+export type MaintenanceActionResult = MaintenanceSyncResult | MaintenanceQueuedResult;
+
+// ── Metrics (S-mobile-once-37) — `MetricsController` ──
+//
+// ENVELOPED `{success, data}` (list OR object — NO count); rows are snake_case.
+
+/** Current-window aggregate from `GET /admin/metrics/snapshot`. */
+export interface MetricsSnapshot {
+  bytes_in_per_sec: number;
+  bytes_out_per_sec: number;
+  active_connections: number;
+  requests_per_sec: number;
+  error_rate: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+}
+
+/** One time-series bucket from `GET /admin/metrics/history`. */
+export interface MetricsHistoryBucket {
+  bucket: string;
+  bytes_in: number;
+  bytes_out: number;
+  requests: number;
+  errors: number;
+  p50_ms: number;
+  p95_ms: number;
+}
+
+/**
+ * One live connection from `GET /admin/metrics/connections` (rows newer than
+ * the TTL, busiest first). Key is `connection_id` on the wire (the
+ * controller docblock's `id` is stale — repository `decode`-list governs).
+ */
+export interface LiveConnection {
+  connection_id: string;
+  kind: string;
+  user_id: string | null;
+  remote_ip: string | null;
+  session_id: string | null;
+  media_item_id: string | null;
+  bytes_in: number;
+  bytes_out: number;
+  bytes_in_rate: number;
+  bytes_out_rate: number;
+  opened_at: string;
+  last_seen_at: string;
+}
+
+/** One route row from `GET /admin/metrics/routes` (wire keys `avg_ms`/`max_ms`). */
+export interface RouteStat {
+  method: string;
+  route: string;
+  request_count: number;
+  error_count: number;
+  avg_ms: number;
+  max_ms: number;
+}
+
+// ── Relay control (S-mobile-once-37) — `AdminHubController` ──
+//
+// BARE payloads; camelCase worker-shared state (NOT DB rows).
+
+/** Body of `GET /admin/remote/relay/status`. */
+export interface RelayStatus {
+  connected: boolean;
+  active: boolean;
+  reconnectAttempts: number;
+  activeSessions: number;
+  lastDisconnectTime: string | null;
+  lastConnectError: string | null;
+  lastConnectErrorAt: string | null;
+  disabled: boolean;
+  enrolled: boolean;
+  stale: boolean;
+  updatedAt: string | null;
+  /** Reserved on the wire (always null server-side today). */
+  endpoint: string | null;
+  establishedAt: string | null;
+}
+
+/** Body of `POST /admin/remote/relay/enable` | `.../disable`. */
+export interface RelayToggleResult {
+  success: boolean;
+  disabled: boolean;
+  enrolled: boolean;
+  takesEffectOnReload: boolean;
+  message: string;
+}
+
+/**
+ * Body of `POST /admin/remote/relay/ping` on the 200 arm; the 409 arm
+ * (`{success:false, connected:false, ...}`) never reaches this type because
+ * the api client rejects non-2xx as an error.
+ */
+export interface RelayPingResult {
+  success: boolean;
+  connected: boolean;
+  active: boolean;
+  latencyMs: number | null;
+  lastHeartbeatAt: string | null;
+  heartbeatStale: boolean;
+  latencySource: 'persisted';
+}

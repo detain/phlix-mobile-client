@@ -769,3 +769,339 @@ describe('AdminManager', () => {
     expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/fs/browse', undefined);
   });
 });
+
+// ── Admin parity slice (S-mobile-once-37) ──────────────────────────────────
+
+describe('AdminManager health (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('getRelayHealth GETs /health/relay and returns the bare payload', async () => {
+    const body = {
+      relay: {
+        connected: true,
+        active: true,
+        reconnectAttempts: 0,
+        lastDisconnectTime: null,
+        activeSessions: 2,
+        lastConnectError: null,
+        lastConnectErrorAt: null,
+        stale: false,
+      },
+      hub: {
+        lastSuccessfulHeartbeat: '2026-12-03T00:00:00Z',
+        consecutiveFailures: 0,
+        lastLatencyMs: 12.5,
+        stale: false,
+        isEnrolled: true,
+        enrollmentExpiresAt: null,
+      },
+    };
+    mockedClient.get.mockResolvedValue(body);
+
+    await expect(adminManager.getRelayHealth()).resolves.toEqual(body);
+    expect(mockedClient.get).toHaveBeenCalledWith('/health/relay');
+  });
+
+  it('getNetworkHealth GETs /health/network and returns the bare payload', async () => {
+    const body = { latencyMs: 42, status: 'healthy', measuredAt: '2026-12-03T00:00:00Z' };
+    mockedClient.get.mockResolvedValue(body);
+
+    await expect(adminManager.getNetworkHealth()).resolves.toEqual(body);
+    expect(mockedClient.get).toHaveBeenCalledWith('/health/network');
+  });
+
+  it('getActiveStreams encodes the profile id and returns the bare rows', async () => {
+    const body = {
+      active_streams: [
+        {
+          id: 7,
+          profile_id: 'p/1',
+          device_id: 'dev-1',
+          session_id: 's-1',
+          started_at: '2026-12-03T00:00:00Z',
+          last_heartbeat_at: '2026-12-03T00:00:05Z',
+          stream_type: 'direct',
+        },
+      ],
+      count: 1,
+    };
+    mockedClient.get.mockResolvedValue(body);
+
+    await expect(adminManager.getActiveStreams('p/1')).resolves.toEqual(body);
+    expect(mockedClient.get).toHaveBeenCalledWith('/admin/profiles/p%2F1/active-streams');
+  });
+});
+
+describe('AdminManager maintenance (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const job = {
+    id: '3f2a9b1e-0000-4000-8000-000000000001',
+    task: 'storage-snapshot',
+    status: 'queued',
+    params: [],
+    result: null,
+    error: null,
+    requested_by: 'admin-1',
+    queued_at: '2026-12-03T00:00:00Z',
+    started_at: null,
+    completed_at: null,
+  };
+
+  it('getMaintenanceTasks unwraps the {success,data,count} catalogue', async () => {
+    const entry = {
+      task: 'storage-snapshot',
+      mode: 'queued',
+      label: 'Record storage snapshot now',
+      description: 'Measure per-bucket disk usage.',
+      destructive: false,
+    };
+    mockedClient.get.mockResolvedValue({ success: true, data: [entry], count: 1 });
+
+    await expect(adminManager.getMaintenanceTasks()).resolves.toEqual([entry]);
+    expect(mockedClient.get).toHaveBeenCalledWith('/admin/maintenance/tasks');
+  });
+
+  it('getMaintenanceJobs forwards limit/task and omits empty params', async () => {
+    mockedClient.get.mockResolvedValue({ success: true, data: [job], count: 1 });
+
+    await adminManager.getMaintenanceJobs(50, 'reap-scan-jobs');
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/maintenance/jobs', {
+      limit: 50,
+      task: 'reap-scan-jobs',
+    });
+
+    await adminManager.getMaintenanceJobs(10);
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/maintenance/jobs', { limit: 10 });
+
+    await adminManager.getMaintenanceJobs();
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/maintenance/jobs', undefined);
+  });
+
+  it('getMaintenanceJob unwraps {success,data} and encodes the id', async () => {
+    mockedClient.get.mockResolvedValue({ success: true, data: job });
+
+    await expect(adminManager.getMaintenanceJob('a b')).resolves.toEqual(job);
+    expect(mockedClient.get).toHaveBeenCalledWith(
+      '/admin/maintenance/jobs/a%20b'
+    );
+  });
+
+  it('sync quick actions POST their path with an omitted/typed body', async () => {
+    const syncResult = { success: true, task: 'reap-scan-jobs', mode: 'sync', data: { reaped: 2 } };
+    mockedClient.post.mockResolvedValue(syncResult);
+
+    await expect(adminManager.runReapScanJobs()).resolves.toEqual(syncResult);
+    expect(mockedClient.post).toHaveBeenLastCalledWith(
+      '/admin/maintenance/reap-scan-jobs',
+      undefined
+    );
+
+    await adminManager.runReapScanJobs(3600);
+    expect(mockedClient.post).toHaveBeenLastCalledWith(
+      '/admin/maintenance/reap-scan-jobs',
+      { older_than_seconds: 3600 }
+    );
+
+    await adminManager.runCleanupOrphanedStats(500);
+    expect(mockedClient.post).toHaveBeenLastCalledWith(
+      '/admin/maintenance/cleanup-orphaned-stats',
+      { limit: 500 }
+    );
+
+    await adminManager.runCleanupOrphanedStats();
+    expect(mockedClient.post).toHaveBeenLastCalledWith(
+      '/admin/maintenance/cleanup-orphaned-stats',
+      undefined
+    );
+  });
+
+  it('queued quick actions POST bare / preview bodies', async () => {
+    const queued = {
+      success: true,
+      task: 'storage-snapshot',
+      mode: 'queued',
+      created: true,
+      data: { job },
+    };
+    mockedClient.post.mockResolvedValue(queued);
+
+    await expect(adminManager.runStorageSnapshot()).resolves.toEqual(queued);
+    expect(mockedClient.post).toHaveBeenLastCalledWith(
+      '/admin/maintenance/storage-snapshot'
+    );
+
+    const dedupe = { ...queued, task: 'dedupe-paths', created: false };
+    mockedClient.post.mockResolvedValue(dedupe);
+    await expect(adminManager.dedupePaths({ apply: false })).resolves.toEqual(dedupe);
+    expect(mockedClient.post).toHaveBeenLastCalledWith('/admin/maintenance/dedupe-paths', {
+      apply: false,
+    });
+
+    await adminManager.dedupePaths();
+    expect(mockedClient.post).toHaveBeenLastCalledWith(
+      '/admin/maintenance/dedupe-paths',
+      undefined
+    );
+  });
+});
+
+describe('AdminManager metrics (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('getMetricsSnapshot unwraps data and forwards the window', async () => {
+    const snap = {
+      bytes_in_per_sec: 1.5,
+      bytes_out_per_sec: 2.5,
+      active_connections: 3,
+      requests_per_sec: 0.5,
+      error_rate: 0.01,
+      p50_ms: 4,
+      p95_ms: 12,
+      p99_ms: 40,
+    };
+    mockedClient.get.mockResolvedValue({ success: true, data: snap });
+
+    await expect(adminManager.getMetricsSnapshot()).resolves.toEqual(snap);
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/metrics/snapshot', undefined);
+
+    await adminManager.getMetricsSnapshot(120);
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/metrics/snapshot', {
+      window: 120,
+    });
+  });
+
+  it('getMetricsHistory maps resolution→`resolution` param and unwraps the array', async () => {
+    const bucket = {
+      bucket: '2026-12-03T00:00:00',
+      bytes_in: 10,
+      bytes_out: 20,
+      requests: 5,
+      errors: 0,
+      p50_ms: 3,
+      p95_ms: 9,
+    };
+    mockedClient.get.mockResolvedValue({ success: true, data: [bucket] });
+
+    await expect(adminManager.getMetricsHistory(30, 300)).resolves.toEqual([bucket]);
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/metrics/history', {
+      minutes: 30,
+      resolution: 300,
+    });
+
+    await adminManager.getMetricsHistory();
+    expect(mockedClient.get).toHaveBeenLastCalledWith('/admin/metrics/history', undefined);
+  });
+
+  it('getMetricsConnections forwards ttl and unwraps rows', async () => {
+    const rows = [
+      {
+        connection_id: 'c-1',
+        kind: 'websocket',
+        user_id: null,
+        remote_ip: '10.0.0.2',
+        session_id: null,
+        media_item_id: null,
+        bytes_in: 1,
+        bytes_out: 2,
+        bytes_in_rate: 3,
+        bytes_out_rate: 4,
+        opened_at: 'x',
+        last_seen_at: 'y',
+      },
+    ];
+    mockedClient.get.mockResolvedValue({ success: true, data: rows });
+
+    await expect(adminManager.getMetricsConnections(20)).resolves.toEqual(rows);
+    expect(mockedClient.get).toHaveBeenCalledWith('/admin/metrics/connections', { ttl: 20 });
+  });
+
+  it('getMetricsRoutes forwards minutes/limit and unwraps rows (avg_ms/max_ms keys)', async () => {
+    const rows = [
+      {
+        method: 'GET',
+        route: '/api/v1/media',
+        request_count: 10,
+        error_count: 1,
+        avg_ms: 5,
+        max_ms: 50,
+      },
+    ];
+    mockedClient.get.mockResolvedValue({ success: true, data: rows });
+
+    await expect(adminManager.getMetricsRoutes(15, 10)).resolves.toEqual(rows);
+    expect(mockedClient.get).toHaveBeenCalledWith('/admin/metrics/routes', {
+      minutes: 15,
+      limit: 10,
+    });
+  });
+});
+
+describe('AdminManager relay control (S-mobile-once-37)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('getRelayStatus GETs the status surface bare', async () => {
+    const body = {
+      connected: true,
+      active: false,
+      reconnectAttempts: 1,
+      activeSessions: 0,
+      lastDisconnectTime: null,
+      lastConnectError: null,
+      lastConnectErrorAt: null,
+      disabled: false,
+      enrolled: true,
+      stale: false,
+      updatedAt: '2026-12-03T00:00:00Z',
+      endpoint: null,
+      establishedAt: null,
+    };
+    mockedClient.get.mockResolvedValue(body);
+
+    await expect(adminManager.getRelayStatus()).resolves.toEqual(body);
+    expect(mockedClient.get).toHaveBeenCalledWith('/admin/remote/relay/status');
+  });
+
+  it('enableRelay/disableRelay POST their toggles', async () => {
+    const toggled = {
+      success: true,
+      disabled: false,
+      enrolled: true,
+      takesEffectOnReload: true,
+      message: 'Relay enabled.',
+    };
+    mockedClient.post.mockResolvedValue(toggled);
+
+    await expect(adminManager.enableRelay()).resolves.toEqual(toggled);
+    expect(mockedClient.post).toHaveBeenLastCalledWith('/admin/remote/relay/enable');
+
+    await adminManager.disableRelay();
+    expect(mockedClient.post).toHaveBeenLastCalledWith('/admin/remote/relay/disable');
+  });
+
+  it('pingRelay resolves the 200 arm and lets the 409 arm reject (client law)', async () => {
+    const pong = {
+      success: true,
+      connected: true,
+      active: true,
+      latencyMs: 7,
+      lastHeartbeatAt: '2026-12-03T00:00:00Z',
+      heartbeatStale: false,
+      latencySource: 'persisted',
+    };
+    mockedClient.post.mockResolvedValue(pong);
+    await expect(adminManager.pingRelay()).resolves.toEqual(pong);
+    expect(mockedClient.post).toHaveBeenLastCalledWith('/admin/remote/relay/ping');
+
+    mockedClient.post.mockRejectedValueOnce(new Error('Relay not connected.'));
+    await expect(adminManager.pingRelay()).rejects.toThrow('Relay not connected.');
+  });
+});

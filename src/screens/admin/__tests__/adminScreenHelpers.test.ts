@@ -35,6 +35,14 @@ import {
   pluginTypeLabel,
   activityActionLabel,
   settingKindLabel,
+  networkStatusTone,
+  formatLatency,
+  formatThroughput,
+  formatErrorRate,
+  isMaintenanceJobActive,
+  maintenanceJobBadge,
+  maintenanceModeLabel,
+  activeStreamLabel,
 } from '../adminScreenHelpers';
 import type {
   AdminUser,
@@ -524,5 +532,90 @@ describe('settingKindLabel', () => {
   it('defaults unknown kinds to plain text', () => {
     expect(settingKindLabel('json_blob')).toBe('Text');
     expect(settingKindLabel(undefined)).toBe('Text');
+  });
+});
+
+// ── Admin parity slice display helpers (S-mobile-once-37) ──────────────────
+
+describe('networkStatusTone (S-mobile-once-37)', () => {
+  it('maps the status ladder onto semantic tones', () => {
+    expect(networkStatusTone('healthy')).toBe('success');
+    expect(networkStatusTone('degraded')).toBe('warning');
+    expect(networkStatusTone('offline')).toBe('error');
+  });
+
+  it('fails closed: unknown or missing statuses read as error, never green', () => {
+    expect(networkStatusTone('quantum')).toBe('error');
+    expect(networkStatusTone(null)).toBe('error');
+    expect(networkStatusTone(undefined)).toBe('error');
+  });
+});
+
+describe('formatLatency (S-mobile-once-37)', () => {
+  it('rounds millisecond values and shows a dash for unmeasured', () => {
+    expect(formatLatency(12.6)).toBe('13 ms');
+    expect(formatLatency(0)).toBe('0 ms');
+    expect(formatLatency(null)).toBe('—');
+    expect(formatLatency(undefined)).toBe('—');
+  });
+});
+
+describe('formatThroughput (S-mobile-once-37)', () => {
+  it('suffixes the shared file-size format with /s and dashes nulls', () => {
+    // Value-agnostic on the shared formatter (it owns the unit thresholds);
+    // the contract here is "some size + /s" and the honest dash for nulls.
+    expect(formatThroughput(2048)).toMatch(/\/s$/);
+    expect(formatThroughput(2048).length).toBeGreaterThan(2);
+    expect(formatThroughput(0)).toMatch(/\/s$/);
+    expect(formatThroughput(null)).toBe('—');
+    expect(formatThroughput(undefined)).toBe('—');
+  });
+});
+
+describe('formatErrorRate (S-mobile-once-37)', () => {
+  it('renders fractions as one-decimal percentages', () => {
+    expect(formatErrorRate(0.012)).toBe('1.2%');
+    expect(formatErrorRate(0)).toBe('0.0%');
+    expect(formatErrorRate(null)).toBe('—');
+  });
+});
+
+describe('isMaintenanceJobActive (S-mobile-once-37)', () => {
+  it('counts queued and running as pending work only', () => {
+    expect(isMaintenanceJobActive('queued')).toBe(true);
+    expect(isMaintenanceJobActive('running')).toBe(true);
+    expect(isMaintenanceJobActive('completed')).toBe(false);
+    expect(isMaintenanceJobActive('failed')).toBe(false);
+    expect(isMaintenanceJobActive(null)).toBe(false);
+  });
+});
+
+describe('maintenanceJobBadge (S-mobile-once-37)', () => {
+  it('names every server lifecycle status', () => {
+    expect(maintenanceJobBadge('queued')).toBe('Queued');
+    expect(maintenanceJobBadge('running')).toBe('Running…');
+    expect(maintenanceJobBadge('completed')).toBe('Completed');
+    expect(maintenanceJobBadge('failed')).toBe('Failed');
+  });
+
+  it('reads unknown statuses through verbatim instead of inventing one', () => {
+    expect(maintenanceJobBadge('cancelled')).toBe('cancelled');
+    expect(maintenanceJobBadge(null)).toBe('Unknown');
+  });
+});
+
+describe('maintenanceModeLabel (S-mobile-once-37)', () => {
+  it('distinguishes inline runs from queued jobs', () => {
+    expect(maintenanceModeLabel('sync')).toBe('Runs now');
+    expect(maintenanceModeLabel('queued')).toBe('Queued job');
+    expect(maintenanceModeLabel(undefined)).toBe('Unknown mode');
+  });
+});
+
+describe('activeStreamLabel (S-mobile-once-37)', () => {
+  it('shows device plus stream kind, defaulting to direct', () => {
+    expect(activeStreamLabel('dev-1', 'transcode')).toBe('dev-1 · transcode');
+    expect(activeStreamLabel('dev-1', '')).toBe('dev-1 · direct');
+    expect(activeStreamLabel('dev-1', undefined)).toBe('dev-1 · direct');
   });
 });
