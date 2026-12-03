@@ -19,6 +19,11 @@ const PLAYBACK_CHANNEL_ID = 'phlix-playback';
 // notifee identifies notifications by id; reuse a stable id for the ongoing
 // playback notification so it can be updated / cancelled.
 const PLAYBACK_NOTIFICATION_ID = 'phlix-playback';
+// S-mobile-once-56 (finding phlix-mobile-once-057): the interim new-arrivals
+// summary below carries a stable id too — a fresh batch of arrivals REPLACES
+// the previous summary in the shade instead of stacking a wall of "New on
+// Phlix" notifications on a busy library.
+const NEW_ARRIVALS_NOTIFICATION_ID = 'phlix-new-arrivals';
 
 // notifee's `data` field only accepts string | number | object values.
 type NotificationData = Record<string, string | number | object>;
@@ -32,6 +37,13 @@ interface LocalNotificationInput {
 
 class NotificationService {
   private initialized = false;
+
+  // S-mobile-once-56 (finding phlix-mobile-once-057): high-water mark for the
+  // interim Recently Added poll. ID-based, not date-based: the wire's
+  // MediaItem carries no added-at field, and the rail's own DESC ordering
+  // makes "newest id" a sufficient watermark.
+  private newArrivalsBaselineEstablished = false;
+  private newArrivalsHighWaterId: string | null = null;
 
   constructor() {
     void this.configure();
@@ -126,6 +138,64 @@ class NotificationService {
         ...(notification.type ? { type: notification.type } : {}),
         ...(notification.data ?? {}),
       },
+      android: {
+        channelId: GENERAL_CHANNEL_ID,
+        importance: AndroidImportance.HIGH,
+      },
+    });
+  }
+
+  /**
+   * S-mobile-once-56 (finding phlix-mobile-once-057): INTERIM stand-in for
+   * push. Full FCM/APNs push is a DELIBERATE SKIP until the owner provisions
+   * the notification infra (see README "Push posture"); meanwhile the home
+   * screen polls the Recently Added rail and feeds every observation here.
+   * The service remembers the newest id it has ever seen and announces ONLY
+   * the rows that landed above that mark — as a LOCAL notification on the
+   * general channel, stamped `data.type = 'new_content'` so a press flows
+   * through the existing router lane exactly like a future real push would.
+   * The first observation establishes the mark SILENTLY: titles added before
+   * the app ever looked are history, not news.
+   */
+  notifyRecentlyAdded(
+    items: ReadonlyArray<{ id: string; name: string }>
+  ): void {
+    const newestId = items.length > 0 ? items[0].id : null;
+
+    if (!this.newArrivalsBaselineEstablished) {
+      this.newArrivalsBaselineEstablished = true;
+      this.newArrivalsHighWaterId = newestId;
+      return;
+    }
+
+    if (newestId === null || newestId === this.newArrivalsHighWaterId) {
+      return; // Nothing newer than the mark (or an emptied rail).
+    }
+
+    // The rail is date_added DESC, so every row ABOVE the high-water row is
+    // an arrival. If the mark itself has scrolled out of the fetched window
+    // (more than a page of additions), the whole visible page is news.
+    const highWaterIndex = items.findIndex(
+      (item) => item.id === this.newArrivalsHighWaterId
+    );
+    const arrivals =
+      highWaterIndex === -1 ? items : items.slice(0, highWaterIndex);
+    this.newArrivalsHighWaterId = newestId;
+
+    if (arrivals.length === 0) {
+      return;
+    }
+
+    const body =
+      arrivals.length === 1
+        ? `"${arrivals[0].name}" was recently added to your library.`
+        : `${arrivals.length} titles were recently added to your library.`;
+
+    void notifee.displayNotification({
+      id: NEW_ARRIVALS_NOTIFICATION_ID,
+      title: 'New on Phlix',
+      body,
+      data: { type: 'new_content' },
       android: {
         channelId: GENERAL_CHANNEL_ID,
         importance: AndroidImportance.HIGH,

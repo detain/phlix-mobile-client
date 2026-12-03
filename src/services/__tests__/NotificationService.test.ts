@@ -190,3 +190,123 @@ describe('NotificationService — M-MOBILE-06 download_complete press routing', 
     }
   });
 });
+
+// ── S-mobile-once-56 (finding phlix-mobile-once-057): the INTERIM local
+// new-arrivals notification (full push is a documented deliberate skip).
+// Sequential by nature — the high-water mark is singleton state and the whole
+// law IS the sequence (baseline → silence → announce → silence). The singleton
+// reaches here untouched: no earlier describe in this file calls
+// notifyRecentlyAdded, and HomeScreen (the only production caller) is not
+// loaded by this suite.
+describe('NotificationService — S-mobile-once-56 notifyRecentlyAdded high-water law', () => {
+  const notificationService = require('../NotificationService').notificationService;
+  const notifee = require('@notifee/react-native');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const item = (id: string, name: string) => ({ id, name });
+
+  it('first observation establishes the baseline silently — library history is not news', () => {
+    notificationService.notifyRecentlyAdded([
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('an unchanged rail head repeats silently', () => {
+    notificationService.notifyRecentlyAdded([
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('rows above the mark announce once, general channel, new_content, stable id', () => {
+    notificationService.notifyRecentlyAdded([
+      item('x', 'Brand New One'),
+      item('y', 'Brand New Two'),
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'phlix-new-arrivals',
+        title: 'New on Phlix',
+        body: '2 titles were recently added to your library.',
+        data: { type: 'new_content' },
+        android: expect.objectContaining({
+          channelId: 'phlix-general',
+          importance: 4, // AndroidImportance.HIGH
+        }),
+      })
+    );
+  });
+
+  it('the same head never re-announces', () => {
+    notificationService.notifyRecentlyAdded([
+      item('x', 'Brand New One'),
+      item('y', 'Brand New Two'),
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('a single arrival names the title', () => {
+    notificationService.notifyRecentlyAdded([
+      item('z', 'Lone Arrival'),
+      item('x', 'Brand New One'),
+      item('y', 'Brand New Two'),
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: '"Lone Arrival" was recently added to your library.',
+      })
+    );
+  });
+
+  it('a mark scrolled out of the window announces the whole visible page', () => {
+    // More than a page of arrivals pushed the mark off the fetched rail —
+    // everything visible is newer than anything ever seen.
+    notificationService.notifyRecentlyAdded([
+      item('p1', 'P1'),
+      item('p2', 'P2'),
+      item('p3', 'P3'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: '3 titles were recently added to your library.',
+      })
+    );
+  });
+
+  it('an emptied rail announces nothing and keeps the mark', () => {
+    notificationService.notifyRecentlyAdded([]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+
+    // Control 1: the mark survived the empty page — the same head sighted
+    // again is still history.
+    notificationService.notifyRecentlyAdded([
+      item('p1', 'P1'),
+      item('p2', 'P2'),
+      item('p3', 'P3'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+
+    // Control 2: a real arrival above the kept mark is still news.
+    notificationService.notifyRecentlyAdded([
+      item('q1', 'Q1'),
+      item('p1', 'P1'),
+      item('p2', 'P2'),
+      item('p3', 'P3'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+  });
+});

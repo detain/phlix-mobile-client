@@ -47,6 +47,21 @@ src/
 | `types/` | TypeScript interfaces and types |
 | `utils/` | Formatting, storage helpers, endpoint parsing |
 
+### Push notifications posture (deliberate skip)
+
+The client carries **no push transport** — no FCM/APNs registration, no
+device-token store, no server sender — and full push is intentionally out of
+scope until the owner provisions the notification infrastructure (project
+keys, APNs certs, a server-side sender with token custody). "Add push" is
+therefore a separate infrastructure project, not a code change in this repo.
+The interim substitute is local: `HomeScreen` polls the Recently Added rail
+via `useAppActiveInterval` (gated by the Notifications setting, never ticking
+a backgrounded app), and `NotificationService.notifyRecentlyAdded` announces
+rows above its high-water id mark on the general channel with
+`data.type = 'new_content'` — the same press-routing lane a future real push
+would reuse (S-mobile-once-56). Do not build anything that assumes a
+notification can arrive while the app is closed.
+
 ## Component Structure
 
 ### Screen Components

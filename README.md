@@ -87,11 +87,13 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   picker — **Auto**, 2160p (4K), 1080p (Full HD), 720p (HD), 480p (SD) — whose
   choice seeds every player session. **Downloads**: **Download over Wi-Fi only**
   genuinely holds queued downloads while you're on cellular. **Notifications**:
-  the **Notifications** switch gates the app's *local* notifications only (e.g.
-  a finished download — there are no push notifications), asking the OS for
+  the **Notifications** switch gates the app's *local* notifications only (a
+  finished download, and titles newly added to your library while the app is
+  open — there are no push notifications, by deliberate skip: see "Push
+  posture" below), asking the OS for
   permission and sticking only if the OS grants it; the **Biometric
   authentication** switch arms the real OS vault gate first and mirrors the
-  device's answer, flipping back on a refusal.<!-- S-mobile-once-32 -->
+  device's answer, flipping back on a refusal.<!-- S-mobile-once-32 --><!-- S-mobile-once-56 -->
 - **App Language**: the interface is **English-only today** — every UI string
   ships in English and there is no in-app language switcher. Media *track*
   languages are a separate thing: subtitle and audio tracks come from your
@@ -653,6 +655,27 @@ bundle from disk or the network. Every JavaScript change therefore reaches
 users only through a new build; the iOS bundle uploaded by CI is an
 inspection artifact, not an update payload. Whether to adopt an OTA channel
 is an open owner decision and is not decided here.
+
+### Push posture (deliberate skip)
+
+**There are no push notifications in this app, on purpose.** No Firebase
+Cloud Messaging (FCM) or Apple Push Notification service (APNs) registration
+exists in the client or the server today, and adding one is NOT in scope for
+any code change here: real push needs infrastructure only the owner can
+provision — an FCM project key, APNs signing certificates, and a server-side
+sender with device-token custody. That is a separate infrastructure project,
+not a pull request.
+
+What ships instead (S-mobile-once-56) is an interim **local** substitute:
+while the home screen is open and the app is active, the client polls the
+Recently Added rail and, when titles newer than anything it has ever seen
+appear, posts a local "New on Phlix" notification through the same general
+channel and the same `new_content` press-routing lane a real push would use.
+It requires the **Notifications** switch (which is also the OS-permission
+gate) and stops when the app is backgrounded — arrivals made while the app is
+closed are never announced. When the push-infra decision is made, this local
+path is replaced by server-sent notifications; nothing else in the app
+depends on it.
 
 ## Troubleshooting
 

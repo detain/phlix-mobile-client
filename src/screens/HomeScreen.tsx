@@ -21,11 +21,14 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { libraryManager } from '../api/LibraryManager';
 import { userManager } from '../api/UserManager';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { notificationService } from '../services/NotificationService';
 import { MediaItem } from '../types/media';
 import { ticksToSeconds } from '../utils/resumePositions';
+import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import { useSequencedLoader } from '../utils/useSequencedLoader';
 import { useAuthStore } from '../stores/useAuthStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
 import { SafeContainer } from '../components/layout';
 import { MediaList } from '../components/media/MediaList';
 import { ContinueWatching } from '../components/media/ContinueWatching';
@@ -45,6 +48,16 @@ import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
 // render, the pattern the Photos screens already demonstrate.
 
 type HomeNavigationProp = NativeStackNavigationProp<any>;
+
+// S-mobile-once-56 (finding phlix-mobile-once-057): full push (FCM/APNs) is a
+// DELIBERATE SKIP until the owner provisions the notification infra — see
+// README "Push posture". The interim substitute is this poll: while Home is
+// mounted and the app is active, re-read the Recently Added rail and let
+// NotificationService announce rows above its high-water mark locally. 60 s
+// is deliberately coarse — the rail itself refreshes on mount/focus/pull —
+// this only has to catch arrivals made while the screen sits open, and
+// useAppActiveInterval never ticks a backgrounded app.
+const RECENTLY_ADDED_POLL_MS = 60_000;
 
 const HomeScreen: React.FC = () => {
   const navigation = useNavigation<HomeNavigationProp>();
@@ -163,6 +176,47 @@ const HomeScreen: React.FC = () => {
   // rails; refetch on re-focus (gate skips mount-focus and fresh data, so
   // tab-hopping cannot stampede the server). Pull-to-refresh stays manual.
   useFocusRefetch(loadHomeData);
+
+  // S-mobile-once-56: the interim push substitute. The poll gate is the same
+  // **Notifications** switch every other notification honours — flipping it
+  // OFF disarms the interval reactively (and the service's watermark then
+  // stops advancing, so re-enabling RE-BASELINES silently instead of firing
+  // a backlog burst). The OS permission itself is asked by the Settings
+  // toggle, never from this background path (M-MOBILE-72 discipline).
+  const enableNotifications = useSettingsStore(
+    (state) => state.enableNotifications
+  );
+
+  const pollRecentlyAdded = useCallback(async () => {
+    // currentGeneration (not nextGeneration): the tick must not SUPERSEDE a
+    // full load in flight — it only skips its own paint if a newer full load
+    // started after it read.
+    const generation = homeDataLoader.currentGeneration();
+    try {
+      const recent = await libraryManager.getRecentlyAdded(20);
+      // Announce first: the watermark moves whether or not this tick still
+      // owns the paint (a superseded tick announced its arrivals too).
+      notificationService.notifyRecentlyAdded(recent);
+      if (!homeDataLoader.isCurrent(generation)) {
+        return; // A full load owns the rails now.
+      }
+      setRecentlyAdded(recent);
+    } catch {
+      // Silent by law: a failed tick announces nothing, and the home
+      // blackout policy (homeFailurePolicy) stays the ONLY door that
+      // surfaces connection errors — a background poll must never flip an
+      // open screen to ErrorView.
+    }
+  }, [homeDataLoader]);
+
+  useAppActiveInterval(
+    () => {
+      // eslint-disable-next-line no-void -- fire-and-forget; pollRecentlyAdded owns its errors
+      void pollRecentlyAdded();
+    },
+    RECENTLY_ADDED_POLL_MS,
+    enableNotifications
+  );
 
   // M-MOBILE-69 (review mobile__crossfe Major 15): stable handlers — the rails
   // below feed memoized cards, whose bail-out dies with per-render arrows.
