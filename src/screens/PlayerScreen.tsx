@@ -249,7 +249,7 @@ const SpeedMenu: React.FC<{
  * S-mobile-once-10b, the named owning step of this deferral.
  */
 export const AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE =
-  'Choosing a track here remembers it as your preference — it does NOT change the audio you are hearing. The player bridge now declares the track-switch command, but the native arms that apply it are still landing (iOS and Android), so this choice cannot reach the live stream yet; it will apply once they ship.';
+  'Choosing a track here is remembered for this title while it stays loaded — it does NOT change the audio you are hearing, and it is not sent to your account. The player bridge now declares the track-switch command, but the native arms that apply it are still landing (iOS and Android), so this choice cannot reach the live stream yet; it will apply once they ship.';
 
 /**
  * P5-S5 (w36L4-MAJOR-1 cure): detect the server's playback-lane access denials —
