@@ -19,16 +19,51 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     private static let kError = "PhlixDownloadError"
     private static let kPaused = "PhlixDownloadPaused"
 
+    // phlix-mobile-native-017: iOS PROGRESS throttle watermark, mirroring
+    // Android's PROGRESS_THROTTLE_BYTES (PhlixDownloaderModule.kt:39).
+    // didWriteData fires at byte-scale cadence; without this watermark every
+    // callback crosses the bridge into handleNativeProgress → store update →
+    // re-render, and the two platforms' JS event loads stay incomparable.
+    private static let progressThrottleBytes: Int64 = 512 * 1024
+
     private var hasListeners = false
 
-    // taskId -> in-flight download task.
+    // MARK: - Serialized task state (phlix-mobile-native-005)
+    //
+    // The dictionaries below are plain Swift CoW collections; mutating them
+    // from the RN method queue while the URLSession delegate queue mutates
+    // the same instances is a genuine data race (crash / lost entries under
+    // Swift exclusivity — Android's side is safe by construction behind a
+    // ConcurrentHashMap, PhlixDownloaderModule.kt:44). They are now owned
+    // EXCLUSIVELY by `sessionQueue`:
+    //   * the URLSession is built with `delegateQueue: sessionQueue`, so
+    //     every delegate callback (didWriteData / didFinishDownloadingTo /
+    //     didCompleteWithError) AND every cancel(byProducingResumeData:)
+    //     completion handler is delivered there by Foundation contract; and
+    //   * every exported RN method hops its entire body onto sessionQueue
+    //     before touching a dictionary.
+    // maxConcurrentOperationCount = 1 keeps that queue serial, so no two
+    // writers ever overlap. Static proof of the invariant is the file itself:
+    // every subscript site lives inside a delegate method or an addOperation
+    // block — never on the RN module queue.
+    private let sessionQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.phlix.mobile.downloader.session"
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+
+    // taskId -> in-flight download task. (sessionQueue-owned)
     private var tasks: [String: URLSessionDownloadTask] = [:]
-    // taskId -> final on-disk destination path.
+    // taskId -> final on-disk destination path. (sessionQueue-owned)
     private var destinations: [String: String] = [:]
-    // taskId -> resume data captured on pause/cancel-with-resume.
+    // taskId -> resume data captured on pause/cancel-with-resume. (sessionQueue-owned)
     private var resumeData: [String: Data] = [:]
-    // Reverse lookup: URLSessionTask.taskIdentifier -> our taskId.
+    // Reverse lookup: URLSessionTask.taskIdentifier -> our taskId. (sessionQueue-owned)
     private var identifierToTaskId: [Int: String] = [:]
+    // taskId -> totalBytesWritten carried by the last emitted PROGRESS event;
+    // fresh/absent entry means "next emit may fire from 0". (sessionQueue-owned)
+    private var lastProgressBytes: [String: Int64] = [:]
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(
@@ -36,7 +71,9 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         )
         config.isDiscretionary = false
         config.sessionSendsLaunchEvents = true
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        // phlix-mobile-native-005: a serial delegate queue we own, so delegate
+        // callbacks and method-queue hops are mutually serialized.
+        return URLSession(configuration: config, delegate: self, delegateQueue: sessionQueue)
     }()
 
     override static func requiresMainQueueSetup() -> Bool {
@@ -96,9 +133,32 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     }
 
     // MARK: - Exported methods (5-arg startDownload, mirrors TS interface)
+    //
+    // phlix-mobile-native-005: each exported method body runs entirely on
+    // `sessionQueue` (see the serialized-state header). RN delivers method
+    // calls on the module queue even with requiresMainQueueSetup=false, so
+    // the hop is what keeps the dictionary accesses race-free.
 
     @objc(startDownload:url:localPath:resumeOffset:totalBytesHint:)
     func startDownload(
+        _ taskId: String,
+        url: String,
+        localPath: String,
+        resumeOffset: NSNumber,
+        totalBytesHint: NSNumber
+    ) {
+        sessionQueue.addOperation { [weak self] in
+            self?.startDownloadOnQueue(
+                taskId,
+                url: url,
+                localPath: localPath,
+                resumeOffset: resumeOffset,
+                totalBytesHint: totalBytesHint
+            )
+        }
+    }
+
+    private func startDownloadOnQueue(
         _ taskId: String,
         url: String,
         localPath: String,
@@ -140,47 +200,84 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
 
         tasks[taskId] = task
         identifierToTaskId[task.taskIdentifier] = taskId
+        // phlix-mobile-native-017: seed the watermark to "no emit yet" on
+        // every new native task, so the first ≥512KiB callback after a
+        // (re)start always re-observes progress. The alternative reading of
+        // the 4th argument `resumeOffset` as a cumulative counter seed is
+        // deliberately not taken: Foundation does not document whether a
+        // resumed task's totalBytesWritten continues from the previous
+        // segment, and a stale-high seed could freeze PROGRESS emission when
+        // the counter restarts per-task (the current every-callback behavior
+        // already treats the value as per-task absolute — see the kPaused
+        // echo below). `totalBytesHint`/`resumeOffset` stay ignored (E4-native
+        // TODO above is their owner).
+        lastProgressBytes[taskId] = nil
         task.resume()
     }
 
     @objc(pauseDownload:)
     func pauseDownload(_ taskId: String) {
-        guard let task = tasks[taskId] else { return }
-        task.cancel(byProducingResumeData: { [weak self] data in
-            guard let self = self else { return }
-            if let data = data {
-                self.resumeData[taskId] = data
-            }
-            let downloaded = task.countOfBytesReceived
-            self.tasks[taskId] = nil
-            self.emit(PhlixDownloader.kPaused, [
-                "taskId": taskId,
-                "downloadedBytes": downloaded,
-            ])
-        })
+        sessionQueue.addOperation { [weak self] in
+            guard let self = self, let task = self.tasks[taskId] else { return }
+            // Foundation delivers this completion handler on the session's
+            // delegate queue — `self`'s sessionQueue — before the matching
+            // didCompleteWithError callback below.
+            task.cancel(byProducingResumeData: { [weak self] data in
+                guard let self = self else { return }
+                if let data = data {
+                    self.resumeData[taskId] = data
+                }
+                let downloaded = task.countOfBytesReceived
+                self.tasks[taskId] = nil
+                // phlix-mobile-native-005: the pause completion arm used to
+                // leave `identifierToTaskId` populated — didCompleteWithError
+                // early-returns whenever resume data was captured, so the
+                // reverse-map entry leaked on every pause (and, when resume
+                // data capture failed, a plain NSURLErrorCancelled reached the
+                // error arm instead). Dropping the entry here makes the
+                // delegate lookup the single suppression point for the whole
+                // pause path.
+                self.identifierToTaskId[task.taskIdentifier] = nil
+                self.lastProgressBytes[taskId] = nil
+                self.emit(PhlixDownloader.kPaused, [
+                    "taskId": taskId,
+                    "downloadedBytes": downloaded,
+                ])
+            })
+        }
     }
 
     @objc(resumeDownload:)
     func resumeDownload(_ taskId: String) {
-        // Resume reuses the captured resume data; the JS layer re-issues
-        // startDownload, but support a direct resume too.
-        guard let data = resumeData[taskId] else { return }
-        let task = session.downloadTask(withResumeData: data)
-        resumeData[taskId] = nil
-        tasks[taskId] = task
-        identifierToTaskId[task.taskIdentifier] = taskId
-        task.resume()
+        sessionQueue.addOperation { [weak self] in
+            guard let self = self else { return }
+            // Resume reuses the captured resume data; the JS layer re-issues
+            // startDownload, but support a direct resume too.
+            guard let data = self.resumeData[taskId] else { return }
+            let task = self.session.downloadTask(withResumeData: data)
+            self.resumeData[taskId] = nil
+            self.tasks[taskId] = task
+            self.identifierToTaskId[task.taskIdentifier] = taskId
+            // phlix-mobile-native-017: same fresh-task watermark seed law as
+            // startDownloadOnQueue above.
+            self.lastProgressBytes[taskId] = nil
+            task.resume()
+        }
     }
 
     @objc(cancelDownload:)
     func cancelDownload(_ taskId: String) {
-        tasks[taskId]?.cancel()
-        if let task = tasks[taskId] {
-            identifierToTaskId[task.taskIdentifier] = nil
+        sessionQueue.addOperation { [weak self] in
+            guard let self = self else { return }
+            if let task = self.tasks[taskId] {
+                task.cancel()
+                self.identifierToTaskId[task.taskIdentifier] = nil
+            }
+            self.tasks[taskId] = nil
+            self.resumeData[taskId] = nil
+            self.destinations[taskId] = nil
+            self.lastProgressBytes[taskId] = nil
         }
-        tasks[taskId] = nil
-        resumeData[taskId] = nil
-        destinations[taskId] = nil
     }
 
     @objc(deleteFile:resolver:rejecter:)
@@ -193,6 +290,8 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // JS deleteDownload swallows this rejection and prunes the store
         // entry — correct, since no honest download lives outside the
         // documents root. The removal runs on the canonical path.
+        // This method touches none of the serialized dictionaries, so it
+        // keeps running on the module queue.
         guard let contained = containedDestination(localPath) else {
             reject("path_not_allowed", "Delete rejected: path does not resolve under documents root", nil)
             return
@@ -210,6 +309,10 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     }
 
     // MARK: - URLSessionDownloadDelegate
+    //
+    // Every callback below runs on `sessionQueue` (delegateQueue passed at
+    // session construction), which is why they may touch the dictionaries
+    // directly.
 
     func urlSession(
         _ session: URLSession,
@@ -219,6 +322,15 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         totalBytesExpectedToWrite: Int64
     ) {
         guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }
+        // phlix-mobile-native-017: Android-parity watermark — emit only when
+        // at least 512KiB have arrived since the last PROGRESS. The final
+        // absolute count always reaches JS through the completion emit in
+        // didFinishDownloadingTo below, so a throttled tail never strands the
+        // store short of the true byte count (same law as Android's
+        // post-loop final EVENT_PROGRESS).
+        let watermark = lastProgressBytes[taskId] ?? 0
+        guard totalBytesWritten - watermark >= PhlixDownloader.progressThrottleBytes else { return }
+        lastProgressBytes[taskId] = totalBytesWritten
         emit(PhlixDownloader.kProgress, [
             "taskId": taskId,
             "downloadedBytes": totalBytesWritten,
@@ -256,6 +368,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
             return
         }
+        // phlix-mobile-native-017: final PROGRESS emit carrying the absolute
+        // byte count before kComplete, mirroring Android's unconditional
+        // post-loop emit — guarantees JS sees the true total even when the
+        // last ≤512KiB stretch was throttled. Read before cleanup tears down
+        // the maps; cleanup only drops bookkeeping afterwards.
+        let finalBytes = downloadTask.countOfBytesReceived
+        let expectedBytes = max(0, downloadTask.countOfBytesExpectedToWrite)
+        emit(PhlixDownloader.kProgress, [
+            "taskId": taskId,
+            "downloadedBytes": finalBytes,
+            "totalBytes": expectedBytes,
+        ])
         cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
         emit(PhlixDownloader.kComplete, ["taskId": taskId, "localPath": dest])
     }
@@ -267,8 +391,10 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     ) {
         guard let taskId = identifierToTaskId[task.taskIdentifier] else { return }
         if let error = error {
-            // A user-initiated cancel(byProducingResumeData:) surfaces here too;
-            // suppress when we already captured resume data (paused).
+            // A user-initiated cancel(byProducingResumeData:) surfaces here
+            // too; the pause arm above already dropped the identifier mapping,
+            // so a pause never reaches this lookup. The resumeData check
+            // remains as a belt for any other cancel-with-resume producer.
             let nsError = error as NSError
             if nsError.code == NSURLErrorCancelled && resumeData[taskId] != nil {
                 return
@@ -282,5 +408,6 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         tasks[taskId] = nil
         destinations[taskId] = nil
         identifierToTaskId[identifier] = nil
+        lastProgressBytes[taskId] = nil
     }
 }
