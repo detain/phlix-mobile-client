@@ -627,7 +627,9 @@ describe('SettingsScreen logout dialogs (S-ui-11 / ui-011, S-data-09)', () => {
     expect(authState().logout).not.toHaveBeenCalled();
     const a = lastAlert();
     expect(a?.title).toBe('Sign out');
-    expect(a?.message).toBe('Are you sure you want to sign out?');
+    // S-ui-39 (ui-062): the dialog names the target server and the effect;
+    // direct-lane fallback is the Server card label (fixture 'Living Room').
+    expect(a?.message).toBe('Sign out of "Living Room"? This ends your session on this device.');
     const buttons = a?.buttons ?? [];
     expect(buttons.map((b) => b.text)).toEqual(['Cancel', 'Sign out']);
     expect(buttons[0].style).toBe('cancel');
@@ -650,7 +652,10 @@ describe('SettingsScreen logout dialogs (S-ui-11 / ui-011, S-data-09)', () => {
     host.rerender();
     const a = lastAlert();
     expect(a?.title).toBe('Sign out of Hub');
-    expect(a?.message).toBe('Are you sure you want to sign out of the Hub?');
+    // S-ui-39 (ui-062): the Hub door names its URL target and the relay effect.
+    expect(a?.message).toBe(
+      'Sign out of the Hub at "https://hub.example.test"? Remote access over the Hub Relay ends on this device.'
+    );
     const buttons = a?.buttons ?? [];
     expect(buttons[0].onPress).toBeUndefined();
     await (buttons[1].onPress as () => Promise<void>)();

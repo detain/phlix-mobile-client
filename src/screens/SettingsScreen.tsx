@@ -200,9 +200,15 @@ const SettingsScreen: React.FC = () => {
   const activeServer = servers.find((s) => s.serverId === activeServerId);
 
   const handleLogout = () => {
+    // S-ui-39 (phlix-mobile-ui-062): name the target and the effect instead of
+    // a generic confirmation. The hub roster's active server wins when it
+    // exists; the direct-lane card label (serverCardLabel, the same source the
+    // Server card renders) names the server otherwise.
+    const signOutTarget =
+      activeServer?.serverName || serverCardLabel(serverName, serverUrl);
     Alert.alert(
       'Sign out',
-      'Are you sure you want to sign out?',
+      `Sign out of "${signOutTarget}"? This ends your session on this device.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -282,9 +288,12 @@ const SettingsScreen: React.FC = () => {
   };
 
   const handleHubSignOut = () => {
+    // S-ui-39 (phlix-mobile-ui-062): name the target and the effect; the row
+    // is the Hub door, so the copy speaks Hub Relay terms (ui-036 canon).
+    const hubTarget = hubUrl ? `the Hub at "${hubUrl}"` : 'the Hub';
     Alert.alert(
       'Sign out of Hub',
-      'Are you sure you want to sign out of the Hub?',
+      `Sign out of ${hubTarget}? Remote access over the Hub Relay ends on this device.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {

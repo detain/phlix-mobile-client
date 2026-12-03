@@ -286,9 +286,12 @@ const ParentalControlsScreen: React.FC = () => {
     }
   };
 
-  const deleteSchedule = async (scheduleId: number) => {
+  // S-ui-39 (phlix-mobile-ui-062): the generic confirm copy named neither the
+  // schedule being destroyed nor the effect — now it follows the ProfileSelect/
+  // Downloads exemplar law: quote the target, state the consequence.
+  const deleteSchedule = async (scheduleId: number, scheduleName: string) => {
     if (!profileId) return;
-    Alert.alert('Delete schedule', 'Are you sure?', [
+    Alert.alert('Delete schedule', `Delete "${scheduleName}"? This cannot be undone.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -457,7 +460,7 @@ const ParentalControlsScreen: React.FC = () => {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.deleteButton}
-                    onPress={() => deleteSchedule(schedule.id)}
+                    onPress={() => deleteSchedule(schedule.id, schedule.name)}
                   >
                     <Text style={styles.deleteButtonText}>Delete</Text>
                   </TouchableOpacity>
