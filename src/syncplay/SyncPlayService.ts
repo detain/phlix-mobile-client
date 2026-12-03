@@ -758,6 +758,79 @@ export class SyncPlayService {
   }
 
   /**
+   * S-mobile-once-35: broadcast a chat message to the room (SPEC §6 — every
+   * member may talk; no host gate). The return is EGRESS truth: the library
+   * dispatch verdict AND the write-sink observation, the same law the command
+   * family keeps (phlix-mobile-data-021: callers must not claim a send the
+   * socket never saw).
+   *
+   * Deliberately NO local store append on success: the server's chat fan-out
+   * INCLUDES the sender, so the transcript arrives through `onChatMessage`
+   * exactly once, from the same rail everyone else's messages use. Appending
+   * locally as well would render every message I send twice.
+   */
+  sendChat(message: string): boolean {
+    const store = useSyncplayStore.getState();
+    if (!store.currentGroup) {
+      // Outside a room there is nothing to broadcast to — the composer keeps
+      // the rail unreachable, so this is the defensive gate, not a user path.
+      return false;
+    }
+
+    const transport = this.transport;
+    if (transport === null) {
+      // Same bridge `requestTimeSync` keeps: a dropped user-visible send must
+      // not die silent — name the frame type on the error rail.
+      this.events.onError?.('SEND_FAILED', `Socket not open — dropped ${String(MSG.CHAT)}`);
+      return false;
+    }
+
+    // The transport priming leg matters here: after a mid-party reconnect the
+    // library cache is cold until the next group_state lands, while the store
+    // already holds the room — `sendChat` synthesizes the cache from it.
+    const dispatched = transport.sendChat(message, store.currentGroup, this.yourId);
+    if (!dispatched) {
+      return false;
+    }
+
+    return transport.lastWriteSucceeded();
+  }
+
+  /**
+   * S-mobile-once-35: announce a typing EDGE on `syncplay_typing` — the
+   * composer sends true on the empty→non-empty crossing and false on
+   * non-empty→empty, on send, and on composer close; NEVER per keystroke
+   * (the per-frame cost MW-125 refused over is designed out at the call site).
+   *
+   * The wire fan-out EXCLUDES the sender, so no echo can pollute the local
+   * rail. Returns egress truth like `sendChat`, but stays off the error rail:
+   * typing is background chatter with no user-facing claim, and a cold-cache
+   * false self-heals on the next edge once the group_state lands.
+   */
+  sendTyping(isTyping: boolean): boolean {
+    const store = useSyncplayStore.getState();
+    if (!store.currentGroup) {
+      return false;
+    }
+
+    const transport = this.transport;
+    if (transport === null) {
+      return false;
+    }
+
+    // No priming leg for typing: the library cache is populated by the join /
+    // every group_state the room broadcasts, and a cold cache during a
+    // transient reconnect drops the (edge-triggered) announcement without
+    // side effects — unlike a chat send, nothing user-visible depends on it.
+    const dispatched = transport.getLibrary().sendTyping(isTyping);
+    if (!dispatched) {
+      return false;
+    }
+
+    return transport.lastWriteSucceeded();
+  }
+
+  /**
    * Get current synchronized time (local time + offset).
    */
   getSynchronizedTime(): number {
@@ -863,13 +936,21 @@ export class SyncPlayService {
       // SPEC §6: the INFO human-event rail; the join announce crosses through
       // onMemberJoined above, the bare message has no mobile surface.
       onInfo: () => {},
-      // MW-125: refused BY NAME, not by silence. The typing indicator is a
-      // per-keystroke frame with no mobile surface (the phone shows no
-      // composer state), so there is nothing to render — but the refusal is
-      // a documented decision, and the server's broadcast genuinely
-      // reaches us here. Adding a chat composer later means handling this
-      // arm, tripping the reader's eye, not spelunking a dropped frame.
-      onMemberTyping: () => {},
+      // S-mobile-once-35 DISCHARGES the MW-125 refusal here (the arm was
+      // refused BY NAME, with a pointer to this day): the composer's
+      // "…is typing" rail is the mobile surface, fed by inbound edges into
+      // `setMemberTyping`. The SERVER's fan-out excludes the sender, so my
+      // own keystrokes never echo back; the belt below keeps a hypothetical
+      // self-edge from ever painting "You are typing…" — the library itself
+      // passes any string member_id through unguarded (disk-proven), so the
+      // client is the only place that law can be enforced.
+      onMemberTyping: (memberId, isTyping) =>
+        this.guard('typing', () => {
+          if (memberId === this.yourId) {
+            return;
+          }
+          useSyncplayStore.getState().setMemberTyping(memberId, isTyping);
+        }),
       onChat: (memberId, _memberName, message) =>
         this.guard('chat', () => this.events.onChatMessage?.({ memberId, message })),
       onPlaybackSync: (memberId, position, isPlaying, serverTime, nudge) =>

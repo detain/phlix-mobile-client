@@ -147,6 +147,9 @@ const storeState = (overrides: Record<string, unknown> = {}) => ({
   timeSyncLatency: 0,
   timeSyncStable: false,
   showMemberList: false,
+  chatTypingMembers: [],
+  chatDraft: '',
+  showChatComposer: false,
   error: null,
   setCurrentGroup: jest.fn(),
   setIsHost: jest.fn(),
@@ -154,6 +157,9 @@ const storeState = (overrides: Record<string, unknown> = {}) => ({
   setIsConnecting: jest.fn(),
   setTimeSyncStatus: jest.fn(),
   setShowMemberList: jest.fn(),
+  setMemberTyping: jest.fn(),
+  setChatDraft: jest.fn(),
+  setShowChatComposer: jest.fn(),
   setError: jest.fn(),
   updatePlaybackState: jest.fn(),
   addMember: jest.fn(),
@@ -2747,24 +2753,66 @@ describe('SyncPlayService - MW-125 queue/chat rails and the loud default arm', (
     syncPlayService.disconnect();
   });
 
-  it('syncplay_typing is refused by name (documented arm): no event, no warn spam', async () => {
+  // S-mobile-once-35 FLIPS the MW-125 "refused by name" test: the arm is no
+  // longer a documented refusal — the composer's typing rail is a real mobile
+  // surface. What the flip KEEPS is the second half of the old law: a
+  // per-keystroke signal must still never produce warn/log spam, and the fan-
+  // out-excludes-sender guard means only OTHER members' edges reach the rail.
+  it('syncplay_typing lands on the store typing rail (edge add), no warn spam', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const setMemberTyping = jest.fn();
+    setupMocks({}, { setMemberTyping });
     syncPlayService.connect('member-123');
     await pump();
     MockWebSocket.simulateOpen();
 
+    // Library membership guard: typing for a room you are not in is costume
+    // data — land the group_state first, as the server always does.
+    seedGroup();
+
     MockWebSocket.simulateMessage({
       type: 'syncplay_typing',
-      group_id: 'sp_room1',
-      member_id: 'user-1',
+      group_id: 'sp_abc123',
+      member_id: 'user-9',
       is_typing: true,
     });
-    // The whole point of the named arm: a per-keystroke signal must not
-    // produce log noise — silence here is BY DESIGN, documented, not the
-    // old silent break.
+    expect(setMemberTyping).toHaveBeenCalledWith('user-9', true);
+    setMemberTyping.mockClear();
+
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_typing',
+      group_id: 'sp_abc123',
+      member_id: 'user-9',
+      is_typing: false,
+    });
+    expect(setMemberTyping).toHaveBeenCalledWith('user-9', false);
+
+    // The half of the old law that survives the flip: silence is BY DESIGN,
+    // not the old silent break — the arm handled everything without noise.
     expect(warnSpy).not.toHaveBeenCalled();
 
     warnSpy.mockRestore();
+    syncPlayService.disconnect();
+  });
+
+  it('a self-edge typing frame never paints my own rail (client-side belt)', async () => {
+    const setMemberTyping = jest.fn();
+    setupMocks({}, { setMemberTyping });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    // seedGroup stamps this.yourId = 'user-2' (bridgeState) — the belt below
+    // the service arm must swallow an inbound edge carrying MY user id.
+    seedGroup();
+
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_typing',
+      group_id: 'sp_abc123',
+      member_id: 'user-2',
+      is_typing: true,
+    });
+    expect(setMemberTyping).not.toHaveBeenCalled();
+
     syncPlayService.disconnect();
   });
 
@@ -2779,5 +2827,161 @@ describe('SyncPlayService - MW-125 queue/chat rails and the loud default arm', (
 
     warnSpy.mockRestore();
     syncPlayService.disconnect();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S-mobile-once-35 — chat + typing SEND paths (outbound wire-shape law).
+// The receive rails shipped with MW-125-era code; this closes the other half
+// of phlix-mobile-once-035: outbound MSG.CHAT / MSG.TYPING frames asserted at
+// the socket, the egress-truth return law (phlix-mobile-data-021 family), the
+// no-local-append self-echo law, and the cold-cache typing design.
+// ---------------------------------------------------------------------------
+
+describe('SyncPlayService - chat + typing send paths (S-mobile-once-35)', () => {
+  const chatGroup = {
+    id: 'sp_abc123',
+    name: 'Test',
+    members: [{ id: 'user-2', name: 'You', isHost: false }],
+    currentMediaId: null,
+    playbackState: 'playing' as const,
+    playbackPosition: 0,
+    hostId: 'user-1',
+    hasPassword: false,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    MockWebSocket.reset();
+    setupMocks();
+    syncPlayService.disconnect();
+  });
+
+  it('sendChat frames syncplay_chat with the exact wire shape and returns egress truth', async () => {
+    setupMocks({}, { currentGroup: chatGroup });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+
+    expect(syncPlayService.sendChat('hello there')).toBe(true);
+
+    // The library owns the envelope (type/protocol_version/timestamp); the
+    // mobile payload must match the server parser verbatim (phlix-server
+    // Messages::chatMessage: group_id + member_id + message, top level).
+    const frame = findSentMessage('syncplay_chat');
+    expect(frame).toEqual({
+      type: 'syncplay_chat',
+      protocol_version: expect.any(Number),
+      timestamp: expect.any(Number),
+      group_id: 'sp_abc123',
+      member_id: 'member-123',
+      message: 'hello there',
+    });
+  });
+
+  it('sendChat success appends NOTHING locally — the transcript arrives on the echo rail only', async () => {
+    const chatEvents = jest.fn();
+    setupMocks({}, { currentGroup: chatGroup });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    syncPlayService.on('onChatMessage', chatEvents as any);
+
+    expect(syncPlayService.sendChat('echo law')).toBe(true);
+    // Self-echo law (library-documented): the server fans chat back to the
+    // SENDER, so the service that just sent must not also render — a local
+    // fire here would double every message I send.
+    expect(chatEvents).not.toHaveBeenCalled();
+
+    syncPlayService.off('onChatMessage', chatEvents as any);
+  });
+
+  it('sendChat outside a group returns false with no frame and no error-rail noise', async () => {
+    const onError = jest.fn();
+    // store default: currentGroup null.
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    syncPlayService.on('onError', onError as any);
+
+    expect(syncPlayService.sendChat('nowhere to say it')).toBe(false);
+    expect(findSentMessage('syncplay_chat')).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+
+    syncPlayService.off('onError', onError as any);
+  });
+
+  it('sendChat on a not-open socket returns false and names the frame on the error rail', async () => {
+    const onError = jest.fn();
+    setupMocks({}, { currentGroup: chatGroup });
+    syncPlayService.on('onError', onError as any);
+    syncPlayService.connect('member-123');
+    await pump();
+    // No simulateOpen: the write sink drops every frame (CONNECTING).
+
+    expect(syncPlayService.sendChat('lost in the wire')).toBe(false);
+    expect(onError).toHaveBeenCalledWith(
+      'SEND_FAILED',
+      expect.stringContaining('syncplay_chat'),
+    );
+
+    syncPlayService.off('onError', onError as any);
+  });
+
+  it('sendTyping frames syncplay_typing {group_id, member_id, is_typing} and returns egress truth', async () => {
+    setupMocks({}, { currentGroup: chatGroup });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    // Production shape: the room's group_state populated the library cache
+    // through the join path — typing rides it, no synthesis (cold-cache law
+    // pinned below).
+    seedGroup();
+
+    expect(syncPlayService.sendTyping(true)).toBe(true);
+
+    const frame = findSentMessage('syncplay_typing');
+    expect(frame).toEqual({
+      type: 'syncplay_typing',
+      protocol_version: expect.any(Number),
+      timestamp: expect.any(Number),
+      group_id: 'sp_abc123',
+      member_id: 'member-123',
+      is_typing: true,
+    });
+
+    expect(syncPlayService.sendTyping(false)).toBe(true);
+    // Edge-off frame: the composer emits this on empty-crossing / send / close.
+    const offFrame = MockWebSocket.instance!.send.mock.calls
+      .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+      .filter((msg) => msg.type === 'syncplay_typing' && msg.is_typing === false);
+    expect(offFrame).toHaveLength(1);
+  });
+
+  it('sendTyping outside a group returns false with no frame, silently', async () => {
+    const onError = jest.fn();
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    syncPlayService.on('onError', onError as any);
+
+    expect(syncPlayService.sendTyping(true)).toBe(false);
+    expect(findSentMessage('syncplay_typing')).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+
+    syncPlayService.off('onError', onError as any);
+  });
+
+  it('sendTyping with a cold library cache says false WITHOUT synthesizing (no-prime design law)', async () => {
+    setupMocks({}, { currentGroup: chatGroup });
+    syncPlayService.connect('member-123');
+    await pump();
+    MockWebSocket.simulateOpen();
+    // Group in the STORE but no group_state has landed (mid-party reconnect
+    // window): unlike chat (primed by transport), typing deliberately does not
+    // synthesize — an edge drops silently and self-heals on the next edge.
+    expect(syncPlayService.sendTyping(true)).toBe(false);
+    expect(findSentMessage('syncplay_typing')).toBeUndefined();
+    expect(findSentMessage('syncplay_group_state')).toBeUndefined();
   });
 });

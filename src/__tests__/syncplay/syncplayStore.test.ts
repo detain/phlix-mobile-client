@@ -388,3 +388,99 @@ describe('playbackQueue rail (MW-125)', () => {
     expect(useSyncplayStore.getState().playbackQueue).toEqual([]);
   });
 });
+
+// S-mobile-once-35: the chat rails. Same pairing law as MW-125 — typing and
+// the draft belong to the ROOM, so they are wiped by leaving and by a room
+// switch, but must SURVIVE the per-broadcast group_state snapshots that keep
+// the same id (a typing edge would vanish seconds after it appeared otherwise).
+describe('chat rails (S-mobile-once-35)', () => {
+  const room: SyncPlayGroup = {
+    id: 'sp_chat',
+    name: 'Chat room',
+    members: [],
+    currentMediaId: null,
+    playbackState: 'playing',
+    playbackPosition: 0,
+    hostId: '',
+    hasPassword: false,
+  };
+
+  beforeEach(() => {
+    useSyncplayStore.setState({
+      currentGroup: null,
+      chatTypingMembers: [],
+      chatDraft: '',
+      showChatComposer: false,
+    });
+  });
+
+  it('setMemberTyping adds on the true edge and removes on the false edge', () => {
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual(['u1']);
+    useSyncplayStore.getState().setMemberTyping('u2', true);
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual(['u1', 'u2']);
+    useSyncplayStore.getState().setMemberTyping('u1', false);
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual(['u2']);
+    useSyncplayStore.getState().setMemberTyping('u2', false);
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual([]);
+  });
+
+  it('a repeated true edge is idempotent AND keeps the same array reference', () => {
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    const rail = useSyncplayStore.getState().chatTypingMembers;
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    expect(useSyncplayStore.getState().chatTypingMembers).toBe(rail);
+  });
+
+  it('a repeated false edge is idempotent AND keeps the same array reference', () => {
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    useSyncplayStore.getState().setMemberTyping('u1', false);
+    const rail = useSyncplayStore.getState().chatTypingMembers;
+    useSyncplayStore.getState().setMemberTyping('u2', false);
+    expect(useSyncplayStore.getState().chatTypingMembers).toBe(rail);
+  });
+
+  it('setCurrentGroup(null) wipes typing and draft — the room owns them', () => {
+    useSyncplayStore.getState().setCurrentGroup(room);
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    useSyncplayStore.getState().setChatDraft('half a thought');
+    useSyncplayStore.getState().setCurrentGroup(null);
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual([]);
+    expect(useSyncplayStore.getState().chatDraft).toBe('');
+  });
+
+  it('a room-id switch wipes typing and draft (no carry-over to the next room)', () => {
+    useSyncplayStore.getState().setCurrentGroup(room);
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    useSyncplayStore.getState().setChatDraft('carry me?');
+    useSyncplayStore.getState().setCurrentGroup({ ...room, id: 'sp_other', name: 'Other' });
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual([]);
+    expect(useSyncplayStore.getState().chatDraft).toBe('');
+  });
+
+  it('a same-id group_state snapshot PRESERVES typing and draft', () => {
+    useSyncplayStore.getState().setCurrentGroup(room);
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    useSyncplayStore.getState().setChatDraft('still typing');
+    useSyncplayStore.getState().setCurrentGroup({ ...room, name: 'Renamed same room' });
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual(['u1']);
+    expect(useSyncplayStore.getState().chatDraft).toBe('still typing');
+  });
+
+  it('setChatDraft and setShowChatComposer are write-through', () => {
+    useSyncplayStore.getState().setChatDraft('hello');
+    expect(useSyncplayStore.getState().chatDraft).toBe('hello');
+    useSyncplayStore.getState().setShowChatComposer(true);
+    expect(useSyncplayStore.getState().showChatComposer).toBe(true);
+    useSyncplayStore.getState().setShowChatComposer(false);
+    expect(useSyncplayStore.getState().showChatComposer).toBe(false);
+  });
+
+  it('reset re-allocates both rails empty and drops the draft', () => {
+    useSyncplayStore.getState().setMemberTyping('u1', true);
+    useSyncplayStore.getState().setChatDraft('x');
+    useSyncplayStore.getState().reset();
+    expect(useSyncplayStore.getState().chatTypingMembers).toEqual([]);
+    expect(useSyncplayStore.getState().chatDraft).toBe('');
+  });
+});
