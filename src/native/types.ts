@@ -71,11 +71,14 @@ export interface PhlixPlayerViewProps {
  * The declared surface is the union of the LIVE names (already on at least one
  * bridge) and the PENDING names enumerated in PHLIX_PLAYER_PENDING_COMMANDS
  * (interface provisioned ahead of the native arms, on NEITHER manager yet).
- * Cross-platform commands are the shared six; startPiP/stopPiP are iOS-only
+ * Cross-platform commands are the shared seven; startPiP/stopPiP are iOS-only
  * (Android has no PiP branch and PlayerScreen gates the PiP control with
  * Platform.OS === 'ios'). setPlaybackRate joined the shared set at
  * S-mobile-once-12 (finding mobile-once-012): both bridges carry a
- * 0.5..3.0 rate arm (AVPlayer.rate / Media3 PlaybackParameters).
+ * 0.5..3.0 rate arm (AVPlayer.rate / Media3 PlaybackParameters). setAudioTrack
+ * graduated at S-mobile-once-10b (finding mobile-once-010): both bridges now
+ * implement the audio-rendition switch (AVPlayer selectMediaOption on the
+ * audible AVMediaSelectionGroup / Media3 setTrackSelectionOverride).
  *
  * NativeAudioSelectionBoundary.test.ts asserts declared === live-on-bridges ∪
  * pending against both managers — the typed interface cannot fabricate
@@ -94,12 +97,15 @@ export const PHLIX_PLAYER_COMMANDS = {
   setPlaybackRate: 'setPlaybackRate',
   startPiP: 'startPiP',
   stopPiP: 'stopPiP',
-  // S-mobile-once-10 (finding mobile-once-010): the audio-track-switch arm,
-  // PROVISIONED on the interface — the name is frozen here (a string of the
-  // track's wire id) while the native legs land in S-mobile-once-10b
-  // (AVPlayer selectMediaOption AVMediaTypeAudio / Media3
-  // setTrackSelectionOverride). Until both managers carry it the name lives in
-  // PHLIX_PLAYER_PENDING_COMMANDS and dispatching it is a fail-fast error.
+  // S-mobile-once-10 (finding mobile-once-010) staged this name; S-mobile-once-
+  // 10b landed the arms (AVPlayer selectMediaOption on the audible group /
+  // Media3 setTrackSelectionOverride). The single argument is the track's
+  // NUMBERIC per-type ordinal `index` — the server's media_a{index}.m3u8
+  // numbering, which matches the audio rendition order inside the master
+  // playlist. It is deliberately NOT the wire `id`: that is a media_streams DB
+  // uuid which never appears in the manifest, so the ordinal is the only join
+  // key the JS rails and both natives share. Out-of-range indices are ignored
+  // view-side (a stale selection must never break a working player).
   setAudioTrack: 'setAudioTrack',
 } as const;
 
@@ -116,15 +122,12 @@ export type PhlixPlayerCommandName =
  * of this list into the live expectations (and, once on both platforms, into
  * PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS) in the same step that lands its arms.
  */
-export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [
-  'setAudioTrack',
-];
+export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [];
 
 /**
  * Commands implemented on BOTH bridges (safe to dispatch unconditionally).
- * setAudioTrack is deliberately ABSENT: it is pending (see
- * PHLIX_PLAYER_PENDING_COMMANDS) until S-mobile-once-10b lands the iOS and
- * Android arms, at which point it graduates to seven.
+ * setAudioTrack graduated in S-mobile-once-10b: both managers now carry the
+ * arm, making the shared set seven.
  */
 export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandName[] = [
   'play',
@@ -133,6 +136,7 @@ export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandNa
   'setVolume',
   'setMuted',
   'setPlaybackRate',
+  'setAudioTrack',
 ];
 
 /** Commands iOS exports but Android's receiveCommand has no branch for. */

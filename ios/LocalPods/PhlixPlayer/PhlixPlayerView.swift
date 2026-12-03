@@ -54,6 +54,15 @@ class PhlixPlayerView: RCTViewManager {
         withPlayerView(reactTag) { $0.setPlaybackRate(rate) }
     }
 
+    // S-mobile-once-10b (finding mobile-once-010): audio-rendition switch arm.
+    // The bridge passes the track's per-type ordinal index positionally (see
+    // the .m extern); the wrapper resolves it against the audible selection
+    // group and stores it view-side (player-recreation law, S-mobile-once-12
+    // precedent).
+    @objc func setAudioTrack(_ reactTag: NSNumber, index: Double) {
+        withPlayerView(reactTag) { $0.setAudioTrack(Int(index)) }
+    }
+
     @objc func startPiP(_ reactTag: NSNumber) {
         withPlayerView(reactTag) { $0.startPiP() }
     }
@@ -77,7 +86,17 @@ class PhlixPlayerViewWrapper: UIView {
 
     // Properties
     @objc var src: String = "" {
-        didSet { loadVideo() }
+        didSet {
+            // S-mobile-once-10b: the audio selection is scoped to the LOADED
+            // title (PlayerScreen resets its rails on every media load — the
+            // r1 persistence-scoping law). Drop the stored ordinal on a
+            // genuine src change; keep it across a same-src reload (a
+            // subtitle swap re-enters loadVideo and the ready arm re-applies).
+            if oldValue != src {
+                audioTrackIndex = nil
+            }
+            loadVideo()
+        }
     }
 
     @objc var autoPlay: Bool = true
@@ -128,6 +147,35 @@ class PhlixPlayerViewWrapper: UIView {
         if let player, player.rate != 0 {
             player.rate = playbackRate
         }
+    }
+
+    // S-mobile-once-10b (finding mobile-once-010): the selected audio
+    // rendition, by PER-TYPE ordinal index. The index space is the server's
+    // media_a{index}.m3u8 numbering (== wire AudioTrack.index == the order of
+    // the EXT-X-MEDIA TYPE=AUDIO lines in the master playlist) — the wire `id`
+    // is a media_streams DB uuid that never crosses into the manifest, so the
+    // ordinal is the only join key shared with AVFoundation's group.options.
+    // Stored on the VIEW (player-recreation law, playbackRate precedent): a
+    // src reload rebuilds the asset, and the item-ready arm re-applies.
+    private(set) var audioTrackIndex: Int?
+
+    func setAudioTrack(_ index: Int) {
+        audioTrackIndex = index
+        applyAudioTrackSelection()
+    }
+
+    /// Best-effort select of the stored ordinal within the asset's audible
+    /// media-selection group. Fail-soft by design: a missing group (not yet
+    /// loaded, or a source with no advertised alternates) or an out-of-range
+    /// ordinal must never break a working player — the JS side owns the
+    /// rails, and the item-ready arm retries once options are loadable.
+    /// Device-verified only (this venue builds no Xcode target); mirrors
+    /// Android's applyAudioTrackOverride in PhlixPlayerView.kt.
+    private func applyAudioTrackSelection() {
+        guard let index = audioTrackIndex, let asset = playerItem?.asset else { return }
+        guard let group = asset.mediaSelectionGroup(forMediaCharacteristic: .audible) else { return }
+        guard index >= 0, index < group.options.count else { return }
+        asset.select(group.options[index], in: group)
     }
 
     /// Single source of truth mapping (volume, muted) onto the live player.
@@ -256,6 +304,11 @@ class PhlixPlayerViewWrapper: UIView {
     override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
         if keyPath == "status" {
             if playerItem?.status == .readyToPlay {
+                // S-mobile-once-10b: the audible selection group only
+                // reliably answers after the item is ready — re-apply the
+                // stored ordinal here so a selection made before (or across)
+                // a reload lands (Android re-applies via onTracksChanged).
+                applyAudioTrackSelection()
                 onPlaybackEvent?(["event": "ready"])
             } else if playerItem?.status == .failed {
                 // S-native-20: scrub signed-URL credentials before the error

@@ -42,9 +42,9 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 - **Media Library**: Browse movies, series, music, and photos organized by library
 - **Media Playback**: Full-screen video player with a draggable seek bar plus
   ±15-second jump buttons, subtitle track selection (applied to the playing
-  video immediately), an audio track picker (your pick is remembered for the
-  title while it is loaded — not sent to your account; live switching lands
-  with the native track arms, see Subtitle & Audio Tracks below), quality
+  video immediately), an audio track picker (your pick is applied to the
+  playing video immediately and remembered for the loaded title — not sent
+  to your account; see Subtitle & Audio Tracks below), quality
   pinning (see Quality Selection below), a sleep timer, and offline playback
   of downloaded items. Volume follows the **system hardware volume** (there
   is no in-app slider), and there is **no playback-speed control** yet.<!-- S-mobile-once-10 -->
@@ -59,16 +59,18 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 > surface implements no PiP — a visible button would be decorative).
 > The Android side is a feature-scale gap, not a configuration oversight.
 - **Subtitle & Audio Tracks**: The player's menus list the server's subtitle
-  and audio tracks per title. Subtitle selection is **live** — picking a track
-  (or Off) applies to the playing video immediately via the native
-  `subtitleUrl` arm. Audio-track selection is **in-memory for the loaded
-  title only** today: the player remembers your pick while that title stays
-  loaded (a new title resets it, and nothing is sent to your account), while
-  the native bridges do not yet implement the track switch (the JS interface
-  already declares the `setAudioTrack` command; the iOS/Android arms are the
-  named deferred leg), so the picker carries an in-app note saying so rather
-  than pretending.
-  <!-- S-mobile-once-10 -->
+  and audio tracks per title. Both selections are **live**: picking a subtitle
+  track (or Off) applies to the playing video immediately via the native
+  `subtitleUrl` arm, and picking an audio track applies immediately via the
+  native `setAudioTrack` command (iOS selects the option on the asset's
+  audible `AVMediaSelectionGroup`; Android installs a Media3
+  `TrackSelectionOverride`). The switch is keyed by each track's per-type
+  ordinal `index` — the same ordering the server's master playlist uses for
+  its audio renditions — never the internal database id, so the selection
+  resolves against what the player actually loaded. Your pick is remembered
+  for the loaded title (a new title resets it, and nothing is sent to your
+  account).
+  <!-- S-mobile-once-10 / S-mobile-once-10b -->
 - **Quality Selection**: When a title falls back to on-demand transcoding (the direct file isn't natively playable), a quality menu in the player lets you pick **Auto** — native adaptive bitrate — or pin a specific resolution rung; the menu is hidden entirely for titles that play back directly. Your choice is remembered as your default for next time, and switching mid-playback resumes from where you left off instead of restarting.
 - **Search**: Global text search across all media types, plus an **advanced
   filter sheet**: filter by genre, content rating, and year range, and choose
@@ -94,9 +96,9 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   ships in English and there is no in-app language switcher. Media *track*
   languages are a separate thing: subtitle and audio tracks come from your
   server's content per title and both appear in the player's track menus —
-  subtitle rows apply to the video live, while audio rows are remembered for
-  the loaded title only (in memory, not on your account) until the native
-  track-switch arms land (see Subtitle & Audio Tracks above).
+  both kinds of row apply to the video live (an audio pick is remembered for
+  the loaded title only, not on your account; see Subtitle & Audio Tracks
+  above).
   Extracting the app's own strings into translatable catalogs is a separate
   project (the console client's `Lang` catalogs are the estate precedent),
   not a setting available in this app today.<!-- S-mobile-once-39 -->

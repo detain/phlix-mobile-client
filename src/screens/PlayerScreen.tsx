@@ -121,11 +121,12 @@ try {
 // routes each command to the manager method by name with the view's reactTag
 // prepended (S-native-01: every iOS RCT_EXTERN_METHOD now takes `reactTag:`).
 //
-// S-mobile-once-10 (finding mobile-once-010): the typed surface also carries
-// PENDING names (interface provisioned ahead of the native legs — currently
-// setAudioTrack, whose arms land in S-mobile-once-10b). A pending command is
-// a programming error to dispatch: no manager has a branch for it, so the
-// call would vanish into the bridge. Fail loudly instead of silently no-op.
+// S-mobile-once-10 (finding mobile-once-010) provisioned the typed surface
+// with PENDING names (interface ahead of native legs); the roster is empty
+// since S-mobile-once-10b landed setAudioTrack on both bridges. The mechanism
+// stays: a pending command is a programming error to dispatch — no manager has
+// a branch for it, so the call would vanish into the bridge. Fail loudly
+// instead of silently no-op; the next staged name rides this guard.
 const dispatchPlayerCommand = (
   ref: React.RefObject<any>,
   command: PhlixPlayerCommandName,
@@ -220,36 +221,17 @@ const SpeedMenu: React.FC<{
 };
 
 /**
- * S407 NAMED REFUSAL (audio tracks), staged by S-mobile-once-10 (finding
- * mobile-once-010): the picker persists the viewer's choice to the store, but
- * APPLYING it to the native player is still unsupported — the JS interface now
- * DECLARES the switch command (PHLIX_PLAYER_COMMANDS.setAudioTrack, name
- * frozen ahead of the native legs) while NEITHER manager implements it, so the
- * name sits in PHLIX_PLAYER_PENDING_COMMANDS and dispatchPlayerCommand refuses
- * it fail-fast. The live bridge surface is unchanged:
- *  - iOS exports exactly 9 props (src/autoPlay/startPosition/volume/muted/
- *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 8 reactTag:-routed
- *    commands (play/pause/seekTo/setVolume/setMuted/setPlaybackRate/
- *    startPiP/stopPiP — names unified with Android; setPlaybackRate joined
- *    the shared set at S-mobile-once-12; startPiP/stopPiP iOS-only) —
- *    `ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m`, no
- *    `selectMediaOption`/`AVAudioMediaSelectionOption` anywhere in the pod.
- *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate
- *    — `android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt`.
- * Inventing a native method is out of bounds; the refusal is stated visibly at
- * the picker instead. `src/screens/__tests__/NativeAudioSelectionBoundary.test.ts`
- * pins the real bridge surface and the pending roster — when
- * S-mobile-once-10b lands the native arms, that test graduates setAudioTrack
- * (pending list empties, bridge expectations gain the arm) and this constant
- * must be retired with the refusal copy in the same step.
- *
- * ROADMAP (MOB-40): a real fix needs a native track-switch command on both
- * platforms (iOS AVMediaSelectionGroup selectMediaOption, Android ExoPlayer
- * setTrackSelectionOverride) plus the dispatch call site — that is
- * S-mobile-once-10b, the named owning step of this deferral.
+ * S407 NAMED REFUSAL (audio tracks) — RETIRED by S-mobile-once-10b (finding
+ * mobile-once-010). S-mobile-once-10 staged this deferral: the typed bridge
+ * interface declared `setAudioTrack` while NEITHER manager implemented it, so
+ * the picker persisted the choice and stated the refusal visibly (the retired
+ * AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE copy). This step landed both native
+ * arms (iOS selectMediaOption on the audible AVMediaSelectionGroup / Android
+ * Media3 setTrackSelectionOverride) and the dispatch call site below;
+ * NativeAudioSelectionBoundary.test.ts now pins the LIVE contract. The
+ * selection stays per loaded title (the rails reset on every media load —
+ * no account persistence; that scoping law survives the graduation).
  */
-export const AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE =
-  'Choosing a track here is remembered for this title while it stays loaded — it does NOT change the audio you are hearing, and it is not sent to your account. The player bridge now declares the track-switch command, but the native arms that apply it are still landing (iOS and Android), so this choice cannot reach the live stream yet; it will apply once they ship.';
 
 /**
  * P5-S5 (w36L4-MAJOR-1 cure): detect the server's playback-lane access denials —
@@ -1948,22 +1930,28 @@ const PlayerScreen: React.FC = () => {
         onClose={() => setShowSubtitlePicker(false)}
       />
 
-      {/* P3B-S7 + S407 + S-mobile-once-10: Audio picker fed the store rail.
-          Selection PERSISTS; applying it natively is the staged named refusal
-          (footnote + bridge-boundary test) — see AUDIO_TRACK_APPLY_UNSUPPORTED_
-          NATIVE. setAudioTrack is declared on the typed bridge interface with
-          its name frozen, but no manager implements it until
-          S-mobile-once-10b lands the native arms; until then this onSelect
-          must NOT dispatch it (dispatchPlayerCommand fails fast on pending
-          names), and no audio-bearing prop may reach the native element. */}
+      {/* P3B-S7 + S407 + S-mobile-once-10/10b: Audio picker fed the store rail.
+          LIVE since 10b: selecting a row both persists the choice for the
+          loaded title AND dispatches setAudioTrack to the native player, keyed
+          by the track's numeric per-type ordinal `index` (the server's
+          media_a{index}.m3u8 numbering). The wire `id` is a DB uuid that never
+          reaches the manifest — dispatching it would select nothing, so the id
+          resolves to its rail row here, and an unknown id is ignored rather
+          than persisted (rails and player must not drift). No audio-bearing
+          PROP may reach the native element: the switch rides the command
+          channel only (NativeAudioSelectionBoundary.test.ts pins both). */}
       <AudioTrackList
         visible={showAudioPicker}
         tracks={audioTracksState}
         selected={selectedAudioTrackId}
         onSelect={(trackId) => {
+          const track = audioTracksState.find((t) => t.id === trackId);
+          if (!track) {
+            return;
+          }
+          dispatchPlayerCommand(playerRef, 'setAudioTrack', [track.index]);
           setSelectedAudioTrackId(trackId);
         }}
-        note={AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE}
         onClose={() => setShowAudioPicker(false)}
       />
 

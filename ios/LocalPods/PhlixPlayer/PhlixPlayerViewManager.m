@@ -30,6 +30,12 @@ RCT_EXTERN_METHOD(setMuted:(nonnull NSNumber *)reactTag muted:(BOOL)muted)
 // S-mobile-once-12 (finding mobile-once-012): 0.5..3.0 rate arm, clamped
 // view-side; mirrors Android's receiveCommand "setPlaybackRate" branch.
 RCT_EXTERN_METHOD(setPlaybackRate:(nonnull NSNumber *)reactTag rate:(double)rate)
+// S-mobile-once-10b (finding mobile-once-010): audio-rendition switch by the
+// track's per-type ordinal INDEX (server media_a{index}.m3u8 numbering — the
+// wire DB-uuid id never reaches the manifest), bounds-checked view-side;
+// AVPlayer selectMediaOption on the audible group. Mirrors Android's
+// receiveCommand "setAudioTrack" branch.
+RCT_EXTERN_METHOD(setAudioTrack:(nonnull NSNumber *)reactTag index:(double)index)
 // P3-S4: Picture-in-Picture
 RCT_EXTERN_METHOD(startPiP:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(stopPiP:(nonnull NSNumber *)reactTag)

@@ -95,6 +95,14 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setPlaybackRate(args.getDouble(0))
                 }
             }
+            // S-mobile-once-10b (finding mobile-once-010): audio-rendition
+            // switch by the per-type ordinal index (view-side bounds check);
+            // iOS PhlixPlayerViewManager.m setAudioTrack extern parity.
+            "setAudioTrack" -> {
+                if (args != null && args.size() > 0) {
+                    view.setAudioTrack(args.getDouble(0).toInt())
+                }
+            }
         }
     }
 

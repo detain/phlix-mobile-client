@@ -19,6 +19,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.facebook.react.bridge.Arguments
@@ -53,6 +55,15 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private var currentPlaybackRate: Float = 1.0f
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, or "" for off.
     private var currentSubtitleUrl: String = ""
+    // S-mobile-once-10b (finding mobile-once-010): selected audio rendition by
+    // PER-TYPE ordinal index (the server's media_a{index}.m3u8 numbering — the
+    // wire AudioTrack.index), or null for "no manual pick" (let Media3's
+    // default/auto-select rules stand). Stored view-side like
+    // currentPlaybackRate; re-applied on every onTracksChanged because
+    // prepare()/re-prepare() rebuild the TrackGroups a stale override would
+    // point at. Cleared on genuine src change (per-title scoping law —
+    // PlayerScreen resets its rails on every load).
+    private var currentAudioTrackIndex: Int? = null
 
     // Event callbacks — declared here and WIRED IN init{} BELOW to the RN
     // bridge (S-native-05 r1 CRITICAL: they were invoked by emitProgress and
@@ -186,6 +197,15 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
             }
         }
 
+        // S-mobile-once-10b (finding mobile-once-010): re-apply the stored
+        // audio ordinal whenever the track set (re)appears — prepare() and
+        // setMediaItem() rebuild TrackGroups, so an override written before
+        // tracks exist is dropped and one written against an old group must be
+        // retargeted. No-op while currentAudioTrackIndex is null.
+        override fun onTracksChanged(tracks: Tracks) {
+            applyAudioTrackOverride()
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             // S-native-20: strip signed-URL credentials from the message
             // before it crosses the bridge (see SIGNED_URL_QUERY).
@@ -269,6 +289,10 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     fun setSrc(src: String) {
         if (src == currentSrc) return
         currentSrc = src
+        // S-mobile-once-10b: a genuine source swap starts with no manual audio
+        // pick (the rails reset on the JS side too — both halves of the
+        // per-title scoping law). Same-src re-entry never reaches here.
+        currentAudioTrackIndex = null
 
         // Clean up existing player
         releasePlayer()
@@ -369,6 +393,41 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         player?.let { p ->
             p.playbackParameters = p.playbackParameters.withSpeed(currentPlaybackRate)
         }
+    }
+
+    /**
+     * S-mobile-once-10b (finding mobile-once-010): audio-rendition switch arm.
+     * The single argument is the track's per-type ordinal index — the server
+     * numbers audio renditions in the master playlist's single "aud" group as
+     * media_a{index}.m3u8 in EXT-X-MEDIA order (TranscodeManager
+     * audioGroupRenditionLines), and Media3 exposes that same group's formats
+     * in manifest order, so the ordinal is the shared join key. The wire `id`
+     * is a media_streams DB uuid that never appears in the manifest.
+     */
+    fun setAudioTrack(index: Int) {
+        currentAudioTrackIndex = index
+        applyAudioTrackOverride()
+    }
+
+    /**
+     * Apply the stored ordinal as a Media3 TrackSelectionOverride on the first
+     * supported audio group. Fail-soft by design (iOS parity): no audio group
+     * yet (pre-prepare) or an out-of-range ordinal changes nothing — a stale
+     * selection must never silence a working player — and onTracksChanged
+     * retries once the track set exists.
+     */
+    private fun applyAudioTrackOverride() {
+        val p = player ?: return
+        val index = currentAudioTrackIndex ?: return
+        val group = p.currentTracks.groups.firstOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.isSupported
+        } ?: return
+        if (index < 0 || index >= group.length) return
+        p.setTrackSelectionParameters(
+            p.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                .build(),
+        )
     }
 
     fun play() {

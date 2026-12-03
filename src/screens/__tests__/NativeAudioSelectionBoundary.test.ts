@@ -7,26 +7,27 @@
 
 // src/screens/__tests__/NativeAudioSelectionBoundary.test.ts
 //
-// S407 NAMED-REFUSAL GATE (the honest half of the audio track picker),
-// re-anchored by S-mobile-once-10 (finding mobile-once-010) to the STAGED
-// GRADUATION law: the switch command is now PROVISIONED on the typed bridge
-// interface (PHLIX_PLAYER_COMMANDS.setAudioTrack, name frozen ahead of the
-// native legs) while NEITHER manager implements it, so it must stay enumerated
-// in PHLIX_PLAYER_PENDING_COMMANDS and never leave PlayerScreen as a dispatch.
-// PlayerScreen still persists the viewer's choice to the store and states —
-// visibly, via `AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE` — that APPLYING it is
-// unsupported. This test does not take any of that on faith: it reads the REAL
-// view managers and pins the exact exported surface, so the staged contract
-// cannot silently rot in EITHER direction:
-//   - if someone invents a phantom JS call (dispatching 'setAudioTrack' before
-//     the arms exist), the pending-roster check above plus the dispatch scan
-//     below refuse it, and the audio tests in PlayerScreen.test.tsx prove no
-//     such call (or audio-bearing native prop) ships;
-//   - when the REAL native audio API lands (S-mobile-once-10b: iOS
-//     selectMediaOption / Android setTrackSelectionOverride), the parsed
-//     bridge sets change and the declared === live ∪ pending equality goes RED
-//     until setAudioTrack graduates (pending roster empties, cross-platform
-//     set gains the name) — the tripwire retires the refusal with it.
+// S407 BRIDGE BOUNDARY GATE (the honest half of the audio track picker),
+// re-anchored by S-mobile-once-10b (finding mobile-once-010) to the LIVE
+// GRADUATION law: S-mobile-once-10 staged `setAudioTrack` as a PROVISIONED
+// (pending) name; this step landed the real native arms — iOS
+// selectMediaOption on the audible AVMediaSelectionGroup
+// (AVAsset select(_:in:)) and Android Media3 setTrackSelectionOverride —
+// so the name is now LIVE on both managers, the pending roster is empty,
+// the cross-platform set is seven, PlayerScreen dispatches the switch
+// (keyed by the wire's per-type ordinal `index`, never the DB-uuid `id`),
+// and the AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE refusal is retired with it.
+// This test does not take any of that on faith: it reads the REAL bridge
+// sources and pins the exact surface, so the live contract cannot rot in
+// EITHER direction:
+//   - if a native arm is dropped or renamed, the parsed manager sets and
+//     the declared === live-on-bridges ∪ pending equality go RED;
+//   - if the JS side fakes application (an audio-bearing PROP on the
+//     native element, or a dispatch keyed by the unresolvable `id`), the
+//     call-site pins and the PlayerScreen.test.tsx rails tests refuse it;
+//   - if a future command is staged ahead of its arms, it must re-enter
+//     PHLIX_PLAYER_PENDING_COMMANDS — the same fail-fast seam (still pinned
+//     below) and this test's roster checks protect it.
 //
 // S-native-01 (finding mobile-native-001) converted the command-surface
 // certification from pure source-text matching to runtime assertions wherever
@@ -39,15 +40,17 @@
 // every RCT_EXTERN_METHOD must take `reactTag:` first (without it Paper and
 // the Fabric interop layer can never route the command to the view), and the
 // iOS/Android shared command names must be unified (setVolume/setMuted/
-// setPlaybackRate — the rate arm joined the shared set at S-mobile-once-12).
+// setPlaybackRate — the rate arm joined the shared set at S-mobile-once-12;
+// setAudioTrack at this step).
 //
-// Bridge evidence (re-verified at S-mobile-once-10):
+// Bridge evidence (re-verified at S-mobile-once-10b):
 //   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — 9 RCT props,
-//     8 RCT commands (each reactTag:-routed on the manager, names unified with
-//     Android; startPiP/stopPiP iOS-only); NO selectMediaOption/
-//     AVAudioMediaSelectionOption anywhere in the pod.
+//     9 RCT commands (each reactTag:-routed on the manager, names unified with
+//     Android; startPiP/stopPiP iOS-only); the Swift wrapper resolves the
+//     ordinal inside the audible mediaSelectionGroup and bounds-checks.
 //   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
-//     — @ReactProp set + receiveCommand handles ONLY the pinned names.
+//     — @ReactProp set unchanged; receiveCommand handles EXACTLY the pinned
+//     seven names.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -114,7 +117,7 @@ function read(source: string): string {
     return readFileSync(source, 'utf8');
   } catch {
     throw new Error(
-      `S407 bridge pin cannot be measured: ${source} is missing — the refusal test would be vacuous. FAIL LOUD.`,
+      `S407 bridge pin cannot be measured: ${source} is missing — the live boundary gate would be vacuous. FAIL LOUD.`,
     );
   }
 }
@@ -146,8 +149,8 @@ const androidCommandNames = (): string[] => {
 // tokens only: audio/audiotrack/mediaoption/switchaudio/selecttrack.
 const AUDIO_SELECTION_RE = /audio|mediaoption|switchaudio|selecttrack|audiostream/i;
 
-describe('S407/S-mobile-once-10 native bridge surface — the staged audio contract is the TRUTH, not an excuse', () => {
-  it('iOS exports EXACTLY the pinned props and commands — no audio-selection surface', () => {
+describe('S407/S-mobile-once-10b native bridge surface — the graduated audio contract is the TRUTH, not an excuse', () => {
+  it('iOS exports EXACTLY the pinned props and commands — setAudioTrack now LIVE', () => {
     const src = read(IOS_MANAGER);
 
     expect(sortedUnique(collect(src, /RCT_EXPORT_VIEW_PROPERTY\((\w+)/g))).toEqual(
@@ -168,6 +171,7 @@ describe('S407/S-mobile-once-10 native bridge surface — the staged audio contr
         'pause',
         'play',
         'seekTo',
+        'setAudioTrack',
         'setMuted',
         'setPlaybackRate',
         'setVolume',
@@ -176,9 +180,11 @@ describe('S407/S-mobile-once-10 native bridge surface — the staged audio contr
       ].sort(),
     );
 
-    // No capture group on AUDIO_SELECTION_RE, so assert absence on the source
-    // directly (`autoPlay`/`setVolume` contain no `audio` substring).
-    expect(src).not.toMatch(AUDIO_SELECTION_RE);
+    // Graduation pin: the staged name is now an exported command on the
+    // manager itself (the old absence-of-AUDIO_SELECTION_RE law was the
+    // pre-10b refusal guard — retired with the arms; reactTag:-first routing
+    // for this extern is pinned by the S-native-01 test below).
+    expect(src).toMatch(/RCT_EXTERN_METHOD\(setAudioTrack:/);
   });
 
   it('S-native-01: EVERY iOS RCT_EXTERN_METHOD takes reactTag: first (commands must route to the view)', () => {
@@ -191,18 +197,22 @@ describe('S407/S-mobile-once-10 native bridge surface — the staged audio contr
     }
   });
 
-  it('iOS Swift view exposes no media-selection API (selectMediaOption et al. are absent)', () => {
+  it('iOS Swift view carries the LIVE audible-group selection API (graduated at 10b)', () => {
     const src = read(IOS_SWIFT_VIEW);
-    expect(src).not.toMatch(/selectMediaOption|AVMediaSelectionGroup|AVAudioMediaSelectionOption/);
-    // M-MOBILE-02 (review mobile__casualgamer): this arm formerly reused the
-    // Kotlin-side AUDIO_SELECTION_RE — a bare /audio/i SUBSTRING ban whose
-    // quietness on iOS was incidental (HEAD's Swift had zero audio words).
-    // The file now legitimately configures `AVAudioSession` to `.playback`
-    // for background/lock-screen audio — session plumbing, not a track
-    // selection API. The anti-fakery law is kept on the tokens that would
-    // actually fake selection; the Kotlin-side substring pin (autoPlay
-    // caveat above) is untouched.
-    expect(src).not.toMatch(/switchAudio|selectTrack|setTrackSelection|audioTrack|audioStream|mediaOption/i);
+    // Graduation pins: the wrapper exposes the command handler and performs
+    // the real selection. Swift's `select(_:in:)` IS the selectMediaOption
+    // family (ObjC `-selectMediaOption:inMediaSelectionGroup:`), resolved on
+    // the audible characteristic group — the old absence law (pre-10b, part
+    // of the staged-refusal guard) is retired with the arms.
+    expect(src).toMatch(/func setAudioTrack\(_ index: Int\)/);
+    expect(src).toMatch(/mediaSelectionGroup\(forMediaCharacteristic: \.audible\)/);
+    expect(src).toMatch(/\.select\(group\.options\[index\], in: group\)/);
+    // Bounds-checked fail-soft: an out-of-range ordinal is ignored view-side
+    // rather than crashing the player.
+    expect(src).toMatch(/index >= 0, index < group\.options\.count/);
+    // Android-only API tokens must not leak into the iOS side (the two
+    // platforms share the command NAME, not the mechanism).
+    expect(src).not.toMatch(/setTrackSelectionParameters|TrackSelectionOverride/);
   });
 
   it('Android @ReactProp set contains NO audio surface (subtitleUrl is the only track prop)', () => {
@@ -214,17 +224,19 @@ describe('S407/S-mobile-once-10 native bridge surface — the staged audio contr
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack', () => {
     const android = androidCommandNames();
     expect(android).toEqual([
       'pause',
       'play',
       'seekTo',
+      'setAudioTrack',
       'setMuted',
       'setPlaybackRate',
       'setVolume',
     ]);
-    expect(android.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual([]);
+    // The one audio-selection-ish name on the bridge is the live switch.
+    expect(android.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual(['setAudioTrack']);
   });
 
   it('iOS and Android command names are UNIFIED on the shared set (S-native-01)', () => {
@@ -244,58 +256,69 @@ describe('S407/S-mobile-once-10 native bridge surface — the staged audio contr
     const onBridges = [...new Set([...iosCommandNames(), ...androidCommandNames()])].sort();
     const pending = [...PHLIX_PLAYER_PENDING_COMMANDS];
 
-    // S-mobile-once-10 acceptance: the audio-track switch command EXISTS on the
-    // typed interface (name frozen for the S-mobile-once-10b native legs).
+    // S-mobile-once-10 acceptance (carried): the audio-track switch command
+    // EXISTS on the typed interface; S-mobile-once-10b graduated it — the
+    // bridges now carry it live (pinned by the manager tests above).
     expect(declared).toContain('setAudioTrack');
 
-    // Anti-fabrication law (S407) in its staged form: the declared surface is
-    // EXACTLY what the bridges live-implement plus the honestly-enumerated
-    // pending roster — no third category, nothing invented silently.
+    // Anti-fabrication law (S407): the declared surface is EXACTLY what the
+    // bridges live-implement plus the honestly-enumerated pending roster —
+    // no third category, nothing invented silently.
     expect(declared).toEqual([...new Set([...onBridges, ...pending])].sort());
 
-    // The pending roster is pinned to its CURRENT frozen contents: the only
-    // name waiting on native legs is setAudioTrack (graduating the arms in
-    // S-mobile-once-10b MUST retire it here — reddening this equality is the
-    // planned tripwire, not a regression).
-    expect(pending).toEqual(['setAudioTrack']);
-    // ...and a pending name must NOT be half-live: absent from both managers.
+    // The pending roster graduated empty: every declared name is live on
+    // both bridges. A future command staged AHEAD of its arms must re-enter
+    // PHLIX_PLAYER_PENDING_COMMANDS (and the cross-platform/ios-only rosters
+    // it gates) — reddening this equality is the tripwire for any name that
+    // goes typed-but-unimplemented without the honest roster entry.
+    expect(pending).toEqual([]);
+    // ...and a pending name must NOT be half-live: absent from both managers
+    // (vacuously true on an empty roster; the mechanism stays pinned).
     for (const command of pending) {
       expect(iosCommandNames()).not.toContain(command);
       expect(androidCommandNames()).not.toContain(command);
     }
 
-    // The cross-platform subset must equal what BOTH bridges implement
-    // (setAudioTrack excluded while pending — dispatchable safety first).
+    // The cross-platform subset must equal what BOTH bridges implement —
+    // setAudioTrack joined it at graduation, so the shared set is seven.
     expect([...PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS].sort()).toEqual(
       iosCommandNames().filter((c) => androidCommandNames().includes(c)).sort(),
     );
+    expect(PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS).toContain('setAudioTrack');
     // iOS-only extras are honestly labeled — nothing in the typed surface is
     // fabricated (the retired PhlixPlayerInterface module-methods were).
     expect([...PHLIX_PLAYER_IOS_ONLY_COMMANDS].sort()).toEqual(
       iosCommandNames().filter((c) => !androidCommandNames().includes(c)).sort(),
     );
 
-    // Every audio-selection-ish declared name is pending — the bridges carry
-    // zero (asserted below via their EXACT parsed sets), so such a name can
-    // only exist on the interface through the honest roster. When the native
-    // legs land, setAudioTrack leaves the roster and this loop's premise
-    // shifts to the graduation assertions in S-mobile-once-10b.
+    // Graduated law (inverts the pre-10b pending-only rule): every
+    // audio-selection-ish declared name must be LIVE on BOTH bridges and
+    // absent from the pending roster. A name that half-lands (iOS-only, or
+    // re-staged behind empty arms) reddens here.
     for (const command of Object.values(PHLIX_PLAYER_COMMANDS)) {
       if (AUDIO_SELECTION_RE.test(command)) {
-        expect(pending).toContain(command);
+        expect(iosCommandNames()).toContain(command);
+        expect(androidCommandNames()).toContain(command);
+        expect(pending).not.toContain(command);
       }
     }
   });
 
-  it('Android view carries NO track-switch API (only the subtitle side-load)', () => {
+  it('Android view carries the LIVE track-switch API (graduated at 10b)', () => {
     const src = read(ANDROID_VIEW);
-    expect(src).not.toMatch(/setAudioTrack|switchAudioTrack|selectTrack|setTrackSelection/i);
+    // Media3 mechanism pins: stored ordinal, override application with a
+    // bounds check, and re-application when the track table arrives.
+    expect(src).toMatch(/fun setAudioTrack\(index: Int\)/);
+    expect(src).toMatch(/setTrackSelectionParameters/);
+    expect(src).toMatch(/TrackSelectionOverride\(group\.mediaTrackGroup, index\)/);
+    expect(src).toMatch(/if \(index < 0 \|\| index >= group\.length\) return/);
+    expect(src).toMatch(/override fun onTracksChanged\(tracks: Tracks\)/);
     // The subtitle side-load is the OBSERVABLE arm — it must exist, else this
     // file's premise silently changed under S407.
     expect(src).toMatch(/setSubtitleUrl/);
   });
 
-  it('PlayerScreen dispatches ONLY live bridge commands — never a pending one — and fails fast on pending dispatch', () => {
+  it('PlayerScreen dispatches ONLY live bridge commands and drives the graduated audio switch by ordinal', () => {
     const screenSrc = read(path.join(__dirname, '..', 'PlayerScreen.tsx'));
     const dispatched = sortedUnique(
       collect(screenSrc, /dispatchPlayerCommand\([^,]+,\s*'(\w+)'/g),
@@ -308,15 +331,26 @@ describe('S407/S-mobile-once-10 native bridge surface — the staged audio contr
     for (const command of dispatched) {
       expect(nativeAccepted.has(command)).toBe(true);
       expect(typedSurface.has(command)).toBe(true);
-      // S-mobile-once-10: a typed name that is still PENDING must not ship as
-      // a call site — the interface exists ahead of the arms, the dispatch
-      // waits for them.
+      // A typed name that is still PENDING must not ship as a call site —
+      // the roster is empty since graduation; the law stays for future names.
       expect(PHLIX_PLAYER_PENDING_COMMANDS).not.toContain(command);
     }
-    expect(dispatched.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual([]);
+    // Graduated law (inverts the pre-10b zero-audio rule): the ONE
+    // audio-selection-ish name JS dispatches is the live setAudioTrack.
+    expect(dispatched.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual(['setAudioTrack']);
+    // The switch rides the ORDINAL join key (wire `index` — the value the
+    // server's media_a{index}.m3u8 rendition numbering speaks), never the
+    // DB-uuid `id` the manifest never contains.
+    expect(screenSrc).toMatch(/dispatchPlayerCommand\(playerRef, 'setAudioTrack', \[track\.index\]\)/);
+    // The staged refusal is retired with the arms: the named-refusal copy
+    // constant must not come back (its retirement docblock may name it in
+    // history prose, but no `const` may resurrect the fake "remembered only"
+    // note).
+    expect(screenSrc).not.toMatch(/const AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE/);
     // The fail-fast seam itself (sanctioned static stand-in, same class as the
     // reactTag: pins): dispatchPlayerCommand refuses pending names loudly
-    // instead of letting them vanish into the bridge.
+    // instead of letting them vanish into the bridge. The roster is empty —
+    // the MECHANISM stays for any future staged name.
     expect(screenSrc).toMatch(
       /PHLIX_PLAYER_PENDING_COMMANDS\.includes\(command\)[\s\S]{0,200}throw new Error/,
     );

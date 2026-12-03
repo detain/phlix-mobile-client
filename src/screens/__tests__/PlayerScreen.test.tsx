@@ -320,7 +320,7 @@ jest.mock('../../api/SyncPlayManager', () => ({
 // useRoute/useNavigation are mocked globally in jest.setup.js (params: {}).
 
 // Import AFTER the mocks are registered (jest hoists the mock calls).
-import PlayerScreen, { AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE } from '../PlayerScreen';
+import PlayerScreen from '../PlayerScreen';
 
 const mockSettings = (jest.requireMock('../../stores/useSettingsStore') as any).__state as {
   defaultQuality: string;
@@ -914,9 +914,12 @@ describe('PlayerScreen — MW-118 member play/pause re-anchor', () => {
 // below runs through the real PlayerScreen wiring. The subtitle picker ships
 // the OBSERVABLE-EFFECT arm (selection drives the native `subtitleUrl` prop —
 // iOS PhlixPlayerView.swift didSet→reload / Android SubtitleConfiguration).
-// The audio picker ships the NAMED-REFUSAL arm (the native bridge exposes no
-// audio-track switching surface — see NativeAudioSelectionBoundary.test.ts);
-// selection persists to the store and the refusal note reaches the modal.
+// The audio picker's switch is LIVE since S-mobile-once-10b: it dispatches
+// setAudioTrack by the rail row's ordinal index (the command channel is a
+// no-op under jest.setup's UIManager stub, so NativeAudioSelectionBoundary.
+// test.ts owns the call-site pin); this suite verifies the id-rail join, the
+// store persistence, the retired refusal note, and that NO audio-bearing prop
+// fakes the switch on the native element.
 describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
   async function bootWithTracks() {
     mockMarkerManager.getPlaybackInfo.mockResolvedValue(GOLDEN_PLAYBACK_INFO);
@@ -974,26 +977,36 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
     h.host.unmount();
   });
 
-  it('AUDIO picker carries the named refusal note into the modal', async () => {
+  it('AUDIO picker carries NO refusal note (the staged refusal graduated at S-mobile-once-10b)', async () => {
     const h = await bootWithTracks();
     const modal = findRailModal(h.host.tree, AudioTrackList);
     expect(modal).not.toBeNull();
-    expect(modal!.props.note).toBe(AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE);
+    // The native arms landed — the "remembered only, not applied" copy must
+    // not reach the modal. The optional `note` prop is simply absent.
+    expect(modal!.props.note).toBeUndefined();
     h.host.unmount();
   });
 
-  it('AUDIO selection PERSISTS to the store but emits NO native audio surface (named refusal)', async () => {
+  it('AUDIO selection persists for the loaded title and fakes NO native prop (switch rides the command channel)', async () => {
     const h = await bootWithTracks();
     const modal = findRailModal(h.host.tree, AudioTrackList);
     // The picker is POPULATED (fake transport → store → modal), not phantom.
     expect(modal!.props.tracks).toEqual(GOLDEN_AUDIO_TRACKS);
     (modal!.props.onSelect as (id: string) => void)('as-2');
     h.rerender();
-    // Choice is remembered (store round-trip)...
+    // The id resolves to its rail row and the choice is remembered (store
+    // round-trip). The ORDINAL dispatch ([track.index]) is pinned by
+    // NativeAudioSelectionBoundary.test.ts — this venue cannot observe the
+    // command channel (UIManager stub no-op, per the S-mobile-once-12 idiom).
     expect(mockPlayerStore.currentAudioTrackId).toBe('as-2');
-    // ...but the native player receives NO audio prop — the ONLY track-ish
-    // prop it carries is subtitleUrl. A phantom `audioTrackId`/`audioUrl` on
-    // the native element would mean the refusal was faked away.
+    // An id that is NOT on the rail must be ignored, not persisted (rails and
+    // player must not drift — the find() join returns before any write).
+    (modal!.props.onSelect as (id: string) => void)('no-such-id');
+    h.rerender();
+    expect(mockPlayerStore.currentAudioTrackId).toBe('as-2');
+    // And the native player receives NO audio PROP — the switch is a command,
+    // never a prop-side fake. A phantom `audioTrackId`/`audioUrl` prop here
+    // would mean the graduation was papered over on the wrong channel.
     const player = findPlayer(h.host.tree)!;
     const nativeAudioProp = Object.keys(player.props).find(
       (k) => /audio/i.test(k) && k !== 'autoPlay',
