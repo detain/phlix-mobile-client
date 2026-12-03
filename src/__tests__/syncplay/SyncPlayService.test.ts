@@ -2511,6 +2511,82 @@ describe('SyncPlayService - Membership continuity (C1/C3/C4/M9/M10)', () => {
     }
   });
 
+  // S-mobile-once-34 fix1 (review S-mobile-once-34-r1 MAJOR-2): M10 above pins the FIRE
+  // side of the pong watchdog (unanswered pong → zombie kill). These two pin the DISARM
+  // side: an ANSWERED pong clears the pending stamp (bridgeSync / bridgeSyncDegraded in
+  // SyncPlayService.ts) so the 10 s stale window never opens on a healthy connection.
+  // Without the clear, the first tick after an answered pong would kill the live socket
+  // and re-dial — a mutation that previously survived the whole suite.
+  it('M10 disarm: an answered pong keeps the healthy socket alive across later 30 s ticks', async () => {
+    jest.useFakeTimers();
+    try {
+      setupMocks();
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
+      expect(MockWebSocket.builds).toBe(1);
+
+      // The open ping is answered; client_time omitted — the auto-match arm against the
+      // single outstanding ping (strict-match law, S-mobile-once-34).
+      expect(findSentMessage('syncplay_time_ping')).toBeDefined();
+      MockWebSocket.simulateMessage({
+        type: 'syncplay_time_pong',
+        server_time: Date.now(),
+      });
+      await pump();
+
+      // Several intervals on: every tick pings, every pong is answered within the same
+      // fake millisecond — the watchdog must never see a stale unanswered stamp.
+      for (let i = 0; i < 3; i += 1) {
+        jest.advanceTimersByTime(30_000);
+        MockWebSocket.simulateMessage({
+          type: 'syncplay_time_pong',
+          server_time: Date.now(),
+        });
+        await pump();
+      }
+
+      expect(MockWebSocket.builds).toBe(1); // no zombie kill, no re-dial
+      expect(MockWebSocket.instance?.close).not.toHaveBeenCalled(); // socket never killed
+    } finally {
+      jest.useRealTimers();
+      syncPlayService.disconnect();
+    }
+  });
+
+  it('M10 disarm (degraded): a rejected-but-answered pong also clears the stamp', async () => {
+    jest.useFakeTimers();
+    try {
+      setupMocks();
+      syncPlayService.connect('member-123');
+      await pump();
+      MockWebSocket.simulateOpen();
+      expect(MockWebSocket.builds).toBe(1);
+
+      // The open ping is answered immediately (same law as the test above).
+      expect(findSentMessage('syncplay_time_ping')).toBeDefined();
+      MockWebSocket.simulateMessage({ type: 'syncplay_time_pong' });
+      await pump();
+
+      // Pongs WITHOUT server_time: the library matches the outstanding ping then
+      // REJECTS the sample (onSyncDegraded) — a noisy-but-alive round trip still
+      // disarms the watchdog (only a deaf socket is a kill candidate).
+      for (let i = 0; i < 3; i += 1) {
+        jest.advanceTimersByTime(30_000);
+        MockWebSocket.simulateMessage({
+          type: 'syncplay_time_pong',
+        });
+        await pump();
+      }
+
+      expect(MockWebSocket.builds).toBe(1);
+      expect(MockWebSocket.instance?.close).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+      syncPlayService.disconnect();
+    }
+  });
+
   it('M10 AppState pair: background closes on our terms; foreground re-dials an intended group', async () => {
     setupMocks({}, { currentGroup: GROUP });
     syncPlayService.connect('member-123');

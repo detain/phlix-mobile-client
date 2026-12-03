@@ -204,12 +204,6 @@ function wireString(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
-/** Parse a wire field into a finite number at the boundary (strings, objects,
- * NaN/Infinity become undefined — the same parse-not-cast doctrine). */
-function wireNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 /**
  * MW-118: is this frame marked as a directed S446 nudge? The server stamps
  * `nudge` as a non-null OBJECT (drift_ms/direction/suggested_rate/... —
