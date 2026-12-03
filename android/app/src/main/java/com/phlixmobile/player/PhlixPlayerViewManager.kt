@@ -103,6 +103,20 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setAudioTrack(args.getDouble(0).toInt())
                 }
             }
+            // S-mobile-once-55b (finding phlix-mobile-once-056): graduated the
+            // brightness + aspect arms (view-side clamp / fail-soft); iOS
+            // PhlixPlayerViewManager.m setBrightness/setVideoGravity externs
+            // parity.
+            "setBrightness" -> {
+                if (args != null && args.size() > 0) {
+                    view.setBrightness(args.getDouble(0))
+                }
+            }
+            "setVideoGravity" -> {
+                if (args != null && args.size() > 0) {
+                    view.setVideoGravity(args.getString(0) ?: "")
+                }
+            }
         }
     }
 

@@ -15,8 +15,9 @@
 // (AVAsset select(_:in:)) and Android Media3 setTrackSelectionOverride —
 // so the name is now LIVE on both managers, the pending roster is empty,
 // (S-mobile-once-55 re-staged setBrightness/setVideoGravity ahead of the
-// companion native step S-mobile-once-55b — the roster pins below carry the
-// CURRENT truth, not this 10b-era sentence),
+// companion native step S-mobile-once-55b — which landed those arms and
+// re-emptied the roster: at tip the cross-platform set is NINE, not this
+// 10b-era seven; the roster pins below carry that truth),
 // the cross-platform set is seven, PlayerScreen dispatches the switch
 // (keyed by the wire's per-type ordinal `index`, never the DB-uuid `id`),
 // and the AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE refusal is retired with it.
@@ -43,17 +44,17 @@
 // every RCT_EXTERN_METHOD must take `reactTag:` first (without it Paper and
 // the Fabric interop layer can never route the command to the view), and the
 // iOS/Android shared command names must be unified (setVolume/setMuted/
-// setPlaybackRate — the rate arm joined the shared set at S-mobile-once-12;
-// setAudioTrack at this step).
+// setPlaybackRate — the rate arm joined the shared set at S-mobile-once-12,
+// setAudioTrack at 10b, and the brightness/gravity pair at S-mobile-once-55b).
 //
 // Bridge evidence (re-verified at S-mobile-once-10b):
 //   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — 9 RCT props,
-//     9 RCT commands (each reactTag:-routed on the manager, names unified with
+//     11 RCT commands (each reactTag:-routed on the manager, names unified with
 //     Android; startPiP/stopPiP iOS-only); the Swift wrapper resolves the
 //     ordinal inside the audible mediaSelectionGroup and bounds-checks.
 //   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
 //     — @ReactProp set unchanged; receiveCommand handles EXACTLY the pinned
-//     seven names.
+//     nine names.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -175,8 +176,10 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
         'play',
         'seekTo',
         'setAudioTrack',
+        'setBrightness',
         'setMuted',
         'setPlaybackRate',
+        'setVideoGravity',
         'setVolume',
         'startPiP',
         'stopPiP',
@@ -188,6 +191,10 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     // pre-10b refusal guard — retired with the arms; reactTag:-first routing
     // for this extern is pinned by the S-native-01 test below).
     expect(src).toMatch(/RCT_EXTERN_METHOD\(setAudioTrack:/);
+
+    // S-mobile-once-55b graduation pins: the staged duo is exported now too.
+    expect(src).toMatch(/RCT_EXTERN_METHOD\(setBrightness:/);
+    expect(src).toMatch(/RCT_EXTERN_METHOD\(setVideoGravity:/);
   });
 
   it('S-native-01: EVERY iOS RCT_EXTERN_METHOD takes reactTag: first (commands must route to the view)', () => {
@@ -213,6 +220,15 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     // Bounds-checked fail-soft: an out-of-range ordinal is ignored view-side
     // rather than crashing the player.
     expect(src).toMatch(/index >= 0, index < group\.options\.count/);
+    // S-mobile-once-55b graduation pins: real screen-brightness write + the
+    // three-mode gravity mapping on the wrapper ('fill' aspect-preserving
+    // fill, 'stretch' distort-to-fit).
+    expect(src).toMatch(/func setBrightness\(_ value: Double\)/);
+    expect(src).toMatch(/UIScreen\.main\.brightness/);
+    expect(src).toMatch(/func setVideoGravity\(_ mode: String\)/);
+    expect(src).toMatch(/case "fill": return \.resizeAspectFill/);
+    expect(src).toMatch(/case "stretch": return \.resize/);
+
     // Android-only API tokens must not leak into the iOS side (the two
     // platforms share the command NAME, not the mechanism).
     expect(src).not.toMatch(/setTrackSelectionParameters|TrackSelectionOverride/);
@@ -227,15 +243,17 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity', () => {
     const android = androidCommandNames();
     expect(android).toEqual([
       'pause',
       'play',
       'seekTo',
       'setAudioTrack',
+      'setBrightness',
       'setMuted',
       'setPlaybackRate',
+      'setVideoGravity',
       'setVolume',
     ]);
     // The one audio-selection-ish name on the bridge is the live switch.
@@ -269,12 +287,12 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     // no third category, nothing invented silently.
     expect(declared).toEqual([...new Set([...onBridges, ...pending])].sort());
 
-    // The pending roster is NOT empty at tip: S-mobile-once-55 (finding
-    // phlix-mobile-once-056) RE-STAGED setBrightness + setVideoGravity ahead
-    // of their arms (owned by S-mobile-once-55b). A staged name that
+    // The pending roster is EMPTY again at tip: S-mobile-once-55b landed the
+    // arms for the duo S-mobile-once-55 had staged (finding
+    // phlix-mobile-once-056). The tripwire stays live: a staged name that
     // graduates without being retired here reddens the declared-equality
-    // tripwire above; a half-landed name reddens the absence loop below.
-    expect([...pending].sort()).toEqual(['setBrightness', 'setVideoGravity']);
+    // above; a half-landed name reddens the absence loop below.
+    expect(pending).toEqual([]);
     // ...and a pending name must NOT be half-live: absent from both managers
     // (vacuously true on an empty roster; the mechanism stays pinned).
     for (const command of pending) {
@@ -283,7 +301,8 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     }
 
     // The cross-platform subset must equal what BOTH bridges implement —
-    // setAudioTrack joined it at graduation, so the shared set is seven.
+    // setAudioTrack joined at 10b, setBrightness/setVideoGravity at 55b —
+    // the shared set is nine.
     expect([...PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS].sort()).toEqual(
       iosCommandNames().filter((c) => androidCommandNames().includes(c)).sort(),
     );
@@ -316,6 +335,14 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(src).toMatch(/TrackSelectionOverride\(group\.mediaTrackGroup, index\)/);
     expect(src).toMatch(/if \(index < 0 \|\| index >= group\.length\) return/);
     expect(src).toMatch(/override fun onTracksChanged\(tracks: Tracks\)/);
+    // S-mobile-once-55b graduation pins: window-scoped screenBrightness +
+    // the stored Media3 resize-mode mapping.
+    expect(src).toMatch(/fun setBrightness\(value: Double\)/);
+    expect(src).toMatch(/screenBrightness = value\.toFloat\(\)\.coerceIn\(0f, 1f\)/);
+    expect(src).toMatch(/fun setVideoGravity\(mode: String\)/);
+    expect(src).toMatch(/"fill" -> AspectRatioFrameLayout\.RESIZE_MODE_ZOOM/);
+    expect(src).toMatch(/currentAspectRatioMode = resolved/);
+
     // The subtitle side-load is the OBSERVABLE arm — it must exist, else this
     // file's premise silently changed under S407.
     expect(src).toMatch(/setSubtitleUrl/);
@@ -335,11 +362,10 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
       expect(nativeAccepted.has(command)).toBe(true);
       expect(typedSurface.has(command)).toBe(true);
       // A typed name that is still PENDING must not ship as a raw call site.
-      // The roster now carries the S-mobile-once-55 staged pair
-      // (setBrightness/setVideoGravity); they are dispatched ONLY through
-      // dispatchStagedPlayerCommand with the typed map (never a quoted
-      // literal here), whose roster guard makes a pending send impossible —
-      // pinned structurally below.
+      // The roster is EMPTY at tip (S-mobile-once-55b graduated the pair);
+      // they are dispatched through dispatchStagedPlayerCommand with the
+      // typed map (never a quoted literal here), so the guarded route stays
+      // honest for the NEXT staged name — pinned structurally below.
       expect(PHLIX_PLAYER_PENDING_COMMANDS).not.toContain(command);
     }
     // Graduated law (inverts the pre-10b zero-audio rule): the ONE

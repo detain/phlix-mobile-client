@@ -55,8 +55,8 @@ export interface PhlixPlayerViewProps {
 
 /**
  * S-mobile-once-55 (finding phlix-mobile-once-056): how the video fills the
- * surface. These ARE the wire values for the staged `setVideoGravity`
- * command — the native arms (S-mobile-once-55b) map them per platform:
+ * surface. These ARE the wire values for the `setVideoGravity` command —
+ * the native arms (LIVE since S-mobile-once-55b) map them per platform:
  * iOS AVPlayerLayerVideoGravity resizeAspect / resizeAspectFill / resize;
  * Android Media3 AspectRatioFrameLayout RESIZE_MODE_FIT / RESIZE_MODE_ZOOM /
  * RESIZE_MODE_FILL. NOTE(devices): like every other native rendering leg in
@@ -93,7 +93,9 @@ export const ASPECT_MODE_LABELS: Record<AspectMode, string> = {
  * The declared surface is the union of the LIVE names (already on at least one
  * bridge) and the PENDING names enumerated in PHLIX_PLAYER_PENDING_COMMANDS
  * (interface provisioned ahead of the native arms, on NEITHER manager yet).
- * Cross-platform commands are the shared seven; startPiP/stopPiP are iOS-only
+ * Cross-platform commands are the shared nine (setBrightness + setVideoGravity
+ * graduated at S-mobile-once-55b: both bridges carry the screen-brightness arm
+ * and the resize-gravity arm); startPiP/stopPiP are iOS-only
  * (Android has no PiP branch and PlayerScreen gates the PiP control with
  * Platform.OS === 'ios'). setPlaybackRate joined the shared set at
  * S-mobile-once-12 (finding mobile-once-012): both bridges carry a
@@ -129,13 +131,14 @@ export const PHLIX_PLAYER_COMMANDS = {
   // key the JS rails and both natives share. Out-of-range indices are ignored
   // view-side (a stale selection must never break a working player).
   setAudioTrack: 'setAudioTrack',
-  // S-mobile-once-55 (finding phlix-mobile-once-056) STAGES these two names
-  // ahead of their native arms — see PHLIX_PLAYER_PENDING_COMMANDS. Both take
-  // ONE argument: setBrightness a number 0..1 (screen-level override),
-  // setVideoGravity an AspectMode wire string ('fit' | 'fill' | 'stretch').
-  // S-mobile-once-55b lands the arms (iOS UIScreen.main.brightness +
+  // S-mobile-once-55 (finding phlix-mobile-once-056) STAGED these two names;
+  // S-mobile-once-55b LANDED the arms (iOS UIScreen.main.brightness +
   // AVPlayerLayerVideoGravity; Android WindowManager screenBrightness +
-  // AspectRatioFrameLayout.RESIZE_MODE_*) and graduates both in one step.
+  // AspectRatioFrameLayout.RESIZE_MODE_*) and graduated both. Both take ONE
+  // argument: setBrightness a number 0..1 (screen-level override — app-window-
+  // scoped on Android, system-wide on iOS: documented divergence),
+  // setVideoGravity an AspectMode wire string ('fit' | 'fill' | 'stretch').
+  // A future re-stage re-enters PHLIX_PLAYER_PENDING_COMMANDS.
   setBrightness: 'setBrightness',
   setVideoGravity: 'setVideoGravity',
 } as const;
@@ -153,19 +156,18 @@ export type PhlixPlayerCommandName =
  * of this list into the live expectations (and, once on both platforms, into
  * PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS) in the same step that lands its arms.
  *
- * Current roster: setBrightness + setVideoGravity, staged by S-mobile-once-55
- * (finding phlix-mobile-once-056) with the native legs owned by the named
- * companion step S-mobile-once-55b.
+ * Current roster: EMPTY. S-mobile-once-55b landed the arms for the duo
+ * S-mobile-once-55 had staged (finding phlix-mobile-once-056), retiring the
+ * names exactly as the graduation law demands. The MECHANISM stays: the next
+ * staged name enters this list and graduates by moving into the live
+ * expectations in the step that lands its arms.
  */
-export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [
-  'setBrightness',
-  'setVideoGravity',
-];
+export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [];
 
 /**
  * Commands implemented on BOTH bridges (safe to dispatch unconditionally).
- * setAudioTrack graduated in S-mobile-once-10b: both managers now carry the
- * arm, making the shared set seven.
+ * setAudioTrack graduated in S-mobile-once-10b and setBrightness +
+ * setVideoGravity in S-mobile-once-55b, making the shared set nine.
  */
 export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandName[] = [
   'play',
@@ -175,6 +177,8 @@ export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandNa
   'setMuted',
   'setPlaybackRate',
   'setAudioTrack',
+  'setBrightness',
+  'setVideoGravity',
 ];
 
 /** Commands iOS exports but Android's receiveCommand has no branch for. */

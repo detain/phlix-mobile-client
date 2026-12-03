@@ -114,9 +114,9 @@ const GESTURE_HUD_FADE_MS = 500;
  * membership notice — a one-shot explanation, not a persistent banner). */
 const NATIVE_NOTE_MS = 4000;
 const BRIGHTNESS_UNARMED_NOTE =
-  'Brightness remembered — the native brightness arm lands with the companion step';
+  'Brightness remembered — the native brightness arm is not live on this build';
 const ASPECT_UNARMED_NOTE =
-  'Aspect choice remembered — the native video-gravity arm lands with the companion step';
+  'Aspect choice remembered — the native video-gravity arm is not live on this build';
 
 // M-MOBILE-90 (review mobile__crossfe Minor 17): the local
 // `NativePhlixPlayerProps` shadow — every event typed `any`, duplicating what
@@ -146,10 +146,10 @@ try {
 //
 // S-mobile-once-10 (finding mobile-once-010) provisioned the typed surface
 // with PENDING names (interface ahead of native legs); S-mobile-once-10b
-// landed setAudioTrack on both bridges and emptied the roster — until
-// S-mobile-once-55 (finding phlix-mobile-once-056) re-staged setBrightness
-// and setVideoGravity for its companion native step S-mobile-once-55b. The
-// mechanism stays: a pending command is a programming error to dispatch — no
+// landed setAudioTrack on both bridges and emptied the roster; S-mobile-once-
+// 55 re-staged setBrightness + setVideoGravity for its companion native step
+// S-mobile-once-55b, which landed the arms and returned the roster to EMPTY.
+// The mechanism stays: a pending command is a programming error to dispatch — no
 // manager has a branch for it, so the call would vanish into the bridge. Fail
 // loudly instead of silently no-op; the next staged name rides this guard.
 const dispatchPlayerCommand = (
@@ -179,8 +179,8 @@ const dispatchPlayerCommand = (
  * PHLIX_PLAYER_PENDING_COMMANDS). While pending the call returns false and
  * NOTHING is dispatched (dispatchPlayerCommand would throw by law); the UI
  * still holds the user's choice and shows the named-refusal note. When
- * S-mobile-once-55b lands the arms and removes the names from the roster,
- * these call-sites go live with zero further JS edits. The names are
+ * S-mobile-once-55b landed the arms and removed the names from the roster —
+ * these call-sites went live with zero further JS edits, exactly as staged. The names are
  * referenced through the typed map — never as a quoted literal inside a
  * dispatchPlayerCommand call — so NativeAudioSelectionBoundary's static
  * "pending names must not ship as call-sites" scan keeps its teeth.
@@ -272,10 +272,10 @@ const SpeedMenu: React.FC<{
 // S-mobile-once-55 (finding phlix-mobile-once-056): aspect-fill selector.
 // Same inline-sheet shape as SpeedMenu (lock-set law: components/player/*
 // belongs to sibling lanes). The rows set the session AspectMode and fire the
-// STAGED setVideoGravity command via the onSelect callback — while the arm is
-// pending the callback stores the choice and shows the named-refusal note
-// (see selectAspect), so the sheet works end-to-end the moment 55b
-// graduates the roster.
+// setVideoGravity command via the onSelect callback — LIVE since 55b
+// graduated the arm; selectAspect still routes the roster guard, so a
+// future re-stage stores the choice and shows the named-refusal note
+// (see selectAspect).
 const AspectMenu: React.FC<{
   visible: boolean;
   selected: AspectMode;
@@ -652,10 +652,11 @@ const PlayerScreen: React.FC = () => {
   // aspect selector ──────────────────────────────────────────────────────────
   // Volume rides the LIVE `volume` PROP (both bridges apply it view-side and
   // re-apply it across a player reload — the old hardcoded volume={1.0} is
-  // now only the DEFAULT). Brightness and gravity ride the STAGED commands:
-  // JS always stores the intent, dispatchStagedPlayerCommand refuses while
-  // the name is pending, and the named-refusal note says so honestly (the
-  // once-10 idiom). Refs mirror the playbackRate callback law: the gesture
+  // now only the DEFAULT). Brightness and gravity ride the once-STAGED
+  // commands — S-mobile-once-55b graduated both arms, so releases/picks
+  // dispatch live. dispatchStagedPlayerCommand's roster check and the named-
+  // refusal note stay in place (the once-10 idiom) for any future staged
+  // name. Refs mirror the playbackRate callback law: the gesture
   // reads LATEST values at dispatch time, state drives the labels/prop.
   const [volume, setVolumeState] = useState<number>(1);
   const volumeRef = useRef(1);
@@ -2321,7 +2322,7 @@ const PlayerScreen: React.FC = () => {
       />
 
       {/* S-mobile-once-55: aspect sheet (rows store the session mode and fire
-          the staged setVideoGravity command — note-shown while pending). */}
+          the setVideoGravity command — arm live since S-mobile-once-55b). */}
       <AspectMenu
         visible={showAspectMenu}
         selected={aspect}

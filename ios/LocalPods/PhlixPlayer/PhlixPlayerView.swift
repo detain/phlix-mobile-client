@@ -63,6 +63,19 @@ class PhlixPlayerView: RCTViewManager {
         withPlayerView(reactTag) { $0.setAudioTrack(Int(index)) }
     }
 
+    // S-mobile-once-55b (finding phlix-mobile-once-056): arms for the pair
+    // S-mobile-once-55 staged. setBrightness takes a 0..1 number applied at
+    // SCREEN level by the wrapper; setVideoGravity takes the AspectMode wire
+    // string ('fit' | 'fill' | 'stretch') and is resolved view-side — an
+    // unknown value fails soft, mirroring the out-of-range audio-ordinal law.
+    @objc func setBrightness(_ reactTag: NSNumber, brightness: Double) {
+        withPlayerView(reactTag) { $0.setBrightness(brightness) }
+    }
+
+    @objc func setVideoGravity(_ reactTag: NSNumber, gravity: String) {
+        withPlayerView(reactTag) { $0.setVideoGravity(gravity) }
+    }
+
     @objc func startPiP(_ reactTag: NSNumber) {
         withPlayerView(reactTag) { $0.startPiP() }
     }
@@ -178,6 +191,50 @@ class PhlixPlayerViewWrapper: UIView {
         asset.select(group.options[index], in: group)
     }
 
+    // S-mobile-once-55b (finding phlix-mobile-once-056): the selected aspect
+    // stance, stored on the VIEW (player-recreation law, playbackRate
+    // precedent). 'fit' == .resizeAspect == the implicit behavior both players
+    // had before this arm existed, so the default can never disagree with the
+    // bridge. The AVPlayerLayer survives loadVideo's cleanup (only player/
+    // item are nilled), but setupPlayer adopts the stored value too so any
+    // future layer recreation keeps the user's choice.
+    private(set) var videoGravityMode: String = "fit"
+
+    private static func avVideoGravity(for mode: String) -> AVLayerVideoGravity {
+        switch mode {
+        case "fill": return .resizeAspectFill
+        case "stretch": return .resize
+        default: return .resizeAspect
+        }
+    }
+
+    /// Map the AspectMode wire string onto AVPlayerLayerVideoGravity and apply
+    /// it immediately. Unknown modes are IGNORED (fail-soft): a stale or
+    /// foreign gravity string must never break a working player — mirrors
+    /// Android's setVideoGravity in PhlixPlayerView.kt. Device-verified only
+    /// (this venue builds no Xcode target).
+    func setVideoGravity(_ mode: String) {
+        switch mode {
+        case "fit", "fill", "stretch": break
+        default: return
+        }
+        videoGravityMode = mode
+        playerLayer?.videoGravity = Self.avVideoGravity(for: mode)
+    }
+
+    /// S-mobile-once-55b: the brightness arm — a SCREEN-level override, which
+    /// is what the edge-swipe gesture means to a viewer (not an audio-volume
+    /// re-channel). UIScreen.main.brightness changes device brightness
+    /// SYSTEM-WIDE; Android's arm is app-window-scoped (WindowManager
+    /// LayoutParams.screenBrightness) — that scope divergence is platform-
+    /// inherent (Android has no unprivileged system-wide lever) and is
+    /// disclosed, not papered over. Clamped 0..1 view-side before applying.
+    func setBrightness(_ value: Double) {
+        #if os(iOS)
+        UIScreen.main.brightness = CGFloat(max(0, min(1, value)))
+        #endif
+    }
+
     /// Single source of truth mapping (volume, muted) onto the live player.
     private func applyVolumeState() {
         let clamped = max(0, min(1, volume))
@@ -219,7 +276,9 @@ class PhlixPlayerViewWrapper: UIView {
 
     private func setupPlayer() {
         playerLayer = AVPlayerLayer()
-        playerLayer?.videoGravity = .resizeAspect
+        // S-mobile-once-55b: adopt the STORED mode ('fit' default == the old
+        // hardcoded .resizeAspect) so layer recreation cannot reset the pick.
+        playerLayer?.videoGravity = Self.avVideoGravity(for: videoGravityMode)
         playerLayer?.frame = bounds
         if let playerLayer = playerLayer {
             self.layer.addSublayer(playerLayer)

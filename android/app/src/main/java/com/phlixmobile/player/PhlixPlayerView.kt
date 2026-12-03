@@ -22,6 +22,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
@@ -64,6 +65,12 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     // point at. Cleared on genuine src change (per-title scoping law —
     // PlayerScreen resets its rails on every load).
     private var currentAudioTrackIndex: Int? = null
+
+    // S-mobile-once-55b (finding phlix-mobile-once-056): selected aspect stance
+    // as a Media3 resize mode, stored view-side like currentPlaybackRate.
+    // RESIZE_MODE_FIT == PlayerView's own default == the implicit behavior
+    // both players had before this arm existed.
+    private var currentAspectRatioMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
 
     // Event callbacks — declared here and WIRED IN init{} BELOW to the RN
     // bridge (S-native-05 r1 CRITICAL: they were invoked by emitProgress and
@@ -241,6 +248,8 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private fun setupPlayerView() {
         playerView = PlayerView(context).apply {
             useController = false
+            // S-mobile-once-55b: adopt the stored mode on (re)creation.
+            resizeMode = currentAspectRatioMode
             layoutParams = LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.MATCH_PARENT
@@ -428,6 +437,39 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
                 .build(),
         )
+    }
+
+    /**
+     * S-mobile-once-55b (finding phlix-mobile-once-056): the brightness arm.
+     * WINDOW-scoped on Android (WindowManager.LayoutParams.screenBrightness
+     * over the current Activity's window — the unprivileged ceiling on this
+     * platform); iOS's arm writes UIScreen.main.brightness system-wide. The
+     * scope divergence is platform-inherent and disclosed, not papered over.
+     * Fail-soft: no current activity (headless/teardown) is a no-op.
+     */
+    fun setBrightness(value: Double) {
+        val window = (context as? ReactContext)?.currentActivity?.window ?: return
+        val params = window.attributes
+        params.screenBrightness = value.toFloat().coerceIn(0f, 1f)
+        window.attributes = params
+    }
+
+    /**
+     * S-mobile-once-55b: aspect arm — maps the AspectMode wire strings onto
+     * Media3 resize modes ('fit' -> RESIZE_MODE_FIT letterbox, 'fill' ->
+     * RESIZE_MODE_ZOOM aspect-preserving crop, 'stretch' -> RESIZE_MODE_FILL
+     * distorted) and stores the choice view-side (recreation law). Unknown
+     * modes ignored (fail-soft, iOS parity).
+     */
+    fun setVideoGravity(mode: String) {
+        val resolved = when (mode) {
+            "fit" -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> return
+        }
+        currentAspectRatioMode = resolved
+        playerView?.resizeMode = resolved
     }
 
     fun play() {

@@ -2736,8 +2736,8 @@ describe('PlayerScreen — S-mobile-once-12 playback speed sheet', () => {
 // S-mobile-once-55 (finding phlix-mobile-once-056): slide-gesture + aspect
 // selector JS surface. Same law as the speed-sheet suite above: jest.setup's
 // UIManager stub makes dispatchPlayerCommand a no-op, so NOTHING native is
-// observable here — the bridge truth (and the staged roster the two new
-// commands ride until S-mobile-once-55b graduates them) is pinned by
+// observable here — the bridge truth (both new arms are LIVE on the
+// managers since S-mobile-once-55b) is pinned by
 // NativeAudioSelectionBoundary.test.ts. This suite owns the responder LAW
 // (what claims the gesture, what the live `volume` PROP does, what the
 // pending arms store + state) and the aspect selector wiring.
@@ -2845,7 +2845,7 @@ describe('PlayerScreen — S-mobile-once-55 slide gestures + aspect selector', (
     expect(noteEl(h.host.tree)).toBeNull();
   });
 
-  it('left-half vertical drag drives brightness behind the staged guard — named refusal, value remembered', async () => {
+  it('left-half vertical drag drives brightness — the arm is live, no refusal, value remembered', async () => {
     const h = await bootDirectPlay();
     const s = surface(h.host.tree)!;
     const claim = s.props.onMoveShouldSetResponder as (e: ResponderEv) => boolean;
@@ -2867,11 +2867,11 @@ describe('PlayerScreen — S-mobile-once-55 slide gestures + aspect selector', (
 
     release(touch(100, 760));
     h.rerender();
-    // The staged arm refuses while setBrightness is pending (jest can't see
-    // the dispatch either way — the LAW observable here is the honest note
-    // and that the gesture completed without throwing).
-    expect(noteEl(h.host.tree)).not.toBeNull();
-    expect(textOf(noteEl(h.host.tree))).toContain('native brightness arm');
+    // S-mobile-once-55b graduated the arm: the dispatch passes the (empty)
+    // roster guard into the jest UIManager stub — a no-op, so the LAW
+    // observable here is the gesture completing with NO named refusal and
+    // the session value remembered for the next drag.
+    expect(noteEl(h.host.tree)).toBeNull();
   });
 
   it('sub-threshold and horizontal-dominant drags never claim — taps and rails keep their meaning', async () => {
@@ -2889,7 +2889,7 @@ describe('PlayerScreen — S-mobile-once-55 slide gestures + aspect selector', (
     expect(hudEl(h.host.tree)).toBeNull();
   });
 
-  it('the aspect pill opens the sheet; a pick stores the mode, marks the pill, and states the staged refusal', async () => {
+  it('the aspect pill opens the sheet; a pick stores the mode, marks the pill, and dispatches live (no refusal)', async () => {
     const h = await bootDirectPlay();
     const sheet = () => findAspectSheet(h.host.tree)!;
     const pill = () => findButton(h.host.tree, 'Aspect ratio')!;
@@ -2911,8 +2911,7 @@ describe('PlayerScreen — S-mobile-once-55 slide gestures + aspect selector', (
     expect(sheet().props.visible).toBe(false); // a pick dismisses (SpeedMenu law)
     expect(sheet().props.selected).toBe('fill');
     expect(activeArm()).not.toBe(false); // active tint marks the non-default stance
-    expect(noteEl(h.host.tree)).not.toBeNull();
-    expect(textOf(noteEl(h.host.tree))).toContain('video-gravity');
+    expect(noteEl(h.host.tree)).toBeNull(); // arms live since 55b — no refusal
 
     (sheet().props.onSelect as (m: string) => void)('fit');
     h.rerender();

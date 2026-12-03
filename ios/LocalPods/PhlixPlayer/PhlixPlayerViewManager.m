@@ -36,6 +36,14 @@ RCT_EXTERN_METHOD(setPlaybackRate:(nonnull NSNumber *)reactTag rate:(double)rate
 // AVPlayer selectMediaOption on the audible group. Mirrors Android's
 // receiveCommand "setAudioTrack" branch.
 RCT_EXTERN_METHOD(setAudioTrack:(nonnull NSNumber *)reactTag index:(double)index)
+// S-mobile-once-55b (finding phlix-mobile-once-056): graduated the staged pair.
+// setBrightness takes a 0..1 screen-level override (UIScreen.main.brightness,
+// clamped view-side); setVideoGravity takes the AspectMode wire string
+// ('fit' | 'fill' | 'stretch'), resolved view-side (AVPlayerLayerVideoGravity;
+// unknown modes fail soft). Mirrors Android's receiveCommand
+// "setBrightness"/"setVideoGravity" branches.
+RCT_EXTERN_METHOD(setBrightness:(nonnull NSNumber *)reactTag brightness:(double)brightness)
+RCT_EXTERN_METHOD(setVideoGravity:(nonnull NSNumber *)reactTag gravity:(NSString *)gravity)
 // P3-S4: Picture-in-Picture
 RCT_EXTERN_METHOD(startPiP:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(stopPiP:(nonnull NSNumber *)reactTag)
