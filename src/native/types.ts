@@ -62,20 +62,25 @@ export interface PhlixPlayerViewProps {
  * UIManager.dispatchViewManagerCommand(nodeHandle, name, args) with exactly
  * these names.
  *
- * Names MUST match the native managers byte-for-byte:
+ * LIVE names MUST match the native managers byte-for-byte:
  *   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — RCT_EXTERN_METHOD,
  *     each taking `reactTag:` as its first argument (the bridge/interop layer
  *     prepends the view tag when routing a dispatched command).
  *   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
  *     — receiveCommand branches.
+ * The declared surface is the union of the LIVE names (already on at least one
+ * bridge) and the PENDING names enumerated in PHLIX_PLAYER_PENDING_COMMANDS
+ * (interface provisioned ahead of the native arms, on NEITHER manager yet).
  * Cross-platform commands are the shared six; startPiP/stopPiP are iOS-only
  * (Android has no PiP branch and PlayerScreen gates the PiP control with
- * Platform.OS === 'ios'). setPlaybackRate joins the shared set at
+ * Platform.OS === 'ios'). setPlaybackRate joined the shared set at
  * S-mobile-once-12 (finding mobile-once-012): both bridges carry a
  * 0.5..3.0 rate arm (AVPlayer.rate / Media3 PlaybackParameters).
  *
- * NativeAudioSelectionBoundary.test.ts asserts this runtime surface against
- * both managers — the typed interface cannot fabricate commands.
+ * NativeAudioSelectionBoundary.test.ts asserts declared === live-on-bridges ∪
+ * pending against both managers — the typed interface cannot fabricate
+ * commands, and a pending name that graduates onto the bridges without being
+ * retired from PHLIX_PLAYER_PENDING_COMMANDS reddens the same tripwire.
  */
 export const PHLIX_PLAYER_COMMANDS = {
   play: 'play',
@@ -89,13 +94,38 @@ export const PHLIX_PLAYER_COMMANDS = {
   setPlaybackRate: 'setPlaybackRate',
   startPiP: 'startPiP',
   stopPiP: 'stopPiP',
+  // S-mobile-once-10 (finding mobile-once-010): the audio-track-switch arm,
+  // PROVISIONED on the interface — the name is frozen here (a string of the
+  // track's wire id) while the native legs land in S-mobile-once-10b
+  // (AVPlayer selectMediaOption AVMediaTypeAudio / Media3
+  // setTrackSelectionOverride). Until both managers carry it the name lives in
+  // PHLIX_PLAYER_PENDING_COMMANDS and dispatching it is a fail-fast error.
+  setAudioTrack: 'setAudioTrack',
 } as const;
 
 /** Every command name any supported bridge can receive. */
 export type PhlixPlayerCommandName =
   (typeof PHLIX_PLAYER_COMMANDS)[keyof typeof PHLIX_PLAYER_COMMANDS];
 
-/** Commands implemented on BOTH bridges (safe to dispatch unconditionally). */
+/**
+ * Commands declared on the interface but implemented on NEITHER bridge yet —
+ * the native legs are deferred work with a named owning step. Never dispatch a
+ * pending name: dispatchPlayerCommand fails fast on it, and
+ * NativeAudioSelectionBoundary.test.ts pins both the pending list's contents
+ * and its absence from both managers. A pending name graduates by MOVING out
+ * of this list into the live expectations (and, once on both platforms, into
+ * PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS) in the same step that lands its arms.
+ */
+export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [
+  'setAudioTrack',
+];
+
+/**
+ * Commands implemented on BOTH bridges (safe to dispatch unconditionally).
+ * setAudioTrack is deliberately ABSENT: it is pending (see
+ * PHLIX_PLAYER_PENDING_COMMANDS) until S-mobile-once-10b lands the iOS and
+ * Android arms, at which point it graduates to seven.
+ */
 export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandName[] = [
   'play',
   'pause',

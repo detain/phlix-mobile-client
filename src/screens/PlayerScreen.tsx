@@ -63,6 +63,7 @@ import { useSheetBottomPad } from '../components/ui/ModalSheet';
 import { downloadService } from '../services/DownloadService';
 import { playbackProgressReporter } from '../services/PlaybackProgressReporter';
 import type { PlaybackEvent, PhlixPlayerViewProps, PhlixPlayerCommandName } from '../native/types';
+import { PHLIX_PLAYER_PENDING_COMMANDS } from '../native/types';
 import {
   syncPlayService,
   type PlaybackCommand,
@@ -119,11 +120,24 @@ try {
 // iOS/Android bridge sources at runtime. Under the new architecture the bridge
 // routes each command to the manager method by name with the view's reactTag
 // prepended (S-native-01: every iOS RCT_EXTERN_METHOD now takes `reactTag:`).
+//
+// S-mobile-once-10 (finding mobile-once-010): the typed surface also carries
+// PENDING names (interface provisioned ahead of the native legs — currently
+// setAudioTrack, whose arms land in S-mobile-once-10b). A pending command is
+// a programming error to dispatch: no manager has a branch for it, so the
+// call would vanish into the bridge. Fail loudly instead of silently no-op.
 const dispatchPlayerCommand = (
   ref: React.RefObject<any>,
   command: PhlixPlayerCommandName,
   args?: any[],
 ) => {
+  if (PHLIX_PLAYER_PENDING_COMMANDS.includes(command)) {
+    throw new Error(
+      `dispatchPlayerCommand: '${command}' is declared on the player interface but not yet ` +
+        'implemented on the native bridges (see PHLIX_PLAYER_PENDING_COMMANDS). ' +
+        'Dispatching it would be silently dropped — graduate it in its owning native step first.',
+    );
+  }
   if (ref.current) {
     const nodeHandle = findNodeHandle(ref.current);
     if (nodeHandle) {
@@ -206,13 +220,17 @@ const SpeedMenu: React.FC<{
 };
 
 /**
- * S407 NAMED REFUSAL (audio tracks): the picker persists the viewer's choice
- * to the store, but APPLYING it to the native player is unsupported — the JS
- * bridge exposes no audio-selection surface at all:
+ * S407 NAMED REFUSAL (audio tracks), staged by S-mobile-once-10 (finding
+ * mobile-once-010): the picker persists the viewer's choice to the store, but
+ * APPLYING it to the native player is still unsupported — the JS interface now
+ * DECLARES the switch command (PHLIX_PLAYER_COMMANDS.setAudioTrack, name
+ * frozen ahead of the native legs) while NEITHER manager implements it, so the
+ * name sits in PHLIX_PLAYER_PENDING_COMMANDS and dispatchPlayerCommand refuses
+ * it fail-fast. The live bridge surface is unchanged:
  *  - iOS exports exactly 9 props (src/autoPlay/startPosition/volume/muted/
  *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 8 reactTag:-routed
  *    commands (play/pause/seekTo/setVolume/setMuted/setPlaybackRate/
- *    startPiP/stopPiP — names unified with Android; setPlaybackRate joins
+ *    startPiP/stopPiP — names unified with Android; setPlaybackRate joined
  *    the shared set at S-mobile-once-12; startPiP/stopPiP iOS-only) —
  *    `ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m`, no
  *    `selectMediaOption`/`AVAudioMediaSelectionOption` anywhere in the pod.
@@ -220,15 +238,18 @@ const SpeedMenu: React.FC<{
  *    — `android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt`.
  * Inventing a native method is out of bounds; the refusal is stated visibly at
  * the picker instead. `src/screens/__tests__/NativeAudioSelectionBoundary.test.ts`
- * pins the real bridge surface — if a native audio API ever lands, that test
- * goes RED and this constant must be retired with it.
+ * pins the real bridge surface and the pending roster — when
+ * S-mobile-once-10b lands the native arms, that test graduates setAudioTrack
+ * (pending list empties, bridge expectations gain the arm) and this constant
+ * must be retired with the refusal copy in the same step.
  *
  * ROADMAP (MOB-40): a real fix needs a native track-switch command on both
- * platforms (iOS AVMediaSelectionGroup, Android ExoPlayer track selection) plus
- * a JS bridge method; until then this honest copy stays. Not built here.
+ * platforms (iOS AVMediaSelectionGroup selectMediaOption, Android ExoPlayer
+ * setTrackSelectionOverride) plus the dispatch call site — that is
+ * S-mobile-once-10b, the named owning step of this deferral.
  */
 export const AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE =
-  'Choosing a track here remembers it as your preference — it does NOT change the audio you are hearing. The native player exposes no track-switching command yet, so the choice cannot reach the live stream; it will apply once the player supports switching.';
+  'Choosing a track here remembers it as your preference — it does NOT change the audio you are hearing. The player bridge now declares the track-switch command, but the native arms that apply it are still landing (iOS and Android), so this choice cannot reach the live stream yet; it will apply once they ship.';
 
 /**
  * P5-S5 (w36L4-MAJOR-1 cure): detect the server's playback-lane access denials —
@@ -1927,9 +1948,14 @@ const PlayerScreen: React.FC = () => {
         onClose={() => setShowSubtitlePicker(false)}
       />
 
-      {/* P3B-S7 + S407: Audio picker fed the store rail. Selection PERSISTS;
-          applying it natively is the named refusal (footnote + bridge-boundary
-          test) — see AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE. */}
+      {/* P3B-S7 + S407 + S-mobile-once-10: Audio picker fed the store rail.
+          Selection PERSISTS; applying it natively is the staged named refusal
+          (footnote + bridge-boundary test) — see AUDIO_TRACK_APPLY_UNSUPPORTED_
+          NATIVE. setAudioTrack is declared on the typed bridge interface with
+          its name frozen, but no manager implements it until
+          S-mobile-once-10b lands the native arms; until then this onSelect
+          must NOT dispatch it (dispatchPlayerCommand fails fast on pending
+          names), and no audio-bearing prop may reach the native element. */}
       <AudioTrackList
         visible={showAudioPicker}
         tracks={audioTracksState}
