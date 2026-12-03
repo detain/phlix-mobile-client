@@ -6,7 +6,7 @@
  */
 
 // src/components/player/SleepTimer.tsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Modal,
   View,
@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { useSheetBottomPad } from '../ui/ModalSheet'; // MOB-11
 import CloseGlyph from '../ui/CloseGlyph'; // MW-103
+import { useAppActiveInterval } from '../../utils/useAppActiveInterval';
 
 const PRESET_MINUTES = [15, 30, 45, 60, 90, 120];
 
@@ -128,64 +129,59 @@ export const SleepTimerDisplay: React.FC<SleepTimerDisplayProps> = ({
 /** Hook: manages sleep-timer countdown, calls `onFire` when it expires. */
 export const useSleepTimer = (onFire: () => void) => {
   const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // S-ui-41 (phlix-mobile-ui-072): the 1 Hz countdown runs on the shared
+  // AppState-aware tick — backgrounding the app stops burning wake cycles on
+  // a frozen countdown and foregrounding resumes it. `running` is the armed
+  // flag; like the old still-armed handle it separates EXPIRY from CANCEL.
+  const [running, setRunning] = useState(false);
 
   // Clear timer helper
   const clearTimer = () => {
-    if (intervalRef.current !== null) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
+    setRunning(false);
     setRemainingSeconds(0);
   };
 
   const startTimer = (minutes: number) => {
-    clearTimer();
     if (minutes <= 0) {
       // S-ui-09 (phlix-mobile-ui-012): a non-positive duration is a CANCEL,
-      // not an expiry. clearTimer() has already disarmed the interval and
-      // reset the countdown, and the terminal effect's still-armed-handle
-      // guard (MW-015) keeps that transition inert — so cancelling never
-      // dispatches the pause. The old arm called onFire() here, making the
-      // historic 'Cancel Timer' route (onSelect(0) → startTimer(0)) pause
-      // the media it had just unscheduled. Natural expiry fires ONLY from
-      // the transition effect below.
+      // not an expiry. Disarming `running` (and resetting the countdown) in
+      // the same batch keeps the terminal transition guard below inert — so
+      // cancelling never dispatches the pause. The old arm called onFire()
+      // here, making the historic 'Cancel Timer' route (onSelect(0) →
+      // startTimer(0)) pause the media it had just unscheduled. Natural
+      // expiry fires ONLY from the transition effect below.
+      setRunning(false);
+      setRemainingSeconds(0);
       return;
     }
     const total = minutes * 60;
     setRemainingSeconds(total);
-    // MW-015 (review mobile__crossfe): the tick must stay a PURE decrement —
-    // React 19 StrictMode double-invokes updater functions in development,
-    // and the old arm ran its teardown and callback INSIDE the updater, so
-    // every expiry dispatched the terminal pause twice. Side effects belong
-    // in the effect below, which commits exactly once per transition.
-    intervalRef.current = setInterval(() => {
-      setRemainingSeconds((prev) => Math.max(0, prev - 1));
-    }, 1000);
+    setRunning(true);
   };
 
+  // MW-015 (review mobile__crossfe): the tick stays a PURE decrement — React
+  // 19 StrictMode double-invokes updater functions in development, so side
+  // effects belong in the effect below, which commits once per transition.
+  useAppActiveInterval(
+    () => setRemainingSeconds((prev) => Math.max(0, prev - 1)),
+    1000,
+    running
+  );
+
   // Terminal arm (MW-015): watches the countdown's transition to zero and
-  // disarms + fires ONCE, after the commit. `intervalRef.current !== null`
-  // separates EXPIRY (the tick reached 0 while the interval is still armed)
-  // from an explicit cancel (clearTimer has already nullled the handle), so
+  // disarms + fires ONCE, after the commit. The `running` flag separates
+  // EXPIRY (the tick reached 0 while the countdown is still armed) from an
+  // explicit cancel (startTimer(0)/clearTimer have already disarmed it), so
   // cancelling never fires the pause and an expiry never double-fires.
   useEffect(() => {
-    if (remainingSeconds === 0 && intervalRef.current !== null) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
+    if (remainingSeconds === 0 && running) {
+      setRunning(false);
       onFire();
     }
     // Fresh `onFire` closes over the committing render; a mid-countdown
-    // identity change re-runs this effect and the null-guard below keeps
+    // identity change re-runs this effect and the `running` guard below keeps
     // the re-run inert — only the expiry transition itself fires the pause.
-  }, [remainingSeconds, onFire]);
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (intervalRef.current !== null) clearInterval(intervalRef.current);
-    };
-  }, []);
+  }, [remainingSeconds, running, onFire]);
 
   return { remainingSeconds, startTimer, clearTimer };
 };

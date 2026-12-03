@@ -65,11 +65,20 @@ describe('MW-015 — sleep-timer terminal arm lives outside the state updater', 
   // firing, expiry fires once. These source pins stay as structural
   // defense-in-depth (the regexes cannot see what behavior tests can), but any
   // future question of "what does the timer DO" is answered by that file.
+  //
+  // S-ui-41 (phlix-mobile-ui-072) rotated the region BELOW to the new shape:
+  // the hand-owned intervalRef became the shared AppState-aware tick
+  // (useAppActiveInterval) and the "still-armed handle" guard became a
+  // `running` flag (a handle cannot be read on a paused-but-armed hook). The
+  // MW-015 law those pins defend — pure decrement updater, terminal side
+  // effects live in the transition effect — is re-pinned on the new shape,
+  // not relaxed: the tick still only decrements, and EXPIRY vs CANCEL is
+  // still decided by the armed flag at the moment zero is reached.
   const sleep = read('components', 'player', 'SleepTimer.tsx');
 
-  // Slice out the interval callback body (from the handle assignment to the
-  // 1000 ms close) — the region whose purity is the law.
-  const tick = sleep.match(/intervalRef\.current = setInterval\(\(\) => \{([\s\S]*?)\}, 1000\);/);
+  // Slice out the shared hook's tick callback (from the arrow to the 1000 ms
+  // interval argument) — the region whose purity is the law.
+  const tick = sleep.match(/useAppActiveInterval\(\s*\(\) => ([\s\S]*?),\s*\n\s*1000,/);
 
   it('the tick is a PURE decrement updater', () => {
     expect(tick).not.toBeNull();
@@ -81,12 +90,13 @@ describe('MW-015 — sleep-timer terminal arm lives outside the state updater', 
     expect(tick![1]).not.toContain('onFire');
   });
 
-  it('the terminal arm is a transition effect guarded by the still-armed handle', () => {
+  it('the terminal arm is a transition effect guarded by the still-armed flag', () => {
     // The guard is what separates EXPIRY (fire) from explicit cancel
-    // (clearTimer has already nullled intervalRef) — pinned by shape.
+    // (startTimer(0)/clearTimer have already disarmed `running`) — pinned by
+    // shape, mirroring the intervalRef law it replaces.
     expect(sleep).toMatch(
-      /if \(remainingSeconds === 0 && intervalRef\.current !== null\)/
+      /if \(remainingSeconds === 0 && running\)/
     );
-    expect(sleep).toMatch(/clearInterval\(intervalRef\.current\);\s*\n\s*intervalRef\.current = null;\s*\n\s*onFire\(\);/);
+    expect(sleep).toMatch(/setRunning\(false\);\s*\n\s*onFire\(\);/);
   });
 });

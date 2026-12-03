@@ -24,6 +24,7 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCastStore } from '../../stores/useCastStore';
 import type { RootStackParamList } from '../../types/navigation';
 import { castPillNavigateParams, isCastPillVisible } from './castPillHelpers';
+import { useAppActiveInterval } from '../../utils/useAppActiveInterval';
 
 /** Liveness poll while only the pill is up (CastScreen polls faster itself). */
 const PILL_POLL_MS = 10000;
@@ -46,18 +47,23 @@ export const CastSessionPill: React.FC = () => {
   // an immediate read (so the label is not stale after re-entry) plus a slow
   // interval, which doubles as end-detection — a server-confirmed `active:
   // false` retires the session in the store and this effect cleans up.
+  // S-ui-41 (phlix-mobile-ui-072): the interval is the shared AppState-aware
+  // one — a backgrounded app must not keep polling a session nobody is
+  // watching; it resumes on foreground.
   useEffect(() => {
     if (!visible) {
       return;
     }
     // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
     void refreshStatus();
-    const timer = setInterval(() => {
-      // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
-      void refreshStatus();
-    }, PILL_POLL_MS);
-    return () => clearInterval(timer);
   }, [visible, refreshStatus]);
+
+  useAppActiveInterval(
+    // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
+    () => void refreshStatus(),
+    PILL_POLL_MS,
+    visible
+  );
 
   if (!visible || !activeDevice) {
     return null;

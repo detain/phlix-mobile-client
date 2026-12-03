@@ -41,6 +41,7 @@ import {
   scanJobBadge,
 } from './admin/adminScreenHelpers';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
 const POLL_INTERVAL_MS = 2500;
 
@@ -71,11 +72,12 @@ const AdminLibrariesScreen: React.FC = () => {
   // Per-library live scan job (keyed by library id), driven by the poll.
   const [scanJobs, setScanJobs] = useState<Record<string, ScanJob | null>>({});
 
-  // Set of library ids currently being polled. A single interval ticks all of
-  // them; it is started lazily and torn down when none remain active OR on
-  // unmount (cleanup below) so no timer leaks.
+  // Set of library ids currently being polled. The single tick loop is the
+  // shared AppState-aware hook (S-ui-41 / phlix-mobile-ui-072) keyed off
+  // `pollingActive`: started when the first id arrives, torn down when none
+  // remain, when the app backgrounds, and on unmount — no timer leaks.
   const pollingIds = useRef<Set<string>>(new Set());
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [pollingActive, setPollingActive] = useState(false);
   const mountedRef = useRef(true);
   // S-ui-37 (phlix-mobile-ui-059): in-flight latch for pollOnce. A slow status
   // endpoint can outlive a 2.5s tick, so the interval may fire while the
@@ -100,10 +102,10 @@ const AdminLibrariesScreen: React.FC = () => {
   const [historyJobs, setHistoryJobs] = useState<ScanJob[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const stopTimerIfIdle = useCallback(() => {
-    if (pollingIds.current.size === 0 && timerRef.current !== null) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
+  const stopPollingIfIdle = useCallback(() => {
+    if (pollingIds.current.size === 0) {
+      // Bail without a state write if the loop is already disarmed.
+      setPollingActive((prev) => (prev ? false : prev));
     }
   }, []);
 
@@ -133,21 +135,16 @@ const AdminLibrariesScreen: React.FC = () => {
           pollingIds.current.delete(id);
         }
       }
-      stopTimerIfIdle();
+      stopPollingIfIdle();
     } finally {
       pollInFlightRef.current = false;
     }
-  }, [getScanStatus, stopTimerIfIdle]);
+  }, [getScanStatus, stopPollingIfIdle]);
 
   const startPolling = useCallback(
     (id: string) => {
       pollingIds.current.add(id);
-      if (timerRef.current === null) {
-        timerRef.current = setInterval(() => {
-          // eslint-disable-next-line no-void -- fire-and-forget; pollOnce owns its errors
-          void pollOnce();
-        }, POLL_INTERVAL_MS);
-      }
+      setPollingActive(true);
       // Kick an immediate poll so the badge appears without waiting a full
       // tick. If a pass is already in flight the kick is a no-op (latch above)
       // and the optimistic Queued badge from triggerJob stands until it lands.
@@ -155,6 +152,16 @@ const AdminLibrariesScreen: React.FC = () => {
       void pollOnce();
     },
     [pollOnce]
+  );
+
+  // S-ui-41 (phlix-mobile-ui-072): the shared tick loop — paused while the app
+  // is backgrounded, resumed on foreground, never leaking past unmount. The
+  // S-ui-37 in-flight latch inside pollOnce still guards overlapping passes.
+  useAppActiveInterval(
+    // eslint-disable-next-line no-void -- fire-and-forget; pollOnce owns its errors
+    () => void pollOnce(),
+    POLL_INTERVAL_MS,
+    pollingActive
   );
 
   const refresh = useCallback(() => {
@@ -186,21 +193,17 @@ const AdminLibrariesScreen: React.FC = () => {
     navigation.navigate('AdminFsBrowse', { mode: 'pick' });
   };
 
-  // Single source of truth for timer teardown on unmount — no leaked intervals.
+  // Unmount liveness teardown. The interval itself is owned (and cleaned) by
+  // the shared hook above — no leaked timers by construction.
   useEffect(() => {
     mountedRef.current = true;
     // Capture the stable ref objects so the cleanup operates on the same
-    // Set/interval the component mutates (these refs never get reassigned).
+    // Set the component mutates (this ref never gets reassigned).
     const mounted = mountedRef;
     const ids = pollingIds;
-    const timer = timerRef;
     return () => {
       mounted.current = false;
       ids.current.clear();
-      if (timer.current !== null) {
-        clearInterval(timer.current);
-        timer.current = null;
-      }
     };
   }, []);
 
@@ -314,7 +317,7 @@ const AdminLibrariesScreen: React.FC = () => {
               await deleteLibrary(library.id);
               // Stop any in-flight poll for the now-gone library.
               pollingIds.current.delete(library.id);
-              stopTimerIfIdle();
+              stopPollingIfIdle();
               setScanJobs((prev) => {
                 const { [library.id]: _removed, ...rest } = prev;
                 return rest;

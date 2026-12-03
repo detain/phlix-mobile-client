@@ -33,6 +33,7 @@ import {
 import { apiErrorMessage } from '../api/client';
 import type { RootStackParamList } from '../types/navigation';
 import { formatTime, transportLabels } from '../utils/formatters';
+import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
 const POLL_INTERVAL_MS = 2500;
 const SEEK_STEP_MS = 15000;
@@ -96,10 +97,10 @@ const CastScreen: React.FC = () => {
   // that carries session_position through CastManager.normalizeStatus.
   const [positionMs, setPositionMs] = useState(0);
 
-  // Single status-poll interval, started when a device is active and torn down
-  // on unmount OR when the active device clears (no leaked timers — mirrors the
-  // AdminLibrariesScreen poll pattern, keyed off refs).
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Status poll liveness flag only; the interval itself is the shared
+  // AppState-aware hook (S-ui-41 / phlix-mobile-ui-072) keyed off
+  // `activeDevice` — no leaked timers on unmount OR when the device clears,
+  // and a backgrounded app performs ZERO poll work.
   const mountedRef = useRef(true);
 
   // Publish mount state so the root-mounted CastSessionPill stands down while
@@ -123,39 +124,24 @@ const CastScreen: React.FC = () => {
     void discover();
   }, [discover]);
 
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  // Drive the status poll off `activeDevice`: start when a device is active,
-  // stop when it clears. Full teardown on unmount.
+  // Drive the status poll off `activeDevice`: an immediate read when a device
+  // becomes active (badge appears without waiting a full tick), then the
+  // shared AppState-aware interval — torn down on unmount, when the active
+  // device clears, AND while the app is backgrounded.
   useEffect(() => {
-    mountedRef.current = true;
-    const timer = timerRef;
-    if (activeDevice) {
-      // Kick an immediate status read so the badge appears without a full tick.
-      // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
-      void refreshStatus();
-      if (timer.current === null) {
-        timer.current = setInterval(() => {
-          // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
-          void refreshStatus();
-        }, POLL_INTERVAL_MS);
-      }
-    } else if (timer.current !== null) {
-      clearInterval(timer.current);
-      timer.current = null;
+    if (!activeDevice) {
+      return;
     }
-    return () => {
-      if (timer.current !== null) {
-        clearInterval(timer.current);
-        timer.current = null;
-      }
-    };
+    // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
+    void refreshStatus();
   }, [activeDevice, refreshStatus]);
+
+  useAppActiveInterval(
+    // eslint-disable-next-line no-void -- fire-and-forget; refreshStatus owns its errors
+    () => void refreshStatus(),
+    POLL_INTERVAL_MS,
+    !!activeDevice
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -217,8 +203,8 @@ const CastScreen: React.FC = () => {
 
   const handleStop = async () => {
     try {
+      // Clearing the stored active device disarms the poll hook above.
       await stopAndDisconnect();
-      clearTimer();
     } catch (err) {
       Alert.alert('Stop failed', apiErrorMessage(err, 'Could not stop playback.'));
     }

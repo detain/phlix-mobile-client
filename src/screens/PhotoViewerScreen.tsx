@@ -30,6 +30,7 @@ import { ErrorView } from '../components/ui/ErrorView';
 import { EmptyState } from '../components/ui/EmptyState';
 import CloseGlyph from '../components/ui/CloseGlyph'; // MW-103 / ui-002
 import { clampIndex, nextSlideIndex } from './photos/photoScreenHelpers';
+import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
 type PhotoViewerRouteProp = RouteProp<RootStackParamList, 'PhotoViewer'>;
 
@@ -56,9 +57,11 @@ const PhotoViewerScreen: React.FC = () => {
   const [showInfo, setShowInfo] = useState(false);
   const [exif, setExif] = useState<Partial<PhotoExif> | null>(null);
   const [slideshowOn, setSlideshowOn] = useState(false);
+  const [slideIntervalMs, setSlideIntervalMs] = useState(
+    SLIDESHOW_DEFAULT_INTERVAL * 1000
+  );
 
   const listRef = useRef<FlatList<Photo>>(null);
-  const slideTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // ui-024: the slideshow start gate is a REF, not the state closure. Two
   // quick ON taps used to both read the stale `slideshowOn === false` and
   // each installed an interval — the first id was overwritten without a
@@ -74,10 +77,8 @@ const PhotoViewerScreen: React.FC = () => {
 
   const stopSlideshow = useCallback(() => {
     slideshowArmed.current = false;
-    if (slideTimer.current) {
-      clearInterval(slideTimer.current);
-      slideTimer.current = null;
-    }
+    // S-ui-41: flipping the state disarms the shared tick hook below — the
+    // interval is never hand-owned here, so there is no id to clear.
     setSlideshowOn(false);
   }, []);
 
@@ -103,17 +104,14 @@ const PhotoViewerScreen: React.FC = () => {
     loadAlbum();
   }, [loadAlbum]);
 
-  // Tear down the slideshow timer on unmount (and mark the screen dead so a
-  // settings fetch still in flight cannot start a timer into a gone tree).
+  // Tear down the slideshow on unmount (and mark the screen dead so a settings
+  // fetch still in flight cannot start it into a gone tree). The interval is
+  // owned by the shared hook below — its cleanup covers unmount (S-ui-41).
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       slideshowArmed.current = false;
-      if (slideTimer.current) {
-        clearInterval(slideTimer.current);
-        slideTimer.current = null;
-      }
     };
   }, []);
 
@@ -157,6 +155,15 @@ const PhotoViewerScreen: React.FC = () => {
     []
   );
 
+  // S-ui-41 (phlix-mobile-ui-072): the slideshow advance is the shared
+  // AppState-aware tick — paused when the app backgrounds, resumed on
+  // foreground, gone with the tree. indexRef/lenRef keep the closure fresh.
+  useAppActiveInterval(
+    () => scrollToIndex(nextSlideIndex(indexRef.current, lenRef.current)),
+    slideIntervalMs,
+    slideshowOn
+  );
+
   const handleToggleSlideshow = useCallback(async () => {
     if (slideshowArmed.current) {
       // Covers both "running → stop" and "start still awaiting settings →
@@ -185,16 +192,12 @@ const PhotoViewerScreen: React.FC = () => {
       stopSlideshow();
       return;
     }
-    if (slideTimer.current) {
-      clearInterval(slideTimer.current);
-      slideTimer.current = null;
-    }
+    // S-ui-41: start is pure state now — the shared hook owns the interval, so
+    // there is no id to clear or overwrite here (the ui-024 leak window is
+    // closed by construction; the arm ref above still admits one starter).
+    setSlideIntervalMs(interval * 1000);
     setSlideshowOn(true);
-    slideTimer.current = setInterval(() => {
-      const next = nextSlideIndex(indexRef.current, lenRef.current);
-      scrollToIndex(next);
-    }, interval * 1000);
-  }, [stopSlideshow, libraryId, albumId, scrollToIndex]);
+  }, [stopSlideshow, libraryId, albumId]);
 
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {

@@ -166,29 +166,39 @@ describe('PhotoViewerScreen slideshow start guard (phlix-mobile-ui-024)', () => 
     expect(awaitAt).toBeGreaterThan(arm);
   });
 
-  it('re-checks the arm and mount AFTER the await before starting the timer', () => {
+  it('re-checks the arm and mount AFTER the await before arming the slideshow', () => {
+    // S-ui-41 (phlix-mobile-ui-072): arming is pure state now — flipping
+    // slideshowOn on drives the shared hook — so this pin is re-aimed at the
+    // STATE FLIP instead of a timer assignment. The law is unchanged: no arm
+    // decision may read a pre-await value.
     const awaitAt = handler.indexOf('await photoManager.getSlideshow');
     const recheck = handler.indexOf('!slideshowArmed.current', awaitAt);
-    const assign = handler.indexOf('slideTimer.current = setInterval', awaitAt);
+    const assign = handler.indexOf('setSlideshowOn(true)', awaitAt);
     expect(recheck).toBeGreaterThan(awaitAt);
     expect(recheck).toBeLessThan(assign);
     expect(handler).toContain('!mountedRef.current');
   });
 
-  it('clears any live interval id before assigning a new one', () => {
-    const assign = handler.indexOf('slideTimer.current = setInterval');
-    const clear = handler.lastIndexOf(
-      'clearInterval(slideTimer.current)',
-      assign
-    );
-    expect(clear).toBeGreaterThan(-1);
-    expect(clear).toBeLessThan(assign);
+  it('holds NO interval id in the screen — the overwrite-leak window is closed by construction', () => {
+    // S-ui-41: the ui-024 leak was an overwritten slideTimer id; the clear-
+    // before-assign pin defended that window. The screen no longer owns a
+    // timer at all (the shared AppState-aware hook does), so the law is now
+    // structural: zero setInterval/clearInterval/slideTimer survive here.
+    expect(viewer).not.toContain('setInterval');
+    expect(viewer).not.toContain('clearInterval');
+    expect(viewer).not.toContain('slideTimer');
+    expect(viewer).toContain('useAppActiveInterval');
   });
 
-  it('the stop path disarms the ref, and unmount clears arm + timer', () => {
+  it('the stop path disarms ref and state; unmount clears the arm (the hook owns timer teardown)', () => {
+    // S-ui-41: an interval can no longer leak past unmount because the hook's
+    // own cleanup disarms it (pinned in
+    // src/__tests__/utils/useAppActiveInterval.test.ts); what remains
+    // screen-side is the arm-ref reset.
     const stopStart = viewer.indexOf('const stopSlideshow');
     const stop = viewer.slice(stopStart, viewer.indexOf('}, []', stopStart));
     expect(stop).toContain('slideshowArmed.current = false');
+    expect(stop).toContain('setSlideshowOn(false)');
     const unmountStart = viewer.indexOf('mountedRef.current = false');
     expect(unmountStart).toBeGreaterThan(-1);
     const unmountLeg = viewer.slice(
@@ -196,7 +206,6 @@ describe('PhotoViewerScreen slideshow start guard (phlix-mobile-ui-024)', () => 
       viewer.indexOf('};', unmountStart)
     );
     expect(unmountLeg).toContain('slideshowArmed.current = false');
-    expect(unmountLeg).toContain('clearInterval(slideTimer.current)');
   });
 });
 
