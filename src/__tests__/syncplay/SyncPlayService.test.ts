@@ -1952,7 +1952,9 @@ describe('SyncPlayService - Error handling', () => {
           members: { 'user-1': { id: 'user-1', name: 'Alice', is_host: true } },
           host_id: 'user-1',
           current_media_id: 'media-9',
-          current_media_duration: 5400,
+          // SPEC §4.1: duration is MILLISECONDS on the wire (S441 law) —
+          // same fixture-fiction class the step's groupSnapshot factory fixed.
+          current_media_duration: 5_400_000,
           playback_position: 60_000,
           playback_state: 'playing',
           queue: [],

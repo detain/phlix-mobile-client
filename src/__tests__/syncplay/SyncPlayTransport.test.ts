@@ -267,7 +267,15 @@ describe('SyncPlayTransport — two-socket delegated protocol (S-mobile-once-34)
     memberSocket.deliver(stateFrame('b'));
   });
 
-  afterAll(() => {
+  // S-mobile-once-34b (teardown law): quiesce the pair AFTER EACH TEST, not in
+  // an afterAll. beforeEach builds a fresh real-timer instance pair every
+  // test, and an afterAll can only ever see the LAST pair — every earlier pair
+  // leaks its 30 s SYNC_INTERVAL_MS watchdog past the file boundary, where the
+  // zombie-socket rail fires (the fake peer never pongs) as "Cannot log after
+  // tests are done" for the remainder of the run. disconnect() clears every
+  // timer the instance owns (the M-MOBILE-16 law already binding this suite's
+  // singleton sibling).
+  afterEach(() => {
     host?.disconnect();
     member?.disconnect();
   });

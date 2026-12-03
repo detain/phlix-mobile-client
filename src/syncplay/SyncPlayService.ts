@@ -338,7 +338,7 @@ export class SyncPlayService {
    */
   private groupGate: { groupId: string; digest: string } | null = null;
   /** True while handleOpen's auto-rejoin arm waits for the group_state that
-   * confirms it (cleared by handleGroupState / disconnect / leaveGroup). */
+   * confirms it (cleared by bridgeState / disconnect / leaveGroup). */
   private awaitingAutoRejoin = false;
   /** When we last sent a position report (C3 throttle basis). */
   private lastPositionReportAt = 0;
@@ -486,7 +486,7 @@ export class SyncPlayService {
       digest = hashGroupPassword(password);
       // A group you just created over WS is the group you will rejoin on
       // every reconnect — cache the gate UNBOUND (the server has not named
-      // the group yet; handleGroupState binds it on the first snapshot) so
+      // the group yet; bridgeState binds it on the first snapshot) so
       // the replay arm never sends a bare join into a gated room (C1).
       this.groupGate = { groupId: '', digest };
     }

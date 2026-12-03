@@ -154,7 +154,7 @@ export const useSyncplayStore = create<SyncplayState>((set, get) => ({
    *   path (the ONLY place that can start playback from a bare media id).
    * - When a group exists, `currentMediaId` is written into it — the paired
    *   caller for the `current_media_id` carry-through in
-   *   `SyncPlayService.handleGroupState()` (`?? null` at the wire boundary,
+   *   `SyncPlayService.bridgeState()` (`?? null` at the wire boundary,
    *   produced here by the hub consumer), so the field is not dead wiring.
    */
   applyPendingPlayMedia: (command) => {
