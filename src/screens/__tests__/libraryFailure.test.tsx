@@ -129,11 +129,11 @@ jest.mock('react', () => {
 
 // ── collaborator mocks ─────────────────────────────────────────────────────
 const mockGetLibraries = jest.fn();
-const mockGetLibraryItems = jest.fn();
+const mockBrowseMedia = jest.fn();
 jest.mock('../../api/LibraryManager', () => ({
   libraryManager: {
     getLibraries: (...a: unknown[]) => mockGetLibraries(...a),
-    getLibraryItems: (...a: unknown[]) => mockGetLibraryItems(...a),
+    browseMedia: (...a: unknown[]) => mockBrowseMedia(...a),
   },
 }));
 // The REST error door: a faithful stand-in for its thrown-message arm —
@@ -178,6 +178,22 @@ jest.mock('../../components/ui/ErrorView', () => ({
 
 import { FlatList } from 'react-native';
 import LibraryScreen from '../LibraryScreen';
+
+// S-mobile-once-54: the filter half of the screen's state is the LIBRARY
+// store now (filters + setFilters). The hook-host venue cannot run zustand
+// (its useSyncExternalStore bypasses the controlled host), so the seam is
+// mocked exactly like useSearchStore is in SearchScreen.test.tsx — a write-
+// through selector over a plain state object.
+const mockLibraryStoreState = {
+  filters: {} as Record<string, unknown>,
+  setFilters: jest.fn((next: Record<string, unknown>) => {
+    mockLibraryStoreState.filters = next;
+  }),
+};
+jest.mock('../../stores/useLibraryStore', () => ({
+  useLibraryStore: (sel: (s: typeof mockLibraryStoreState) => unknown) =>
+    sel(mockLibraryStoreState),
+}));
 
 const ErrorViewStub = (
   jest.requireMock('../../components/ui/ErrorView') as { ErrorView: unknown }
@@ -230,7 +246,7 @@ let host: HookHost;
 
 beforeEach(() => {
   mockGetLibraries.mockReset();
-  mockGetLibraryItems.mockReset();
+  mockBrowseMedia.mockReset();
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
@@ -263,7 +279,7 @@ describe('phlix-mobile-ui-029 — libraries failure surfaces, never swallows', (
     mockGetLibraries.mockResolvedValueOnce([
       { id: 'L1', name: 'Movies', type: 'movie' },
     ]);
-    mockGetLibraryItems.mockResolvedValue({ items: [] });
+    mockBrowseMedia.mockResolvedValue({ items: [] });
 
     (errorViews()[0].props.onRetry as () => void)();
     await flush();
@@ -284,7 +300,7 @@ describe('phlix-mobile-ui-029 — libraries failure surfaces, never swallows', (
     mockGetLibraries.mockResolvedValue([
       { id: 'L1', name: 'Movies', type: 'movie' },
     ]);
-    mockGetLibraryItems.mockResolvedValue({ items: [] });
+    mockBrowseMedia.mockResolvedValue({ items: [] });
     await mount();
     expect(tabsFlatList()).toBeDefined();
 
