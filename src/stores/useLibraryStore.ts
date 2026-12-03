@@ -8,6 +8,7 @@
 // src/stores/useLibraryStore.ts
 import { create } from 'zustand';
 import { MediaItem, Library } from '../types/media';
+import type { MediaFilters } from '../types/search';
 
 interface LibraryState {
   // Libraries
@@ -28,6 +29,11 @@ interface LibraryState {
   isLoadingItems: boolean;
   isLoadingHome: boolean;
 
+  // S-mobile-once-54: active sort/filter set for the library browse surface
+  // — same shape useSearchStore carries, owned here so the library grid and
+  // the shared filter sheet round-trip without touching the search store.
+  filters: MediaFilters;
+
   // Error
   error: string | null;
 
@@ -43,6 +49,7 @@ interface LibraryState {
   setLoadingItems: (loading: boolean) => void;
   setLoadingHome: (loading: boolean) => void;
   setError: (error: string | null) => void;
+  setFilters: (filters: MediaFilters) => void;
   clearSearch: () => void;
   /**
    * Drop every server-backed row (M-MOBILE-18, review mobile__gameux M-G):
@@ -65,6 +72,7 @@ const initialState = {
   isLoadingLibraries: false,
   isLoadingItems: false,
   isLoadingHome: false,
+  filters: {} as MediaFilters,
   error: null as string | null,
 };
 
@@ -85,6 +93,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   setLoadingItems: (loading) => set({ isLoadingItems: loading }),
   setLoadingHome: (loading) => set({ isLoadingHome: loading }),
   setError: (error) => set({ error }),
+  setFilters: (filters) => set({ filters }),
   clearSearch: () => set({ searchResults: [], searchQuery: '' }),
   reset: () => set({ ...initialState }),
 }));

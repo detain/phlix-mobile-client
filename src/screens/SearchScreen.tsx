@@ -13,10 +13,7 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
-  Modal,
   ScrollView,
-  TextInput,
-  KeyboardAvoidingView,
   useWindowDimensions,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
@@ -32,8 +29,6 @@ import { GridSkeleton } from '../components/ui/ContentSkeleton';
 import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
 import { ErrorView } from '../components/ui/ErrorView';
 import {
-  RATING_OPTIONS,
-  SORT_OPTIONS,
   RAIL_LETTERS,
   RAIL_BUTTON_LAYOUT,
   railLetterTouchRect,
@@ -41,9 +36,12 @@ import {
   hasActiveFilters,
   searchGridColumns,
   type MediaFilters,
-  type SortOption,
-  type SortOrder,
 } from './search/searchScreenHelpers';
+import {
+  useMediaFilterControls,
+  renderFilterButton,
+  renderMediaFilterSheet,
+} from './search/MediaFilterControls';
 
 type SearchNavigationProp = NativeStackNavigationProp<any>;
 
@@ -80,12 +78,6 @@ const SearchScreen: React.FC = () => {
   const resetStore = useSearchStore((s) => s.reset);
 
   const [hasSearched, setHasSearched] = useState(false);
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  // Draft filter state for the modal — committed on "Apply".
-  const [draft, setDraft] = useState<MediaFilters>(filters);
-  const [genreText, setGenreText] = useState('');
-  const [yearFromText, setYearFromText] = useState('');
-  const [yearToText, setYearToText] = useState('');
 
   // Rail visibility: only in BROWSE mode (no text query) AND when results are
   // name-sorted (server letter-index is name-asc; with a text query the server
@@ -152,66 +144,24 @@ const SearchScreen: React.FC = () => {
   };
 
   // ----- Filter modal -----
-  const openFilters = () => {
-    setDraft(filters);
-    setGenreText((filters.genres ?? []).join(', '));
-    setYearFromText(filters.yearFrom !== undefined ? String(filters.yearFrom) : '');
-    setYearToText(filters.yearTo !== undefined ? String(filters.yearTo) : '');
-    setFiltersOpen(true);
-  };
-
-  const toggleRating = (rating: string) => {
-    setDraft((d) => {
-      const current = d.ratings ?? [];
-      const next = current.includes(rating)
-        ? current.filter((r) => r !== rating)
-        : [...current, rating];
-      return { ...d, ratings: next.length > 0 ? next : undefined };
-    });
-  };
-
-  const setSort = (sort: SortOption) => {
-    setDraft((d) => ({ ...d, sort: d.sort === sort ? undefined : sort }));
-  };
-
-  const toggleOrder = () => {
-    setDraft((d) => {
-      const next: SortOrder = d.order === 'desc' ? 'asc' : 'desc';
-      return { ...d, order: next };
-    });
-  };
-
-  const applyFilters = async () => {
-    const genres = genreText
-      .split(',')
-      .map((g) => g.trim())
-      .filter((g) => g !== '');
-    const yearFrom = parseInt(yearFromText, 10);
-    const yearTo = parseInt(yearToText, 10);
-    const next: MediaFilters = {
-      ...draft,
-      genres: genres.length > 0 ? genres : undefined,
-      yearFrom: Number.isFinite(yearFrom) ? yearFrom : undefined,
-      yearTo: Number.isFinite(yearTo) ? yearTo : undefined,
-    };
-    setFilters(next);
-    setFiltersOpen(false);
-    setHasSearched(true);
-    // Re-run with the new filters (browse mode also refreshes the rail).
-    await runSearch(true);
-    if (query.trim() === '') {
-      await loadLetterIndex();
-    }
-  };
-
-  const clearFilters = () => {
-    setDraft({});
-    setGenreText('');
-    setYearFromText('');
-    setYearToText('');
-  };
-
+  // S-mobile-once-54: the sheet's draft/parse state and late-mounted body
+  // live in the shared useMediaFilterControls/MediaFilterControls pair so
+  // LibraryScreen's header bar drives the exact same controls (search
+  // screen's behaviour is unchanged: store commit + immediate re-search +
+  // rail refresh, still owned by the handlers below).
   const filtersActive = hasActiveFilters(filters);
+  const controls = useMediaFilterControls({
+    filters,
+    onApply: async (next) => {
+      setFilters(next);
+      setHasSearched(true);
+      // Re-run with the new filters (browse mode also refreshes the rail).
+      await runSearch(true);
+      if (query.trim() === '') {
+        await loadLetterIndex();
+      }
+    },
+  });
 
   // M-MOBILE-69 (review mobile__crossfe Major 15; LibraryScreen precedent):
   // hoisted + unbound seam — a per-cell `() => handleMediaPress(item)` arrow
@@ -349,14 +299,7 @@ const SearchScreen: React.FC = () => {
       />
 
       <View style={styles.toolbar}>
-        <TouchableOpacity
-          style={[styles.filterButton, filtersActive && styles.filterButtonActive]}
-          onPress={openFilters}
-        >
-          <Text style={styles.filterButtonText}>
-            {filtersActive ? '⚙ Filters •' : '⚙ Filters'}
-          </Text>
-        </TouchableOpacity>
+        {renderFilterButton({ filtersActive, onOpen: controls.openFilters })}
         {total > 0 && (
           <Text style={styles.resultCount}>{total} results</Text>
         )}
@@ -364,140 +307,7 @@ const SearchScreen: React.FC = () => {
 
       {renderResults()}
 
-      <Modal
-        visible={filtersOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setFiltersOpen(false)}
-      >
-        {/* S-ui-43 (phlix-mobile-ui-074): late-mount law — the sheet body is
-            NULL while the modal is closed. The Modal used to carry the whole
-            form inline (~120 nodes: genre field, rating/sort chip maps, year
-            inputs, footer), so every keystroke and draft-driven parent render
-            rebuilt that JSX behind a closed sheet nothing could see. Gating on
-            filtersOpen makes the closed state free; the draft round-trip
-            (openFilters seeds draft/genre/year from the store BEFORE
-            setFiltersOpen(true)) lands children and visible=true in the same
-            commit, so the slide-IN plays in full. Pinned trade-off: closing
-            clears the children in the same commit as the visible=false flip,
-            so the slide-OUT carries an emptied container — accepted for a
-            bottom sheet whose content is meaningless the moment Cancel/Apply
-            has resolved. SearchScreen.test.tsx reddens if either law drifts. */}
-        {filtersOpen ? (
-          <View style={styles.modalOverlay}>
-            {/* M-MOBILE-47 (review mobile__gameux m13): the sheet had no
-                keyboard avoidance and its body ScrollView swallowed the first
-                tap (keyboard-dismiss) — Apply/year fields could sit under the
-                keyboard and the button needed a wasted press. `padding`
-                behavior on BOTH platforms: inside a transparent Modal,
-                Android's activity-level adjustResize never sees the dialog
-                window, and 'height' snaps known layout bugs — padding is the
-                portable honest shift. */}
-            <KeyboardAvoidingView behavior="padding" style={styles.modalSheet}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Filters</Text>
-                <TouchableOpacity onPress={clearFilters}>
-                  <Text style={styles.modalClear}>Clear</Text>
-                </TouchableOpacity>
-              </View>
-
-              <ScrollView
-                style={styles.modalBody}
-                keyboardShouldPersistTaps="handled"
-              >
-                <Text style={styles.fieldLabel}>Genres (comma-separated)</Text>
-                <TextInput
-                  style={styles.input}
-                  value={genreText}
-                  onChangeText={setGenreText}
-                  placeholder="Action, Drama"
-                  placeholderTextColor="#888"
-                  autoCapitalize="words"
-                />
-
-                <Text style={styles.fieldLabel}>Rating</Text>
-                <View style={styles.chipRow}>
-                  {RATING_OPTIONS.map((rating) => {
-                    const active = (draft.ratings ?? []).includes(rating);
-                    return (
-                      <TouchableOpacity
-                        key={rating}
-                        style={[styles.chip, active && styles.chipActive]}
-                        onPress={() => toggleRating(rating)}
-                      >
-                        <Text
-                          style={[styles.chipText, active && styles.chipTextActive]}
-                        >
-                          {rating}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.fieldLabel}>Year range</Text>
-                <View style={styles.yearRow}>
-                  <TextInput
-                    style={[styles.input, styles.yearInput]}
-                    value={yearFromText}
-                    onChangeText={setYearFromText}
-                    placeholder="From"
-                    placeholderTextColor="#888"
-                    keyboardType="number-pad"
-                  />
-                  <TextInput
-                    style={[styles.input, styles.yearInput]}
-                    value={yearToText}
-                    onChangeText={setYearToText}
-                    placeholder="To"
-                    placeholderTextColor="#888"
-                    keyboardType="number-pad"
-                  />
-                </View>
-
-                <Text style={styles.fieldLabel}>Sort by</Text>
-                <View style={styles.chipRow}>
-                  {SORT_OPTIONS.map((sort) => {
-                    const active = draft.sort === sort;
-                    return (
-                      <TouchableOpacity
-                        key={sort}
-                        style={[styles.chip, active && styles.chipActive]}
-                        onPress={() => setSort(sort)}
-                      >
-                        <Text
-                          style={[styles.chipText, active && styles.chipTextActive]}
-                        >
-                          {sort}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.fieldLabel}>Order</Text>
-                <TouchableOpacity style={styles.orderToggle} onPress={toggleOrder}>
-                  <Text style={styles.orderToggleText}>
-                    {draft.order === 'desc' ? '↓ Descending' : '↑ Ascending'}
-                  </Text>
-                </TouchableOpacity>
-              </ScrollView>
-
-              <View style={styles.modalFooter}>
-                <TouchableOpacity
-                  style={styles.cancelButton}
-                  onPress={() => setFiltersOpen(false)}
-                >
-                  <Text style={styles.cancelButtonText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.applyButton} onPress={applyFilters}>
-                  <Text style={styles.applyButtonText}>Apply</Text>
-                </TouchableOpacity>
-              </View>
-            </KeyboardAvoidingView>
-          </View>
-        ) : null}
-      </Modal>
+      {renderMediaFilterSheet(controls)}
     </SafeContainer>
   );
 };
@@ -578,129 +388,6 @@ const styles = StyleSheet.create({
   },
   railTextDisabled: {
     color: '#444',
-  },
-  // Filter modal
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: '#1a1a2e',
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    maxHeight: '85%',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#2d2d44',
-  },
-  modalTitle: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  modalClear: {
-    color: '#0066cc',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  modalBody: {
-    paddingHorizontal: 20,
-  },
-  fieldLabel: {
-    color: '#888',
-    fontSize: 13,
-    fontWeight: '600',
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  input: {
-    backgroundColor: '#2d2d44',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: '#fff',
-    fontSize: 15,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  chip: {
-    backgroundColor: '#2d2d44',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 16,
-    marginRight: 8,
-    marginBottom: 8,
-  },
-  chipActive: {
-    backgroundColor: '#0066cc',
-  },
-  chipText: {
-    color: '#888',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  chipTextActive: {
-    color: '#fff',
-  },
-  yearRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  yearInput: {
-    flex: 1,
-    marginRight: 8,
-  },
-  orderToggle: {
-    backgroundColor: '#2d2d44',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  orderToggleText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  modalFooter: {
-    flexDirection: 'row',
-    padding: 20,
-    borderTopWidth: 1,
-    borderTopColor: '#2d2d44',
-  },
-  cancelButton: {
-    flex: 1,
-    backgroundColor: '#2d2d44',
-    paddingVertical: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginRight: 8,
-  },
-  cancelButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  applyButton: {
-    flex: 1,
-    backgroundColor: '#0066cc',
-    paddingVertical: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginLeft: 8,
-  },
-  applyButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '700',
   },
 });
 

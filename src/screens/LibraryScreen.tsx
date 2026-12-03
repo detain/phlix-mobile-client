@@ -20,6 +20,17 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { libraryManager } from '../api/LibraryManager';
 import { apiErrorMessage } from '../api/client';
 import { MediaItem, Library } from '../types/media';
+import { useLibraryStore } from '../stores/useLibraryStore';
+import {
+  buildBrowseParams,
+  hasActiveFilters,
+  type MediaFilters,
+} from '../types/search';
+import {
+  useMediaFilterControls,
+  renderFilterButton,
+  renderMediaFilterSheet,
+} from './search/MediaFilterControls';
 import { SafeContainer } from '../components/layout';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import { MediaCard } from '../components/media/MediaCard';
@@ -80,6 +91,17 @@ const LibraryScreen: React.FC = () => {
   // auto-pager keeps running; the notice carries its own Retry in the header.
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
 
+  // S-mobile-once-54 (phlix-mobile-once-055): the sort/filter set lives in the
+  // LIBRARY store — same shape the search screen keeps in useSearchStore — so
+  // the grid page-1 loads honor it and the shared sheet round-trips it. The
+  // controls are the Search sheet itself (useMediaFilterControls +
+  // renderMediaFilterSheet): chosen filters commit to the store and re-run the
+  // page-1 load; draft-only edits touch nothing.
+  const filters = useLibraryStore((s) => s.filters);
+  const setFilters = useLibraryStore((s) => s.setFilters);
+  const filtersActive = hasActiveFilters(filters);
+  const controls = useMediaFilterControls({ filters, onApply: setFilters });
+
   const LIMIT = 20;
 
   useEffect(() => {
@@ -92,7 +114,7 @@ const LibraryScreen: React.FC = () => {
       loadLibraryItems(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedLibrary]);
+  }, [selectedLibrary, filters]);
 
   const loadLibraries = async () => {
     try {
@@ -121,7 +143,7 @@ const LibraryScreen: React.FC = () => {
     }
   };
 
-  const loadLibraryItems = async (reset = false) => {
+  const loadLibraryItems = async (reset = false, active: MediaFilters = filters) => {
     if (!selectedLibrary) {
       return;
     }
@@ -148,7 +170,13 @@ const LibraryScreen: React.FC = () => {
       setRefreshNotice(null);
 
       const newOffset = reset ? 0 : offsetRef.current;
-      const response = await libraryManager.getLibraryItems(selectedLibrary.id, {
+      // S-mobile-once-54: the grid now queries the SAME server surface the
+      // search browse uses (GET /media scoped by libraryId), because the
+      // per-library items endpoint has no sort/filter parameters at all —
+      // the chosen filters are honored server-side through these params.
+      const response = await libraryManager.browseMedia({
+        ...buildBrowseParams('', active),
+        libraryId: selectedLibrary.id,
         limit: LIMIT,
         offset: newOffset,
       });
@@ -359,21 +387,27 @@ const LibraryScreen: React.FC = () => {
         onEndReached={handleLoadMore}
         onEndReachedThreshold={0.5}
         ListHeaderComponent={
-          refreshNotice && items.length > 0 ? (
-            <View style={styles.pageError}>
+          <View style={styles.filterBar}>
+            {renderFilterButton({
+              filtersActive,
+              onOpen: controls.openFilters,
+            })}
+            {refreshNotice && items.length > 0 ? (
+              <View style={styles.pageError}>
               <Text style={styles.pageErrorText} accessibilityLiveRegion="polite">
                 {refreshNotice}
               </Text>
-              <TouchableOpacity
-                style={styles.pageRetryButton}
-                onPress={handleRefresh}
-                accessibilityRole="button"
-                accessibilityLabel="Retry refreshing library"
-              >
-                <Text style={styles.pageRetryText}>Retry</Text>
-              </TouchableOpacity>
-            </View>
-          ) : undefined
+                <TouchableOpacity
+                  style={styles.pageRetryButton}
+                  onPress={handleRefresh}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry refreshing library"
+                >
+                  <Text style={styles.pageRetryText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </View>
         }
         ListFooterComponent={
           isLoadingItems || isLoadingMore ? (
@@ -407,6 +441,7 @@ const LibraryScreen: React.FC = () => {
         }
       />
       )}
+      {renderMediaFilterSheet(controls)}
     </SafeContainer>
   );
 };
@@ -438,6 +473,12 @@ const styles = StyleSheet.create({
   },
   listContent: {
     padding: 20,
+  },
+  // S-mobile-once-54: the header bar hosting the shared Filters button.
+  filterBar: {
+    flexDirection: 'row',
+    justifyContent: 'flex-start',
+    marginBottom: 4,
   },
   columnWrapper: {
     justifyContent: 'space-between',
