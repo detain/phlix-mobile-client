@@ -26,6 +26,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // re-render, and the two platforms' JS event loads stay incomparable.
     private static let progressThrottleBytes: Int64 = 512 * 1024
 
+    // r1 INFO-2 (disclosed, zero behavior change): the RN observation flag.
+    // startObserving/stopObserving write it on the RN module queue while
+    // emit() reads it on `sessionQueue`. The race is benign by React
+    // Native's own contract — RCTEventEmitter's reference implementations
+    // use exactly this shape; an aligned Bool on arm64 never tears, and the
+    // worst transient is one dropped or one spurious event during an
+    // observe-toggle (RN's listener bookkeeping absorbs the latter).
+    // Hopping these two one-line overrides onto sessionQueue would serialize
+    // event plumbing behind multi-second download operations for no
+    // correctness gain. The five task dictionaries — the real crash surface
+    // (phlix-mobile-native-005) — remain confined to sessionQueue above.
+    // Revisit only when this class moves behind an actor wrapper.
     private var hasListeners = false
 
     // MARK: - Serialized task state (phlix-mobile-native-005)
@@ -365,6 +377,13 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             try? fm.removeItem(atPath: contained)
             try fm.moveItem(at: location, to: URL(fileURLWithPath: contained))
         } catch {
+            // r1 INFO-1: tear the bookkeeping down BEFORE the kError return.
+            // The dest-guard arm above already cleans first; without this the
+            // failed-move path leaked tasks/destinations/identifierToTaskId/
+            // lastProgressBytes entries per failure (resumeData is irrelevant
+            // here — consumed at registration). No kProgress/kComplete on this
+            // path: nothing landed at the destination.
+            cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
             emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
             return
         }
@@ -374,7 +393,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // last ≤512KiB stretch was throttled. Read before cleanup tears down
         // the maps; cleanup only drops bookkeeping afterwards.
         let finalBytes = downloadTask.countOfBytesReceived
-        let expectedBytes = max(0, downloadTask.countOfBytesExpectedToWrite)
+        let expectedBytes = max(0, downloadTask.countOfBytesExpectedToReceive)
         emit(PhlixDownloader.kProgress, [
             "taskId": taskId,
             "downloadedBytes": finalBytes,
