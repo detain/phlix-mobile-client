@@ -80,9 +80,24 @@ function isContainedLocalPath(localPath: string): boolean {
  * containment per path and their deleteFile resolves true for an absent
  * file, so a stale restored path is a safe no-op, never an escape.
  */
-function unlinkOwnedFiles(rows: DownloadTask[]): void {
-  const owned = rows.map((t) => t.localPath).filter((p) => p !== '');
-  if (owned.length === 0) {
+function unlinkOwnedFiles(rows: DownloadTask[], survivorPaths: string[]): void {
+  // S-data-02 fix1 (r1 MINOR-1): `localPath` is typed required but the
+  // sanitize restore boundary admits legacy blobs that predate the field —
+  // such a row can carry a literally-undefined path at runtime. The filter
+  // must be type-guarded, not just ''-checked, or the bridge receives a
+  // malformed argument for a pointless rejected round-trip.
+  const usablePath = (p: unknown): p is string => typeof p === 'string' && p !== '';
+  // S-data-02 fix1 (r1 MINOR-2): getLocalPath is deterministic per item and
+  // completed/cancelled rows never block a re-add (data-036), so two rows
+  // can name ONE file. A gesture unlinks only what IT forgets: any path a
+  // surviving row still names (possibly the live stream itself) is skipped
+  // here — the survivor's own cancel/delete lane owns it. Callers pass the
+  // paths of the rows that remain after the gesture's set(), minus the
+  // gesture's own rows (cancelUnfinishedTasks keeps its marked rows in the
+  // map, so their stale paths are NOT survivor truth).
+  const survivors = new Set(survivorPaths.filter(usablePath));
+  const forgettable = rows.map((t) => t.localPath).filter((p) => usablePath(p) && !survivors.has(p));
+  if (forgettable.length === 0) {
     return;
   }
   const native = NativeModules.PhlixDownloader as { deleteFile?: (path: string) => Promise<boolean> } | undefined;
@@ -91,7 +106,7 @@ function unlinkOwnedFiles(rows: DownloadTask[]): void {
   }
   const deleteFile = native.deleteFile;
   // eslint-disable-next-line no-void -- fire-and-forget; the row removal never waits on the unlink
-  void Promise.allSettled(owned.map((path) => deleteFile(path)));
+  void Promise.allSettled(forgettable.map((path) => deleteFile(path)));
 }
 
 /** One persisted task is usable only if it is an object with the identity and
@@ -405,7 +420,15 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // paused rows here can own a partial (or, after a rename race, final)
     // file on the OLD server's item. Unlink before persisting so the meter
     // refresh below prices an already-draining disk.
-    unlinkOwnedFiles(stale);
+    // S-data-02 fix1 (r1 MINOR-2): the stale rows survive IN THE MAP as
+    // 'cancelled', so survivor truth is every row this gesture did not
+    // touch — a live 'downloading' sibling on the same path keeps its file.
+    unlinkOwnedFiles(
+      stale,
+      Object.values(get().tasks)
+        .filter((t) => staleIds.indexOf(t.id) === -1)
+        .map((t) => t.localPath),
+    );
     // Re-price BEFORE persisting so the on-disk storage blob lands honest
     // (refresh's set() is synchronous — the persist snapshot sees it).
     get().refreshStorageStats();
@@ -427,7 +450,12 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       completedIds.forEach((id) => delete next[id]);
       return { tasks: next };
     });
-    unlinkOwnedFiles(removed);
+    // S-data-02 fix1 (r1 MINOR-2): the removed rows are already gone from
+    // the map — the survivors ARE every remaining row's path.
+    unlinkOwnedFiles(
+      removed,
+      Object.values(get().tasks).map((t) => t.localPath),
+    );
     // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
     // rows' bytes must be gone from BOTH the live meter and the blob.
     get().refreshStorageStats();
@@ -454,7 +482,12 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       failedIds.forEach((id) => delete next[id]);
       return { tasks: next };
     });
-    unlinkOwnedFiles(removed);
+    // S-data-02 fix1 (r1 MINOR-2): the removed rows are already gone from
+    // the map — the survivors ARE every remaining row's path.
+    unlinkOwnedFiles(
+      removed,
+      Object.values(get().tasks).map((t) => t.localPath),
+    );
     // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
     // rows' bytes must be gone from BOTH the live meter and the blob.
     get().refreshStorageStats();
@@ -720,12 +753,13 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
   calculateTotalStorageUsed: () => {
     // S-data-02 (phlix-mobile-data-007 second half) — price the DISK, not
-    // just the surviving completed rows. Android streams into
-    // `<final>.part`, so a downloading/paused/failed row genuinely holds
-    // `downloadedBytes` right now (the old row-only sum let the meter drop
-    // to 0 while every abandoned partial still filled the volume). iOS
-    // parks those bytes in an OS-owned temp that self-reclaims — counting
-    // 0 there is the conservative, honest side of that asymmetry.
+    // just the surviving completed rows. A downloading/paused/failed row
+    // counts its `downloadedBytes` on BOTH platforms, one honest rule:
+    // Android streams into `<final>.part` (bytes it holds right now), and
+    // iOS parks the same bytes in an OS-owned temp that genuinely consumes
+    // the volume for the whole stream — and can outlive a crash until the
+    // OS reclaims it. (The old row-only sum let the meter drop to 0 while
+    // every abandoned partial still filled the volume.)
     // queued owns nothing (never started) and cancelled owns nothing by
     // law: every cancel/clear/delete path unlinks what it forgets (the
     // verbs above, the service cancel, deleteDownload).

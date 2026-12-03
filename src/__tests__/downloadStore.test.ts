@@ -449,6 +449,43 @@ describe('downloadStore', () => {
       // the completed row's 100 MiB remain.
       expect(useDownloadStore.getState().totalStorageUsed).toBe(100 * 1024 * 1024);
     });
+
+    it('fix1 MINOR-1: a restored row without the localPath field never reaches the bridge', () => {
+      const deleteFile = withUnlinkMock();
+      // Legacy blobs predate `localPath`; the sanitize boundary admits such
+      // rows (string OR absent), so at runtime the field can be literally
+      // undefined — the type-guarded filter must keep it off the bridge.
+      useDownloadStore.setState({
+        tasks: {
+          'legacy-1': makeTask({
+            id: 'legacy-1', status: 'completed',
+            localPath: undefined as unknown as string,
+          }),
+          'task-2': makeTask({ id: 'task-2', status: 'completed', localPath: '/Documents/ok.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCompleted();
+      expect(deleteFile).toHaveBeenCalledTimes(1);
+      expect(deleteFile).toHaveBeenCalledWith('/Documents/ok.mp4');
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('fix1 MINOR-2: clearCompleted skips a path a surviving sibling row still names', () => {
+      const deleteFile = withUnlinkMock();
+      // data-036 lets a completed row coexist with a re-added downloading
+      // row for the SAME item, and getLocalPath is deterministic — both rows
+      // name one file. Clearing the completed row must NOT unlink the live
+      // stream's file; the survivor's own cancel/delete lane owns it.
+      useDownloadStore.setState({
+        tasks: {
+          'done-1': makeTask({ id: 'done-1', itemId: 'item-s', status: 'completed', localPath: '/Documents/shared.mp4' }),
+          'live-1': makeTask({ id: 'live-1', itemId: 'item-s', status: 'downloading', localPath: '/Documents/shared.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCompleted();
+      expect(deleteFile).not.toHaveBeenCalled();
+      expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['live-1']);
+    });
   });
 
   describe('getActiveDownloads', () => {
