@@ -28,6 +28,7 @@ import {
 } from 'react-native';
 import CloseGlyph from './ui/CloseGlyph'; // MW-103
 import { useHubStore } from '../store/hubStore';
+import { RELAY_MODE_LABEL } from '../utils/serverLabel'; // ui-036
 import { useShallow } from 'zustand/react/shallow';
 
 interface ServerSwitcherProps {
@@ -191,7 +192,7 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
                   connectionMode === 'relay' && styles.modeButtonTextActive,
                 ]}
               >
-                Via Hub Relay
+                {RELAY_MODE_LABEL}
               </Text>
             </TouchableOpacity>
           </View>

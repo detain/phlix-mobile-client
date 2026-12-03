@@ -454,18 +454,18 @@ describe('SettingsScreen biometric gate (S-ui-11 / ui-011, M-MOBILE-33)', () => 
     expect(order).toEqual(['vault-disarm', 'mirror:false']);
   });
 
-  it('toggle ON: a throwing vault alerts Error and sticks NOTHING', async () => {
+  it('toggle ON: a throwing vault alerts the named failure and sticks NOTHING', async () => {
     vault().enableBiometric.mockRejectedValue(new Error('seclock exploded'));
     const host = boot();
     (biometricSwitch(host.tree).props.onValueChange as (v: boolean) => void)(true);
     await flush();
     expect(settings().setEnableBiometricAuth).not.toHaveBeenCalled();
     const a = lastAlert();
-    expect(a?.title).toBe('Error');
+    expect(a?.title).toBe('Biometric setting failed');
     expect(a?.message).toBe('Could not change the biometric setting.');
   });
 
-  it('toggle OFF: a throwing vault alerts Error and keeps the mirror ON', async () => {
+  it('toggle OFF: a throwing vault alerts the named failure and keeps the mirror ON', async () => {
     settings().enableBiometricAuth = true;
     vault().isBiometricEnabled.mockResolvedValue(true); // armed: the ONLY setter traffic is the toggle
     vault().disableBiometric.mockRejectedValue(new Error('seclock exploded'));
@@ -474,7 +474,7 @@ describe('SettingsScreen biometric gate (S-ui-11 / ui-011, M-MOBILE-33)', () => 
     await flush();
     expect(settings().setEnableBiometricAuth).not.toHaveBeenCalled();
     const a = lastAlert();
-    expect(a?.title).toBe('Error');
+    expect(a?.title).toBe('Biometric setting failed');
     expect(a?.message).toBe('Could not change the biometric setting.');
     host.rerender();
     expect(biometricSwitch(host.tree).props.value).toBe(true);
@@ -503,7 +503,7 @@ describe('SettingsScreen hub sign-in (S-ui-11 / ui-011, ui-028, ui-058)', () => 
     host.rerender();
     expect(hub().signInToHub).not.toHaveBeenCalled();
     expect(lastAlert()).toEqual({
-      title: 'Error',
+      title: 'All fields are required',
       message: 'Please fill in all fields.',
       buttons: undefined,
     });
@@ -644,9 +644,9 @@ describe('SettingsScreen logout dialogs (S-ui-11 / ui-011, S-data-09)', () => {
     const host = boot();
     host.rerender();
     expect(JSON.stringify(host.tree)).toContain('Signed in as Alice');
-    // The hub section precedes the Logout section — the first direct-'Sign out'
-    // row in tree order is the hub sign-out door.
-    press(findRow(host.tree, 'Sign out'));
+    // ui-035: the hub row is scope-qualified ('Sign out of Hub'), so this
+    // lookup names the hub door uniquely — no tree-order trickery needed.
+    press(findRow(host.tree, 'Sign out of Hub'));
     host.rerender();
     const a = lastAlert();
     expect(a?.title).toBe('Sign out of Hub');

@@ -15,6 +15,15 @@ import { hostOf } from './serverHost';
  */
 export const DEFAULT_SERVER_HOST = 'api.phlix.app';
 
+/**
+ * phlix-mobile-ui-036: one canonical user-facing term for the relay
+ * connection mode. The ServerSwitcher mode rail once showed the longer
+ * phrase while the Settings connection toggle showed a shorter variant of
+ * it for the same state — the literal now exists ONCE, right here; both
+ * surfaces render this constant so the two cannot drift again.
+ */
+export const RELAY_MODE_LABEL = 'Via Hub Relay';
+
 /** Label for the Settings server card: the server's name, else its host. */
 export function serverCardLabel(serverName: string, serverUrl: string): string {
   const name = serverName.trim();

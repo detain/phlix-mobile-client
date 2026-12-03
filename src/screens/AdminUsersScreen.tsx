@@ -95,12 +95,14 @@ const AdminUsersScreen: React.FC = () => {
   const handleSubmitEditor = async () => {
     const username = draftUsername.trim();
     const email = draftEmail.trim();
+    // ui-035: empty-field refusals — name the missing field honestly instead
+    // of claiming the value is "Invalid".
     if (username.length < 1) {
-      Alert.alert('Invalid username', 'Username is required.');
+      Alert.alert('Username is required', 'Enter a username before saving the user.');
       return;
     }
     if (email.length < 1) {
-      Alert.alert('Invalid email', 'Email is required.');
+      Alert.alert('Email is required', 'Enter an email address before saving the user.');
       return;
     }
     setSubmitting(true);
@@ -114,7 +116,7 @@ const AdminUsersScreen: React.FC = () => {
         });
       } else {
         if (draftPassword.length < 1) {
-          Alert.alert('Invalid password', 'Password is required for a new user.');
+          Alert.alert('Password is required', 'A password is required for a new user.');
           setSubmitting(false);
           return;
         }

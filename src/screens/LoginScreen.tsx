@@ -268,7 +268,10 @@ const LoginScreen: React.FC = () => {
                 style={styles.input}
                 value={serverUrl}
                 onChangeText={setServerUrl}
-                placeholder="http://192.168.1.100:8096"
+                // ui-035: the placeholder now models the https-default law
+                // (a prefix-less address dials https) instead of advertising
+                // http://; the help copy below states both lanes honestly.
+                placeholder="https://phlix.example.com:8096"
                 placeholderTextColor={colors.placeholderText}
                 // S-ui-15 (phlix-mobile-ui-017): the visible field labels are
                 // sibling Text nodes a screen reader never associates with the

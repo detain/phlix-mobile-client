@@ -31,7 +31,7 @@ import ServerSwitcher from '../components/ServerSwitcher';
 import { secureStorage } from '../services/SecureStorage';
 import { notificationService } from '../services/NotificationService';
 import { adminManager } from '../api/AdminManager';
-import { serverCardLabel, DEFAULT_SERVER_HOST, isLiveTvEnabled } from '../utils/serverLabel';
+import { serverCardLabel, DEFAULT_SERVER_HOST, isLiveTvEnabled, RELAY_MODE_LABEL } from '../utils/serverLabel';
 
 /**
  * S-mobile-once-57 (review phlix-mobile-once-058): options for the Playback
@@ -192,7 +192,8 @@ const SettingsScreen: React.FC = () => {
         setEnableBiometricAuth(false);
       }
     } catch {
-      Alert.alert('Error', 'Could not change the biometric setting.');
+      // ui-035: bare 'Error' told nothing — name the thing that failed.
+      Alert.alert('Biometric setting failed', 'Could not change the biometric setting.');
     }
   };
 
@@ -258,7 +259,8 @@ const SettingsScreen: React.FC = () => {
 
   const handleHubSignIn = async () => {
     if (!hubSignInUrl || !hubUsername || !hubPassword) {
-      Alert.alert('Error', 'Please fill in all fields.');
+      // ui-035: honest title for an empty-field refusal (not a format claim).
+      Alert.alert('All fields are required', 'Please fill in all fields.');
       return;
     }
 
@@ -515,7 +517,10 @@ const SettingsScreen: React.FC = () => {
                     style={styles.hubSignOutButton}
                     onPress={handleHubSignOut}
                   >
-                    <Text style={styles.hubSignOutText}>Sign out</Text>
+                    {/* ui-035: the account logout button (below) shares no
+                        label with this door any more — this row ends the HUB
+                        session, matching its dialog title. */}
+                    <Text style={styles.hubSignOutText}>Sign out of Hub</Text>
                   </TouchableOpacity>
                 </View>
 
@@ -568,13 +573,14 @@ const SettingsScreen: React.FC = () => {
                       accessibilityRole="button"
                       accessibilityState={{ selected: connectionMode === 'relay' }}
                     >
+                      {/* ui-036: renders the shared constant, never a second literal. */}
                       <Text
                         style={[
                           styles.modeOptionText,
                           connectionMode === 'relay' && styles.modeOptionTextActive,
                         ]}
                       >
-                        Via Hub
+                        {RELAY_MODE_LABEL}
                       </Text>
                     </TouchableOpacity>
                   </View>
