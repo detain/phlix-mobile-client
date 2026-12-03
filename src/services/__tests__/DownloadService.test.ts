@@ -538,6 +538,84 @@ describe('DownloadService', () => {
     });
   });
 
+  // S-native-07 (findings mobile-native-002 / -003 / -004): the Android
+  // downloader's stream-correctness laws. The native lane has no CI-compiled
+  // harness in this venue (fs-read gate precedent: the scrub and listener
+  // pins above), so each law is pinned by source text — a regression must
+  // redden jest, not survive on a one-time manual grep.
+  describe('S-native-07 — Android downloader stream shape (source guards)', () => {
+    function downloaderSource(): string {
+      try {
+        return fs.readFileSync(
+          path.resolve(
+            __dirname,
+            '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt'
+          ),
+          'utf8'
+        );
+      } catch {
+        throw new Error(
+          'S-native-07 pin cannot be measured: PhlixDownloaderModule.kt is missing — FAIL LOUD.'
+        );
+      }
+    }
+
+    it('COMPLETE is gated on byte accounting and published by atomic rename off <dest>.part', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-002: the writer only ever touches the .part temp
+      // path — never the final path in place — so a crash mid-stream leaves
+      // a resumable .part, never a half-written "downloaded" file.
+      expect(src).toContain('val part = File(dest.path + ".part")');
+      expect(src).toContain('RandomAccessFile(part, "rw")');
+      expect(src).not.toContain('RandomAccessFile(dest, "rw")');
+      // COMPLETE requires written == totalBytes (unknown totals — totalBytes
+      // <= 0 — are the only honest exemption) and the publish is the atomic
+      // rename, ordered validation → rename → EVENT_COMPLETE emit.
+      const validation = src.indexOf('written == totalBytes');
+      const rename = src.indexOf('part.renameTo(dest)');
+      const complete = src.indexOf('emit(EVENT_COMPLETE');
+      expect(validation).toBeGreaterThan(-1);
+      expect(rename).toBeGreaterThan(validation);
+      expect(complete).toBeGreaterThan(rename);
+    });
+
+    it('resume is trusted only on 206 + Content-Range starting at our offset; otherwise restart at 0', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-003: a server that answers Range with 200 (or a
+      // 206 for a different range) is sending the whole representation —
+      // appending at the old offset would corrupt the file. The gate needs
+      // the status code AND the declared range; a failed gate resets the
+      // offset and setLength truncates the .part back to the restart point.
+      expect(src).toMatch(/response\.code == 206 &&/);
+      expect(src).toContain('Content-Range');
+      expect(src).toContain('offset = 0L');
+      expect(src).toContain('raf.setLength(offset)');
+      // The resume source of truth is the .part length, not the final file.
+      expect(src).toContain('resumeOffset.toLong() > 0 && part.exists()');
+    });
+
+    it('URL is parsed to http(s) before the thread exists, and the thread catches Throwable', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-004: an unparsable/non-http(s) URL must fail
+      // closed on the caller thread into the EVENT_ERROR contract — never
+      // inside the bare thread{}, where IllegalArgumentException (not an
+      // IOException) reached the default handler and killed the process.
+      // Same no-control-registered law as the native-036 path guard.
+      const guard = src.indexOf('url.toHttpUrlOrNull()');
+      const threadStart = src.indexOf('thread(name = "phlix-dl-');
+      expect(guard).toBeGreaterThan(-1);
+      expect(guard).toBeLessThan(threadStart);
+      // The request is built from the validated HttpUrl, not the raw string.
+      expect(src).toContain('Request.Builder().url(httpUrl)');
+      // phlix-mobile-native-004: the thread body's sole catch must be
+      // Throwable; an IOException-only catch lets RuntimeException/Error
+      // escape to the default handler (process death).
+      const slice = src.slice(threadStart, src.indexOf('private fun finishError'));
+      expect(slice).toContain('catch (e: Throwable)');
+      expect(slice).not.toContain('catch (e: IOException)');
+    });
+  });
+
   // S-native-12 (findings mobile-native-011 / mobile-native-025): the restore
   // boundary sweeps zombie 'downloading' rows (native registries cannot
   // survive a process death) and the pump fills every free slot per kick.
