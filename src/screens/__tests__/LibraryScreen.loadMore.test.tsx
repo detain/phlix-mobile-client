@@ -173,6 +173,16 @@ jest.mock('../../components/ui/ErrorView', () => ({
 
 import { FlatList, TouchableOpacity } from 'react-native';
 import LibraryScreen from '../LibraryScreen';
+import type { MediaFilters } from '../../types/search';
+// S-ui-44 (phlix-mobile-ui-068): shared tree vocabulary + typed factories.
+import { findEls, type TreeEl } from '../../__tests__/fixtures/elementTree';
+import { deferred, flush as flushTicks } from '../../__tests__/fixtures/async';
+import {
+  type MediaPageResult,
+  makeFilters,
+  makeLibrary,
+  makeMediaPage,
+} from '../../__tests__/fixtures/screens';
 
 // S-mobile-once-54: the filter half of the screen's state is the LIBRARY
 // store now (filters + setFilters). The hook-host venue cannot run zustand
@@ -180,8 +190,8 @@ import LibraryScreen from '../LibraryScreen';
 // mocked exactly like useSearchStore is in SearchScreen.test.tsx — a write-
 // through selector over a plain state object.
 const mockLibraryStoreState = {
-  filters: {} as Record<string, unknown>,
-  setFilters: jest.fn((next: Record<string, unknown>) => {
+  filters: makeFilters(),
+  setFilters: jest.fn((next: MediaFilters) => {
     mockLibraryStoreState.filters = next;
   }),
 };
@@ -202,53 +212,23 @@ const LoadingSpinnerStub = (
   }
 ).LoadingSpinner;
 
-// ── tree helpers ───────────────────────────────────────────────────────────
-type El = { type: unknown; props: Record<string, unknown> };
-
-const isEl = (n: unknown): n is El =>
-  !!n && typeof n === 'object' && 'props' in (n as object);
-
-function findEls(node: unknown, pred: (el: El) => boolean, acc: El[] = []): El[] {
-  if (Array.isArray(node)) {
-    for (const c of node) findEls(c, pred, acc);
-    return acc;
-  }
-  if (isEl(node)) {
-    if (pred(node)) acc.push(node);
-    findEls(node.props.children, pred, acc);
-  }
-  return acc;
-}
-
+// ── tree helpers / async plumbing: shared via src/__tests__/fixtures (S-ui-44)
 const LIMIT = 20;
-const page = (from: number, n: number) =>
-  Array.from({ length: n }, (_, i) => ({ id: `m${from + i}`, title: `T${from + i}` }));
 
-function deferred<T>() {
-  let resolve!: (v: T) => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-const flush = async () => {
-  for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
-};
+/** Pager flows need three immediate-drain rounds (fixture default is one). */
+const flush = () => flushTicks(3);
 
 let host: HookHost;
 
 /** The items grid (the only 2-column FlatList the screen builds). */
-const grid = (): El => {
+const grid = (): TreeEl => {
   const g = findEls(host.tree, (el) => el.type === FlatList && el.props.numColumns === 2)[0];
   if (!g) throw new Error('items grid not rendered');
   return g;
 };
 const itemCount = () => (grid().props.data as unknown[]).length;
 const footer = () => grid().props.ListFooterComponent as unknown;
-const retryButton = (): El | null =>
+const retryButton = (): TreeEl | null =>
   findEls(
     footer(),
     (el) =>
@@ -258,8 +238,8 @@ const retryButton = (): El | null =>
 const endReached = () => (grid().props.onEndReached as () => void)();
 
 /** Mount and land page 1 (a FULL page, so hasMore stays true). */
-async function mountWithFirstPage(firstPage = page(0, LIMIT)) {
-  mockGetLibraries.mockResolvedValue([{ id: 'L1', name: 'Movies', type: 'movie' }]);
+async function mountWithFirstPage(firstPage = makeMediaPage(0, LIMIT)) {
+  mockGetLibraries.mockResolvedValue([makeLibrary()]);
   mockBrowseMedia.mockResolvedValueOnce({ items: firstPage });
   host = new HookHost();
   host.render(() => (LibraryScreen as unknown as () => unknown)());
@@ -285,7 +265,7 @@ describe('MOB-7 — load-more in-flight ref guard', () => {
     expect(mockBrowseMedia).toHaveBeenCalledTimes(1);
     expect(itemCount()).toBe(LIMIT);
 
-    const p2 = deferred<{ items: unknown[] }>();
+    const p2 = deferred<MediaPageResult>();
     mockBrowseMedia.mockReturnValueOnce(p2.promise);
 
     // Same render, same closures: the old state-only guard let all three pass.
@@ -297,7 +277,7 @@ describe('MOB-7 — load-more in-flight ref guard', () => {
     expect(mockBrowseMedia).toHaveBeenCalledTimes(2);
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: LIMIT });
 
-    p2.resolve({ items: page(LIMIT, LIMIT) });
+    p2.resolve({ items: makeMediaPage(LIMIT, LIMIT) });
     await flush();
     host.rerender();
     expect(itemCount()).toBe(2 * LIMIT);
@@ -305,7 +285,7 @@ describe('MOB-7 — load-more in-flight ref guard', () => {
     expect(new Set(ids).size).toBe(ids.length); // no duplicated page
 
     // The latch cleared in finally: the next page is reachable.
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(2 * LIMIT, 3) });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(2 * LIMIT, 3) });
     endReached();
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: 2 * LIMIT });
     await flush();
@@ -315,12 +295,12 @@ describe('MOB-7 — load-more in-flight ref guard', () => {
 
   it('the footer shows a spinner while a page is in flight', async () => {
     await mountWithFirstPage();
-    const p2 = deferred<{ items: unknown[] }>();
+    const p2 = deferred<MediaPageResult>();
     mockBrowseMedia.mockReturnValueOnce(p2.promise);
     endReached();
     host.rerender();
-    expect((footer() as El).type).toBe(LoadingSpinnerStub);
-    p2.resolve({ items: page(LIMIT, 1) });
+    expect((footer() as TreeEl).type).toBe(LoadingSpinnerStub);
+    p2.resolve({ items: makeMediaPage(LIMIT, 1) });
     await flush();
     host.rerender();
     expect(footer()).toBeUndefined();
@@ -351,7 +331,7 @@ describe('MOB-7 — visible retry on page failure', () => {
     expect(mockBrowseMedia).toHaveBeenCalledTimes(callsAfterFailure);
 
     // Retry re-requests the page that failed (offset never advanced).
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(LIMIT, 5) });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(LIMIT, 5) });
     (retry!.props.onPress as () => void)();
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: LIMIT });
     await flush();
@@ -362,7 +342,7 @@ describe('MOB-7 — visible retry on page failure', () => {
   });
 
   it('a failed FIRST page shows an error with Retry, never "This library is empty"', async () => {
-    mockGetLibraries.mockResolvedValue([{ id: 'L1', name: 'Movies', type: 'movie' }]);
+    mockGetLibraries.mockResolvedValue([makeLibrary()]);
     mockBrowseMedia.mockRejectedValueOnce(new Error('503'));
     host = new HookHost();
     host.render(() => (LibraryScreen as unknown as () => unknown)());
@@ -371,40 +351,40 @@ describe('MOB-7 — visible retry on page failure', () => {
     await flush();
     host.rerender();
 
-    const empty = grid().props.ListEmptyComponent as El;
+    const empty = grid().props.ListEmptyComponent as TreeEl;
     expect(empty.type).toBe(ErrorViewStub);
     expect(empty.type).not.toBe(EmptyStateStub);
     expect(empty.props.message).toBe('Could not load this library');
 
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(0, 4) });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(0, 4) });
     (empty.props.onRetry as () => void)();
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: 0 });
     await flush();
     host.rerender();
     expect(itemCount()).toBe(4);
-    expect((grid().props.ListEmptyComponent as El).type).toBe(EmptyStateStub);
+    expect((grid().props.ListEmptyComponent as TreeEl).type).toBe(EmptyStateStub);
   });
 });
 
 describe('MOB-7 — a reset supersedes an in-flight page', () => {
   it('a page resolving after pull-to-refresh is dropped, never appended', async () => {
     await mountWithFirstPage();
-    const stale = deferred<{ items: unknown[] }>();
+    const stale = deferred<MediaPageResult>();
     mockBrowseMedia.mockReturnValueOnce(stale.promise);
     endReached();
 
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(100, LIMIT) });
-    const refreshControl = grid().props.refreshControl as El;
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(100, LIMIT) });
+    const refreshControl = grid().props.refreshControl as TreeEl;
     await (refreshControl.props.onRefresh as () => Promise<void>)();
     await flush();
     host.rerender();
     expect(itemCount()).toBe(LIMIT);
 
-    stale.resolve({ items: page(LIMIT, LIMIT) });
+    stale.resolve({ items: makeMediaPage(LIMIT, LIMIT) });
     await flush();
     host.rerender();
     const ids = (grid().props.data as Array<{ id: string }>).map((i) => i.id);
-    expect(ids).toEqual(page(100, LIMIT).map((i) => i.id));
+    expect(ids).toEqual(makeMediaPage(100, LIMIT).map((i) => i.id));
 
     // The stale request still released the latch.
     mockBrowseMedia.mockResolvedValueOnce({ items: [] });
@@ -416,7 +396,7 @@ describe('MOB-7 — a reset supersedes an in-flight page', () => {
 describe('MOB-S6 — load-more vs an in-flight reset', () => {
   it('refuses load-more while a reset is in flight and never reuses a stale offset', async () => {
     await mountWithFirstPage();
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(LIMIT, LIMIT) });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(LIMIT, LIMIT) });
     endReached();
     await flush();
     host.rerender();
@@ -424,9 +404,9 @@ describe('MOB-S6 — load-more vs an in-flight reset', () => {
 
     // A closure from this render still carries offset 40.
     const staleFire = grid().props.onEndReached as () => void;
-    const refreshControl = grid().props.refreshControl as El;
+    const refreshControl = grid().props.refreshControl as TreeEl;
 
-    const reset = deferred<{ items: unknown[] }>();
+    const reset = deferred<MediaPageResult>();
     mockBrowseMedia.mockReturnValueOnce(reset.promise);
     const refreshing = (refreshControl.props.onRefresh as () => Promise<void>)();
     const callsDuringReset = mockBrowseMedia.mock.calls.length;
@@ -434,19 +414,19 @@ describe('MOB-S6 — load-more vs an in-flight reset', () => {
     staleFire(); // fired after the generation bump, before the reset lands
     expect(mockBrowseMedia).toHaveBeenCalledTimes(callsDuringReset);
 
-    reset.resolve({ items: page(500, LIMIT) });
+    reset.resolve({ items: makeMediaPage(500, LIMIT) });
     await refreshing;
     await flush();
 
     // Stale closure, reset landed but the screen has not re-rendered yet: the
     // next page must continue the reset's list (offset 20), not offset 40.
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(520, LIMIT) });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(520, LIMIT) });
     staleFire();
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: LIMIT });
     await flush();
     host.rerender();
     const ids = (grid().props.data as Array<{ id: string }>).map((i) => i.id);
-    expect(ids).toEqual([...page(500, LIMIT), ...page(520, LIMIT)].map((i) => i.id));
+    expect(ids).toEqual([...makeMediaPage(500, LIMIT), ...makeMediaPage(520, LIMIT)].map((i) => i.id));
   });
 });
 
@@ -454,18 +434,18 @@ describe('MOB-S6 — a failed refresh with items on screen is non-blocking', () 
   it('keeps the grid and the auto-pager; the notice is dismissed by the next load', async () => {
     await mountWithFirstPage();
     mockBrowseMedia.mockRejectedValueOnce(new Error('offline'));
-    const refreshControl = grid().props.refreshControl as El;
+    const refreshControl = grid().props.refreshControl as TreeEl;
     await (refreshControl.props.onRefresh as () => Promise<void>)();
     await flush();
     host.rerender();
 
     expect(itemCount()).toBe(LIMIT);
     expect(retryButton()).toBeNull(); // no footer reset-to-page-1 Retry
-    const header = grid().props.ListHeaderComponent as El;
+    const header = grid().props.ListHeaderComponent as TreeEl;
     expect(findEls(header, (el) => el.props.children === 'Could not refresh this library')).toHaveLength(1);
 
     // The pager still runs, continuing from the intact offset.
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(LIMIT, 2) });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(LIMIT, 2) });
     endReached();
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: LIMIT });
     await flush();
@@ -474,20 +454,20 @@ describe('MOB-S6 — a failed refresh with items on screen is non-blocking', () 
 
     // The notice clears once a later load starts (the header bar itself is
     // always mounted — only the notice element inside it disappears).
-    const hdr = grid().props.ListHeaderComponent as El;
+    const hdr = grid().props.ListHeaderComponent as TreeEl;
     expect(findEls(hdr, (el) => el.props.children === 'Could not refresh this library')).toHaveLength(0);
   });
 });
 
 describe('S-mobile-once-54 r2 — parental-cap pagination rides server coordinates', () => {
   it('a gate-trimmed page keeps the pager alive and the window advances by the REQUEST LIMIT', async () => {
-    mockGetLibraries.mockResolvedValue([{ id: 'L1', name: 'Movies', type: 'movie' }]);
+    mockGetLibraries.mockResolvedValue([makeLibrary()]);
     // Capped profile on /media: the server walks the SQL window [0,20) over
     // the UNCAPTED set, THEN filterItems drops over-cap rows — 12 rows serve
     // on page 1 while the un-gated `total` says more rows exist past the
     // window. The /items-era arithmetic (hasMore = served === LIMIT) ended
     // pagination on exactly this response and stranded every later item.
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(2, 12), total: 55, limit: LIMIT, offset: 0 });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(2, 12), total: 55, limit: LIMIT, offset: 0 });
     host = new HookHost();
     host.render(() => (LibraryScreen as unknown as () => unknown)());
     await flush();
@@ -508,7 +488,7 @@ describe('S-mobile-once-54 r2 — parental-cap pagination rides server coordinat
 
     // The next window advances by the REQUEST window (LIMIT), not by served
     // rows — served-count advancing re-serves gate-trimmed rows.
-    mockBrowseMedia.mockResolvedValueOnce({ items: page(40, 15), total: 55, limit: LIMIT, offset: 2 * LIMIT });
+    mockBrowseMedia.mockResolvedValueOnce({ items: makeMediaPage(40, 15), total: 55, limit: LIMIT, offset: 2 * LIMIT });
     endReached();
     expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: 2 * LIMIT });
     await flush();
@@ -524,7 +504,7 @@ describe('S-mobile-once-54 r2 — parental-cap pagination rides server coordinat
   });
 
   it('a response without `total` still ends pagination from page fullness', async () => {
-    await mountWithFirstPage(page(0, 4)); // short FIRST page, no total field
+    await mountWithFirstPage(makeMediaPage(0, 4)); // short FIRST page, no total field
     expect(itemCount()).toBe(4);
     const calls = mockBrowseMedia.mock.calls.length;
     endReached();

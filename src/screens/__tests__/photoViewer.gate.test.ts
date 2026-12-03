@@ -22,31 +22,20 @@
 import fs from 'fs';
 import path from 'path';
 
+// S-ui-44 (phlix-mobile-ui-068): source-gate scanners shared to
+// src/__tests__/fixtures/sourceScan; the full-resolution field name is
+// anchored to the Photo wire type via fixtures/screens (keyof Photo), so a
+// rename of Photo.full_url reddens tsc instead of silently vacating the gate.
+import {
+  elementSource,
+  numericProp,
+} from '../../__tests__/fixtures/sourceScan';
+import { PHOTO_FULL_URL_FIELD } from '../../__tests__/fixtures/screens';
+
 const viewer = fs.readFileSync(
   path.resolve(__dirname, '../PhotoViewerScreen.tsx'),
   'utf8'
 );
-
-/**
- * Source of every self-closing JSX element `<Tag …/>`. The tag must be
- * followed by whitespace so a generic like `useRef<FlatList<Photo>>` is
- * never mistaken for an element.
- */
-function elementSource(src: string, tag: string): string[] {
-  const out: string[] = [];
-  const re = new RegExp(`<${tag}\\s[\\s\\S]*?\\/>`, 'g');
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src)) !== null) {
-    out.push(m[0]);
-  }
-  return out;
-}
-
-/** Numeric value of a `prop={N}` literal inside an element's source. */
-function numericProp(el: string, prop: string): number | null {
-  const m = el.match(new RegExp(`\\b${prop}=\\{(\\d+)\\}`));
-  return m ? Number(m[1]) : null;
-}
 
 describe('PhotoViewerScreen downscale law (M-MOBILE-75 / MOB-S5)', () => {
   it('every pager <Image> decodes at size (resizeMethod="resize")', () => {
@@ -59,7 +48,7 @@ describe('PhotoViewerScreen downscale law (M-MOBILE-75 / MOB-S5)', () => {
 
   it('the full-resolution source is the one being downscaled', () => {
     const fullImg = elementSource(viewer, 'Image').find((el) =>
-      el.includes('item.full_url')
+      el.includes(`item.${PHOTO_FULL_URL_FIELD}`)
     );
     expect(fullImg).toBeDefined();
     expect(fullImg).toMatch(/\bresizeMethod="resize"/);
