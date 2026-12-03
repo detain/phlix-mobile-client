@@ -478,3 +478,56 @@ describe('MOB-S6 — a failed refresh with items on screen is non-blocking', () 
     expect(findEls(hdr, (el) => el.props.children === 'Could not refresh this library')).toHaveLength(0);
   });
 });
+
+describe('S-mobile-once-54 r2 — parental-cap pagination rides server coordinates', () => {
+  it('a gate-trimmed page keeps the pager alive and the window advances by the REQUEST LIMIT', async () => {
+    mockGetLibraries.mockResolvedValue([{ id: 'L1', name: 'Movies', type: 'movie' }]);
+    // Capped profile on /media: the server walks the SQL window [0,20) over
+    // the UNCAPTED set, THEN filterItems drops over-cap rows — 12 rows serve
+    // on page 1 while the un-gated `total` says more rows exist past the
+    // window. The /items-era arithmetic (hasMore = served === LIMIT) ended
+    // pagination on exactly this response and stranded every later item.
+    mockBrowseMedia.mockResolvedValueOnce({ items: page(2, 12), total: 55, limit: LIMIT, offset: 0 });
+    host = new HookHost();
+    host.render(() => (LibraryScreen as unknown as () => unknown)());
+    await flush();
+    host.rerender(); // selectedLibrary landed -> page-1 effect fires
+    await flush();
+    host.rerender();
+    expect(itemCount()).toBe(12);
+
+    // Window [20,40) comes back fully gate-trimmed (0 served rows). The pager
+    // must STAY alive — total says rows remain. Pre-r2 code: the short page
+    // 1 already set hasMore=false, so this request could not even fire.
+    mockBrowseMedia.mockResolvedValueOnce({ items: [], total: 55, limit: LIMIT, offset: LIMIT });
+    endReached();
+    expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: LIMIT });
+    await flush();
+    host.rerender();
+    expect(itemCount()).toBe(12);
+
+    // The next window advances by the REQUEST window (LIMIT), not by served
+    // rows — served-count advancing re-serves gate-trimmed rows.
+    mockBrowseMedia.mockResolvedValueOnce({ items: page(40, 15), total: 55, limit: LIMIT, offset: 2 * LIMIT });
+    endReached();
+    expect(mockBrowseMedia).toHaveBeenLastCalledWith({ libraryId: 'L1', limit: LIMIT, offset: 2 * LIMIT });
+    await flush();
+    host.rerender();
+    expect(itemCount()).toBe(12 + 15);
+
+    // End of list: window [60,80) starts past total 55 — the pager stops
+    // without waiting for a short page to strand the tail.
+    const callsAtEnd = mockBrowseMedia.mock.calls.length;
+    endReached();
+    endReached();
+    expect(mockBrowseMedia).toHaveBeenCalledTimes(callsAtEnd);
+  });
+
+  it('a response without `total` still ends pagination from page fullness', async () => {
+    await mountWithFirstPage(page(0, 4)); // short FIRST page, no total field
+    expect(itemCount()).toBe(4);
+    const calls = mockBrowseMedia.mock.calls.length;
+    endReached();
+    expect(mockBrowseMedia).toHaveBeenCalledTimes(calls);
+  });
+});
