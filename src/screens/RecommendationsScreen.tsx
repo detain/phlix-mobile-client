@@ -33,6 +33,10 @@ const RecommendationsScreen: React.FC = () => {
 
   useEffect(() => {
     loadRecommendations();
+    // S-ui-20 fix: mount-only load. loadRecommendations is a plain per-render
+    // const capturing the stable recommendationsLoader guard; adding it to deps
+    // would re-fire the effect every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadRecommendations = async () => {

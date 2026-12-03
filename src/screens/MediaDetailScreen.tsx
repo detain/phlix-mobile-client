@@ -212,6 +212,10 @@ const MediaDetailScreen: React.FC = () => {
     if (selectedSeason) {
       loadEpisodes(selectedSeason.id);
     }
+    // S-ui-20 fix: fire-on-season-change only. loadEpisodes is a plain per-render
+    // const capturing the stable episodesLoader guard; adding it to deps would
+    // re-fire the effect every render (episode-refetch stampede).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSeason]);
 
   // P2-S5: load chapter markers for playable items (movies/episodes).
