@@ -86,12 +86,20 @@ describe('M-MOBILE-27 — the clamped seek boundary', () => {
 });
 
 describe('M-MOBILE-54/26 — group playbackState narrows at the parser', () => {
-  it('handleGroupState routes playback_state through wirePlaybackState', () => {
+  // S-mobile-once-34c stale-name re-anchor (test-surface leg of the 34
+  // chain): the hand-rolled `handleGroupState` the title named was deleted
+  // by S-mobile-once-34; the group-adoption path that routes playback_state
+  // through the boundary decoder is now `bridgeState` — the same re-anchor
+  // 34b applied to the src docblocks (S-mobile-once-34b commit message).
+  // The `:301` coordinate this comment carried had also drifted (the
+  // decoder's checked cast is the `includes` arm INSIDE wirePlaybackState);
+  // the pin now names no line so it cannot rot again. Assertions unchanged.
+  it('bridgeState routes playback_state through wirePlaybackState', () => {
     const source = read('src/syncplay/SyncPlayService.ts');
     expect(source).toMatch(/playbackState: wirePlaybackState\(groupData\.playback_state\)/);
     // The unchecked double-cast the finding named must not return; the
-    // whitelisted cast INSIDE wirePlaybackState (:301, after the includes
-    // check) is the checked kind and stays.
+    // whitelisted cast INSIDE wirePlaybackState (its `includes` arm) is the
+    // checked kind and stays.
     expect(source).not.toMatch(/groupData\.playback_state as string/);
   });
 });
