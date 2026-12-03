@@ -77,6 +77,13 @@ const AdminLibrariesScreen: React.FC = () => {
   const pollingIds = useRef<Set<string>>(new Set());
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mountedRef = useRef(true);
+  // S-ui-37 (phlix-mobile-ui-059): in-flight latch for pollOnce. A slow status
+  // endpoint can outlive a 2.5s tick, so the interval may fire while the
+  // previous pass still awaits. Overlapping passes both query every id, and
+  // whichever resolves LAST wins the badge — a stale reply overwriting a fresh
+  // one. The latch makes overlapping ticks a no-op instead; the pass after the
+  // in-flight one resumes normal polling.
+  const pollInFlightRef = useRef(false);
 
   // Create / edit modal
   const [editorVisible, setEditorVisible] = useState(false);
@@ -101,25 +108,35 @@ const AdminLibrariesScreen: React.FC = () => {
   }, []);
 
   const pollOnce = useCallback(async () => {
-    const ids = Array.from(pollingIds.current);
-    for (const id of ids) {
-      try {
-        const job = await getScanStatus(id);
-        if (!mountedRef.current) {
-          return;
-        }
-        setScanJobs((prev) => ({ ...prev, [id]: job }));
-        // Terminal (or absent) → stop polling THIS library.
-        if (!isScanJobActive(job)) {
+    // Guard (S-ui-37): overlapping tick while the previous pass is still in
+    // flight — skip it. The interval keeps ticking; the next pass proceeds.
+    if (pollInFlightRef.current) {
+      return;
+    }
+    pollInFlightRef.current = true;
+    try {
+      const ids = Array.from(pollingIds.current);
+      for (const id of ids) {
+        try {
+          const job = await getScanStatus(id);
+          if (!mountedRef.current) {
+            return;
+          }
+          setScanJobs((prev) => ({ ...prev, [id]: job }));
+          // Terminal (or absent) → stop polling THIS library.
+          if (!isScanJobActive(job)) {
+            pollingIds.current.delete(id);
+          }
+        } catch {
+          // A transient status error stops polling this library; the badge keeps
+          // its last value. (The store already recorded librariesError.)
           pollingIds.current.delete(id);
         }
-      } catch {
-        // A transient status error stops polling this library; the badge keeps
-        // its last value. (The store already recorded librariesError.)
-        pollingIds.current.delete(id);
       }
+      stopTimerIfIdle();
+    } finally {
+      pollInFlightRef.current = false;
     }
-    stopTimerIfIdle();
   }, [getScanStatus, stopTimerIfIdle]);
 
   const startPolling = useCallback(
@@ -131,7 +148,9 @@ const AdminLibrariesScreen: React.FC = () => {
           void pollOnce();
         }, POLL_INTERVAL_MS);
       }
-      // Kick an immediate poll so the badge appears without waiting a full tick.
+      // Kick an immediate poll so the badge appears without waiting a full
+      // tick. If a pass is already in flight the kick is a no-op (latch above)
+      // and the optimistic Queued badge from triggerJob stands until it lands.
       // eslint-disable-next-line no-void -- fire-and-forget; pollOnce owns its errors
       void pollOnce();
     },
