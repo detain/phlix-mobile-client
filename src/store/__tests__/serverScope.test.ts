@@ -66,6 +66,20 @@ const downloadTask = (id: string, status: DownloadTask['status']): DownloadTask 
     createdAt: 1,
   }) as DownloadTask;
 
+/**
+ * S-data-03 r1 — drain the microtask queue so a download-store persist
+ * reaches the (mock-resolved) AsyncStorage before the next assertion.
+ * data-022 moved every write behind the serialized `writeChain`, so a
+ * persist now lands at least one microtask after its trigger; the jest
+ * async-storage mock settles on microtasks, never timers, making this
+ * bounded turn loop deterministic (same idiom as downloadStore.test.ts).
+ */
+async function flushMicrotasks(turns = 25): Promise<void> {
+  for (let i = 0; i < turns; i++) {
+    await Promise.resolve();
+  }
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
@@ -198,7 +212,7 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     expect(useSyncplayStore.getState().pendingPlayMedia).toBeNull();
   });
 
-  it('the download queue drops its old-id entries: queued/paused cancel, downloading/completed/failed keep their state', () => {
+  it('the download queue drops its old-id entries: queued/paused cancel, downloading/completed/failed keep their state', async () => {
     resetServerScopedState();
     const { tasks } = useDownloadStore.getState();
     expect(tasks['t-queued'].status).toBe('cancelled');
@@ -210,6 +224,12 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     expect(tasks['t-failed'].status).toBe('failed');
     // The cancel must persist (the list survives an app restart as cancelled,
     // so the drain cannot resurrect old-id tasks on a later launch).
+    // S-data-03 r1: persistTasks writes now ride the serialized writeChain
+    // (data-022), which defers the setItem call itself by a microtask —
+    // drain the chain before observing. The pin stays load-bearing: if the
+    // cancel never starts a persist, no amount of draining produces the
+    // write and this assertion still convicts.
+    await flushMicrotasks();
     expect(AsyncStorage.setItem).toHaveBeenCalledWith(
       'phlix_downloads_v2',
       expect.any(String)
@@ -222,12 +242,20 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith('phlix_active_profile_id');
   });
 
-  it('a repeat sweep is inert: no fresh cancels, no duplicate persist', () => {
+  it('a repeat sweep is inert: no fresh cancels, no duplicate persist', async () => {
     resetServerScopedState();
+    // S-data-03 r1: the first sweep's persist is chained (deferred by at
+    // least a microtask), so it must LAND and be drained before mockClear —
+    // otherwise a late write from the FIRST sweep could race the negative
+    // assertion below, and the inertness check would pass for the wrong
+    // reason (or fail for the wrong one).
+    await flushMicrotasks();
     (AsyncStorage.setItem as jest.Mock).mockClear();
 
     resetServerScopedState();
 
+    // Second sweep started nothing: drain again, then observe genuine silence.
+    await flushMicrotasks();
     expect(AsyncStorage.setItem).not.toHaveBeenCalled(); // nothing queued left
     expect(useDownloadStore.getState().tasks['t-queued'].status).toBe('cancelled');
     expect(useDownloadStore.getState().tasks['t-downloading'].status).toBe('downloading');

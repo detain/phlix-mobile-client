@@ -373,6 +373,11 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   clearFailed: () => {
     const { tasks } = get();
     const failedIds = Object.values(tasks).filter((t) => t.status === 'failed').map((t) => t.id);
+    // S-data-03 r1 (phlix-mobile-data-039) — mirroring clearCompleted: a late
+    // progress callback re-seeds a stamp for a failed row, so the ids this
+    // verb deletes must retire their stamps or the module-level Map strands
+    // entries for rows that no longer exist.
+    failedIds.forEach((id) => offsetPersistStamps.delete(id));
     set((state) => {
       const next = { ...state.tasks };
       failedIds.forEach((id) => delete next[id]);
