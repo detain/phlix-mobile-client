@@ -6,7 +6,7 @@
  */
 
 // src/screens/MusicScreen.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   FlatList,
@@ -20,6 +20,7 @@ import { useMusicStore } from '../stores/useMusicStore';
 import { musicManager } from '../api/MusicManager';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { useSequencedLoader } from '../utils/useSequencedLoader';
 import type { Artist, Album, Track } from '../types/music';
 import { SafeContainer } from '../components/layout';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
@@ -48,9 +49,19 @@ const MusicScreen: React.FC = () => {
   // from the store.
   const [tracks, setTracks] = useState<Track[]>([]);
   const [tracksTotal, setTracksTotal] = useState(0);
-  const [tracksOffset, setTracksOffset] = useState(0);
   const [tracksLoading, setTracksLoading] = useState(false);
   const [tracksError, setTracksError] = useState<string | null>(null);
+  // S-ui-20 (phlix-mobile-ui-026): the paging cursor lives in a ref written
+  // only when a page actually lands (LibraryScreen MOB-S6 idiom) — as state
+  // it was read through the render closure, so two quick load-mores could
+  // request the SAME offset. tracksInFlightRef is the synchronous latch
+  // (MOB-7): the `tracksLoading` state check happened in stale-closure time,
+  // so it could not refuse a second call issued before React re-rendered.
+  const tracksOffsetRef = useRef(0);
+  const tracksInFlightRef = useRef(false);
+  // A reset (retry / fresh tab entry) supersedes any page still in flight;
+  // that page must never append onto the list the reset replaces.
+  const tracksLoader = useSequencedLoader();
 
   const artists = useMusicStore((s) => s.artists);
   const artistsLoading = useMusicStore((s) => s.artistsLoading);
@@ -76,27 +87,48 @@ const MusicScreen: React.FC = () => {
   });
 
   const loadTracks = async (reset: boolean) => {
-    if (tracksLoading) {
-      return;
+    if (tracksInFlightRef.current) {
+      return; // Synchronous refusal: no second run starts while one is live.
     }
+    tracksInFlightRef.current = true;
+    // A reset opens a new generation (pending pages become stale); a load-
+    // more page continues the run whose list it extends (MOB-7 discipline).
+    const generation = reset
+      ? tracksLoader.nextGeneration()
+      : tracksLoader.currentGeneration();
     setTracksLoading(true);
     setTracksError(null);
     try {
-      const offset = reset ? 0 : tracksOffset;
+      const offset = reset ? 0 : tracksOffsetRef.current;
       const res = await musicManager.getTracks({ limit: TRACK_PAGE, offset });
+      if (!tracksLoader.isCurrent(generation)) {
+        return; // Superseded by a newer reset; the page is discarded.
+      }
       setTracks((prev) => (reset ? res.tracks : [...prev, ...res.tracks]));
       setTracksTotal(res.total);
-      setTracksOffset(offset + res.tracks.length);
+      tracksOffsetRef.current = offset + res.tracks.length;
     } catch (err) {
+      if (!tracksLoader.isCurrent(generation)) {
+        return; // A superseded failure must not blank a newer payload.
+      }
       setTracksError(apiErrorMessage(err, 'Failed to load tracks'));
     } finally {
-      setTracksLoading(false);
+      tracksInFlightRef.current = false;
+      // A superseded request must not clear the spinner a newer one owns.
+      if (tracksLoader.isCurrent(generation)) {
+        setTracksLoading(false);
+      }
     }
   };
 
   // Lazily load the first page of tracks the first time the tab opens.
   useEffect(() => {
-    if (segment === 'tracks' && tracks.length === 0 && !tracksLoading) {
+    if (
+      segment === 'tracks' &&
+      tracks.length === 0 &&
+      !tracksLoading &&
+      !tracksInFlightRef.current
+    ) {
       loadTracks(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -111,7 +143,7 @@ const MusicScreen: React.FC = () => {
     navigation.navigate('Player', { itemId: track.id });
 
   const handleLoadMoreTracks = () => {
-    if (!tracksLoading && tracks.length < tracksTotal) {
+    if (!tracksInFlightRef.current && tracks.length < tracksTotal) {
       loadTracks(false);
     }
   };

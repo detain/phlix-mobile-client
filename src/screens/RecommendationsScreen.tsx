@@ -12,6 +12,7 @@ import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import apiClient, { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003)
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { useSequencedLoader } from '../utils/useSequencedLoader';
 import type { UserRecommendation } from '../types/contracts';
 import { SafeContainer } from '../components/layout';
 import RecommendationCard from '../components/media/RecommendationCard';
@@ -25,23 +26,37 @@ const RecommendationsScreen: React.FC = () => {
   const [items, setItems] = useState<UserRecommendation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // S-ui-20 (phlix-mobile-ui-025/026): focus-refetch and pull-style reloads
+  // can overlap; the generation guard keeps a stale recommendation list from
+  // painting over a newer one.
+  const recommendationsLoader = useSequencedLoader();
 
   useEffect(() => {
     loadRecommendations();
   }, []);
 
   const loadRecommendations = async () => {
+    const generation = recommendationsLoader.nextGeneration();
     try {
       setError(null);
       const data = await apiClient.get<{ recommendations: UserRecommendation[] }>(
         '/me/recommendations',
         { params: { limit: 20 } }
       );
+      if (!recommendationsLoader.isCurrent(generation)) {
+        return; // A newer load owns the rail now; this response is discarded.
+      }
       setItems(data.recommendations ?? []);
     } catch (e) {
+      if (!recommendationsLoader.isCurrent(generation)) {
+        return; // A superseded failure must not blank a newer payload.
+      }
       setError(apiErrorMessage(e, 'Failed to load recommendations'));
     } finally {
-      setLoading(false);
+      // A superseded request must not clear the spinner a newer one owns.
+      if (recommendationsLoader.isCurrent(generation)) {
+        setLoading(false);
+      }
     }
   };
 

@@ -71,6 +71,7 @@ import type { DownloadTask } from '../store/downloadStore';
 import { formatFileSize } from '../utils/formatters';
 import { isDownloadableType, isPlayableType } from '../utils/mediaType';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { useSequencedLoader } from '../utils/useSequencedLoader';
 import { DetailSkeleton } from '../components/ui/ContentSkeleton';
 
 // M-MOBILE-39 (review mobile__gameux m5): hero/poster geometry reads the
@@ -170,6 +171,14 @@ const MediaDetailScreen: React.FC = () => {
   // never sent, so Resume/`hasResumePosition` were permanently dead.
   const [resumeTicks, setResumeTicks] = useState<Record<string, number>>({});
 
+  // S-ui-20 (phlix-mobile-ui-025): per-loader generation guards. Details,
+  // episodes and chapters paint independent state, so each gets its own
+  // guard — one shared guard would let their concurrent mount runs
+  // supersede each other's first paints.
+  const detailsLoader = useSequencedLoader();
+  const episodesLoader = useSequencedLoader();
+  const chaptersLoader = useSequencedLoader();
+
   // Best-effort: logged out / offline simply leaves the map empty (Play, no
   // Resume — honest degradation, matching HomeScreen's rail fetch).
   useEffect(() => {
@@ -208,24 +217,42 @@ const MediaDetailScreen: React.FC = () => {
   // P2-S5: load chapter markers for playable items (movies/episodes).
   useEffect(() => {
     const loadChapters = async () => {
+      // S-ui-20: navigating to a different item while this request is in
+      // flight must not stamp the new item's detail with the old chapters.
+      const generation = chaptersLoader.nextGeneration();
       try {
         const info = await markerManager.getPlaybackInfo(itemId);
+        if (!chaptersLoader.isCurrent(generation)) {
+          return;
+        }
         setChapters(info.chapters ?? []);
       } catch {
         // Chapters are non-critical — silently ignore fetch failures.
+        if (!chaptersLoader.isCurrent(generation)) {
+          return;
+        }
         setChapters([]);
       }
     };
     loadChapters();
-  }, [itemId]);
+    // chaptersLoader is the stable guard object (memoized) — listing it keeps
+    // exhaustive-deps satisfied without ever re-arming the effect.
+  }, [itemId, chaptersLoader]);
 
   const loadMediaDetails = async () => {
+    // S-ui-20 (phlix-mobile-ui-025): the cold load, the focus refetch and an
+    // itemId change all run this loader; a superseded response may no longer
+    // paint item, ratings, seasons, or the spinner.
+    const generation = detailsLoader.nextGeneration();
     try {
       // M-MOBILE-17: only the cold load owns the full-screen spinner — a
       // re-focus refresh repaints in place instead of blanking the detail.
       setIsLoading(item === null);
       setError(null);
       const mediaItem = await libraryManager.getMediaItem(itemId);
+      if (!detailsLoader.isCurrent(generation)) {
+        return; // A newer load owns the screen now; discard this payload.
+      }
       setItem(mediaItem);
 
       // E10 favorites: seed optimistic local state from the server's user_data
@@ -238,6 +265,9 @@ const MediaDetailScreen: React.FC = () => {
       // P1-S8: fetch aggregate ratings (non-critical, silently fail)
       try {
         const ratings = await favoritesManager.getMediaRatings(itemId);
+        if (!detailsLoader.isCurrent(generation)) {
+          return;
+        }
         setMediaRatings(ratings);
       } catch {
         // Ratings unavailable
@@ -246,6 +276,9 @@ const MediaDetailScreen: React.FC = () => {
       if (mediaItem.type === 'series') {
         try {
           const seasonList = await libraryManager.getSeasons(itemId);
+          if (!detailsLoader.isCurrent(generation)) {
+            return; // Stale seasons must not reset a newer selection.
+          }
           setSeasons(seasonList);
           if (seasonList.length > 0) {
             setSelectedSeason(seasonList[0]);
@@ -260,9 +293,15 @@ const MediaDetailScreen: React.FC = () => {
       // failure. The ErrorView below now shows what the apiErrorMessage door
       // returns: catalog copy for a known code, quarantined server prose
       // otherwise, this fallback for junk.
+      if (!detailsLoader.isCurrent(generation)) {
+        return; // A superseded failure must not blank a newer payload.
+      }
       setError(apiErrorMessage(err, 'Failed to load media details'));
     } finally {
-      setIsLoading(false);
+      // A superseded request must not clear the spinner a newer one owns.
+      if (detailsLoader.isCurrent(generation)) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -272,10 +311,19 @@ const MediaDetailScreen: React.FC = () => {
   useFocusRefetch(loadMediaDetails);
 
   const loadEpisodes = async (seasonId: string) => {
+    // S-ui-20: season taps fire this loader per selection; an episode page
+    // for the old season must not land on top of the new one.
+    const generation = episodesLoader.nextGeneration();
     try {
       const episodeList = await libraryManager.getEpisodes(seasonId);
+      if (!episodesLoader.isCurrent(generation)) {
+        return;
+      }
       setEpisodes(episodeList);
     } catch {
+      if (!episodesLoader.isCurrent(generation)) {
+        return;
+      }
       setEpisodes([]);
     }
   };

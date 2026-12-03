@@ -24,6 +24,7 @@ import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003
 import { MediaItem } from '../types/media';
 import { ticksToSeconds } from '../utils/resumePositions';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { useSequencedLoader } from '../utils/useSequencedLoader';
 import { useAuthStore } from '../stores/useAuthStore';
 import { SafeContainer } from '../components/layout';
 import { MediaList } from '../components/media/MediaList';
@@ -60,12 +61,20 @@ const HomeScreen: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // S-ui-20 (phlix-mobile-ui-025): the generation-ref guard, shared with
+  // LibraryScreen's pager (MOB-7) and SyncPlayModal's room list (MW-023).
+  const homeDataLoader = useSequencedLoader();
+
   useEffect(() => {
     loadHomeData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadHomeData = async () => {
+    // S-ui-20: every invocation opens a new generation — Home refetches from
+    // three doors (mount, focus refetch, pull-to-refresh) and the slowest
+    // response used to win.
+    const generation = homeDataLoader.nextGeneration();
     try {
       setError(null);
       // M-MOBILE-02 (review mobile__casualgamer #2): each rail's catch no
@@ -92,6 +101,10 @@ const HomeScreen: React.FC = () => {
           return [];
         }),
       ]);
+
+      if (!homeDataLoader.isCurrent(generation)) {
+        return; // A newer load owns the rails now; this response is discarded.
+      }
 
       if (
         homeServerBlackout(
@@ -122,12 +135,21 @@ const HomeScreen: React.FC = () => {
       });
 
       const itemsResults = await Promise.all(itemsPromises);
+      if (!homeDataLoader.isCurrent(generation)) {
+        return; // Library pages landed after a newer load began.
+      }
       const itemsMap = itemsResults.reduce((acc, curr) => ({ ...acc, ...curr }), {});
       setLibraryItems(itemsMap);
     } catch (err) {
+      if (!homeDataLoader.isCurrent(generation)) {
+        return; // A superseded failure must not surface over the newer load.
+      }
       setError(apiErrorMessage(err, 'Failed to load home data'));
     } finally {
-      setIsLoading(false);
+      // A superseded request must not clear the spinner a newer one owns.
+      if (homeDataLoader.isCurrent(generation)) {
+        setIsLoading(false);
+      }
     }
   };
 

@@ -25,6 +25,7 @@ import { apiErrorMessage } from '../api/client';
 import { SafeContainer } from '../components/layout';
 import ModalSheet from '../components/ui/ModalSheet'; // M-MOBILE-47
 import { colors } from '../theme/tokens'; // S-ui-17: AA placeholder ink
+import { useSequencedLoader } from '../utils/useSequencedLoader';
 // S-contracts-23: wire types come from @phlix/contracts (the former
 // src/types/parental.ts hand-copies are retired). ProfileStreamLimit is the
 // server's snake_case shape; the limit form below stays camelCase UI state,
@@ -136,47 +137,83 @@ const ParentalControlsScreen: React.FC = () => {
   const [savingLimit, setSavingLimit] = useState(false);
 
   // ── Data Loading ───────────────────────────────────────────────────────
+  // S-ui-20 (phlix-mobile-ui-025/026): one guard per logical loader — the
+  // three tabs fetch independently, so a slow schedules response must not
+  // suppress a fresh tags/limits paint (nor vice versa). Declared before the
+  // profile guard below, per the hooks-before-early-return law (:107).
+  const schedulesLoader = useSequencedLoader();
+  const tagsLoader = useSequencedLoader();
+  const limitsLoader = useSequencedLoader();
+
   const loadSchedules = useCallback(async () => {
     if (!profileId) return;
+    const generation = schedulesLoader.nextGeneration();
     setLoadingSchedules(true);
     setErrorSchedules(null);
     try {
       const data = await parentalControlsManager.getSchedules(profileId);
+      if (!schedulesLoader.isCurrent(generation)) {
+        return; // A newer load owns the tab now; this response is discarded.
+      }
       setSchedules(data);
     } catch (e) {
+      if (!schedulesLoader.isCurrent(generation)) {
+        return; // A superseded failure must not blank a newer payload.
+      }
       setErrorSchedules(apiErrorMessage(e, 'Failed to load schedules'));
     } finally {
-      setLoadingSchedules(false);
+      // A superseded request must not clear the spinner a newer one owns.
+      if (schedulesLoader.isCurrent(generation)) {
+        setLoadingSchedules(false);
+      }
     }
-  }, [profileId]);
+  }, [profileId, schedulesLoader]);
 
   const loadTags = useCallback(async () => {
     if (!profileId) return;
+    const generation = tagsLoader.nextGeneration();
     setLoadingTags(true);
     setErrorTags(null);
     try {
       const data = await parentalControlsManager.getTags(profileId);
+      if (!tagsLoader.isCurrent(generation)) {
+        return; // A stale tag sweep must not clobber the newer blocked list.
+      }
       setTags(data.filter((t) => t.tag_type === 'blocked'));
     } catch (e) {
+      if (!tagsLoader.isCurrent(generation)) {
+        return;
+      }
       setErrorTags(apiErrorMessage(e, 'Failed to load tags'));
     } finally {
-      setLoadingTags(false);
+      if (tagsLoader.isCurrent(generation)) {
+        setLoadingTags(false);
+      }
     }
-  }, [profileId]);
+  }, [profileId, tagsLoader]);
 
   const loadStreamLimit = useCallback(async () => {
     if (!profileId) return;
+    const generation = limitsLoader.nextGeneration();
     setLoadingLimits(true);
     setErrorLimits(null);
     try {
       const data = await parentalControlsManager.getStreamLimit(profileId);
+      if (!limitsLoader.isCurrent(generation)) {
+        return; // A stale limit must not overwrite the fresher row.
+      }
       setStreamLimit(data);
     } catch (e) {
+      if (!limitsLoader.isCurrent(generation)) {
+        return;
+      }
       setErrorLimits(apiErrorMessage(e, 'Failed to load stream limit'));
     } finally {
-      setLoadingLimits(false);
+      if (limitsLoader.isCurrent(generation)) {
+        setLoadingLimits(false);
+      }
     }
-  }, [profileId]);
+  }, [profileId, limitsLoader]);
 
   useEffect(() => {
     loadSchedules();
