@@ -52,10 +52,24 @@
 //       emits kError and NOT kPaused (the old lie chain into the store's
 //       resumeOffset), kPaused only ever fires after a token was actually
 //       stored, and the old "ignore resumeOffset" TODO shape is gone.
+//   (7) S-native-10b relaunch map rebuild — adoption re-publishes IN-FLIGHT
+//       tasks via session.getAllTasks (state running/suspended, stamped
+//       taskDescription, ledger-anchored, hopped back onto the serial
+//       sessionQueue) so pause/cancel/progress work in the relaunched
+//       process; didWriteData and didCompleteWithError share ONE resolver
+//       (resolveTaskId) whose taskDescription fallback only trusts tasks the
+//       destinations ledger still anchors — settled/cancelled late callbacks
+//       stay silent; didCompleteWithError early-exits the nil-error success
+//       BEFORE resolving so post-success cleanup is never re-polluted (this
+//       is the stranded-'downloading'-row half of phlix-mobile-native-006);
+//       and the failed-pause (nil resume data) arm settles destination +
+//       ledger before emitting its honest kError, so Foundation's follow-up
+//       cancel echo cannot double-emit over it.
 //
-// Measured figures: battery alone 13/13 GREEN (jest --runInBand); targeted set
-// sNative10 + sNative14 + iosInfoPlist + DownloadService(+failureCopy/
-// options/wifiGate) = 7 suites / 96 tests GREEN; npx tsc --noEmit exit 0.
+// Measured figures: battery alone 17/17 GREEN (jest --runInBand); full suite
+// at this lane: 182 suites / 2620 pass + 5 fail (all three foreign red
+// families only: textScalePolicy, mediaCardMemoSurvival, keyboardAndSkeleton
+// — known-red roster), npx tsc --noEmit exit 0.
 // Mutation self-proofs (each run in the shared tree against this battery,
 // file restored md5-verified after): deleting the AppDelegate handoff
 // (signature + selector lookup) reddens (1)+(2) [2 failed]; re-inserting the
@@ -66,7 +80,10 @@
 // (`let expected = -1`, which disables the gate entirely) reddens (5a)
 // [1 failed] — conviction measured in the r1 replay clone; the reviewer's
 // r1 verdict proved the shape-only pin survived that mutation, so the pin
-// now names the source property verbatim.
+// now names the source property verbatim. S-native-10b era: stripping the
+// rebuildTaskMaps() call reddens (7a) [1 failed]; deleting the resolver's
+// ledger-anchor guard reddens (7b) [1 failed]; reverting didWriteData to
+// the map-only lookup reddens (7c) [1 failed] — each with zero collateral.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -333,5 +350,78 @@ describe('PhlixDownloader.swift — resume token honesty (S-native-10 leg 6)', (
     expect(nilArm).toContain('emit(PhlixDownloader.kError');
     expect(nilArm).not.toContain('PhlixDownloader.kPaused');
     expect(nilArm).toContain('teardown()');
+  });
+
+  it('(7d) S-native-10b: the failed-pause arm SETTLES destination + ledger — the trailing cancel echo can no longer double-emit kError over the honest message', () => {
+    const code = down();
+    const pause = slice(code, '@objc(pauseDownload:)', '@objc(resumeDownload:)', 'pauseDownload');
+    const nilArm = slice(pause, 'guard let data = data else {', 'resumeTokens[taskId] = ResumeToken(', 'nil-data arm');
+    const armCode = codeLines(nilArm);
+    expect(armCode).toContain('teardown()');
+    expect(armCode).toContain('self.destinations[taskId] = nil');
+    expect(armCode).toContain('persistDestinations()');
+    // Settle BEFORE the honest kError: Foundation's follow-up
+    // NSURLErrorCancelled callback must already find no ledger anchor.
+    expect(armCode.indexOf('persistDestinations()')).toBeLessThan(armCode.indexOf('emit(PhlixDownloader.kError'));
+  });
+});
+
+describe('PhlixDownloader.swift — relaunch map rebuild + ledger-anchored resolution (S-native-10b)', () => {
+  const down = () => read('PhlixDownloader.swift', DOWNLOADER);
+
+  it('(7a) adoption re-publishes IN-FLIGHT tasks after the session materializes: state-gated, taskDescription-stamped, ledger-anchored, serial-queue-hopped', () => {
+    const code = down();
+    const adoption = slice(code, 'func ensureBackgroundSessionAdopted()', 'private func rebuildTaskMaps()', 'adoption');
+    const merge = adoption.indexOf('mergePersistedDestinations()');
+    expect(merge).toBeGreaterThan(-1);
+    const materialize = adoption.indexOf('_ = self.session');
+    expect(materialize).toBeGreaterThan(merge);
+    expect(adoption.indexOf('rebuildTaskMaps()')).toBeGreaterThan(materialize);
+    const rebuild = codeLines(slice(code, 'private func rebuildTaskMaps()', 'private func resolveTaskId(for task', 'rebuildTaskMaps'));
+    expect(rebuild).toContain('session.getAllTasks');
+    // getAllTasks' completion runs OFF the delegate queue — every map touch
+    // must hop back onto the serial sessionQueue (phlix-mobile-005 law).
+    expect(rebuild).toContain('self.sessionQueue.addOperation');
+    expect(rebuild).toContain('task.state == .running || task.state == .suspended');
+    expect(rebuild).toContain('task.taskDescription');
+    // ledger anchor: a task cancelled before the death is NOT resurrected
+    expect(rebuild).toContain('self.destinations[taskId] != nil');
+    expect(rebuild).toContain('self.tasks[taskId] = downloadTask');
+    expect(rebuild).toContain('self.identifierToTaskId[task.taskIdentifier] = taskId');
+    // fresh-adoption watermark re-anchor (017 law)
+    expect(rebuild).toContain('self.lastProgressBytes[taskId] = nil');
+  });
+
+  it('(7b) the shared resolver is a taskDescription fallback anchored to the destinations ledger (settled/cancelled late callbacks stay silent)', () => {
+    const code = down();
+    const resolver = codeLines(
+      slice(code, 'private func resolveTaskId(for task', 'func urlSessionDidFinishEvents(forBackgroundURLSession', 'resolveTaskId'),
+    );
+    expect(resolver).toContain('if let taskId = identifierToTaskId[task.taskIdentifier] {');
+    expect(resolver).toContain('guard let described = task.taskDescription, !described.isEmpty else { return nil }');
+    expect(resolver).toContain('mergePersistedDestinations()');
+    // THE anti-resurrection guard: no ledger anchor → no resolution.
+    expect(resolver).toContain('guard destinations[described] != nil else { return nil }');
+    expect(resolver).toContain('identifierToTaskId[task.taskIdentifier] = described');
+  });
+
+  it('(7c) didWriteData + didCompleteWithError route through the resolver, and didComplete early-exits nil-success BEFORE resolving (no post-success map pollution); the stranded downloading-row relaunch half of native-006 is closed', () => {
+    const code = down();
+    const write = codeLines(slice(code, 'didWriteData bytesWritten: Int64', 'didFinishDownloadingTo location: URL', 'didWriteData'));
+    expect(write).toContain('guard let taskId = resolveTaskId(for: downloadTask) else { return }');
+    const complete = codeLines(slice(code, 'didCompleteWithError error: Error?', 'MARK: - Persisted destinations ledger', 'didCompleteWithError'));
+    const earlyNil = complete.indexOf('guard let error = error else { return }');
+    const resolved = complete.indexOf('resolveTaskId(for: task)');
+    expect(earlyNil).toBeGreaterThan(-1);
+    expect(resolved).toBeGreaterThan(earlyNil);
+    // pause-echo belt + honest terminal path preserved
+    expect(complete).toContain('NSURLErrorCancelled && resumeTokens[taskId] != nil');
+    expect(complete).toContain('cleanup(taskId: taskId, identifier: task.taskIdentifier)');
+    expect(complete).toContain('emit(PhlixDownloader.kError');
+    // the old map-only guards are DEAD in both converted callbacks
+    expect(code).not.toContain('guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }');
+    expect(code).not.toContain('guard let taskId = identifierToTaskId[task.taskIdentifier] else { return }');
+    // two resolver call sites: progress + terminal failure
+    expect((code.match(/guard let taskId = resolveTaskId\(for:/g) || []).length).toBe(2);
   });
 });

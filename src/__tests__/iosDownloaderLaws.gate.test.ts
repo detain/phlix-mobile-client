@@ -56,6 +56,15 @@
 // emit block reddens exactly (4); moving the identifier drop out of the
 // pause closure into didCompleteWithError reddens exactly (5); removing the
 // catch-arm cleanup() call reddens exactly (6).
+//
+// S-native-10b rotation addendum: legs (3) and (5) pinned the raw reverse-map
+// lookup literals in didWriteData / didCompleteWithError. The step rotates
+// both lookups to the ledger-anchored `resolveTaskId(for:)` so post-death
+// failure callbacks resolve their taskId (phlix-mobile-native-006: no more
+// stranded JS 'downloading' rows). The suppression law each pin evidences is
+// unchanged — one unresolvable-return per arm, zero nil-drops inside either
+// arm, the resolver only ever backfills the reverse map; the file-wide drop
+// statistic (2) below is byte-untouched. All other legs pin unchanged shapes.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -159,7 +168,14 @@ describe('PhlixDownloader.swift — progress throttle + final emit + pause teard
     const body = codeLines(
       delegateMethod(src(), 'didWriteData bytesWritten: Int64', 'didFinishDownloadingTo location: URL'),
     );
-    const lookup = body.indexOf('guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }');
+    // S-native-10b rotation (dated): the lookup moved from the raw reverse-map
+    // guard to the ledger-anchored resolveTaskId(for:) so a download that
+    // FAILS after a process death resolves its taskId and emits kError instead
+    // of stranding the JS 'downloading' row (phlix-mobile-native-006). The law
+    // is unchanged: this single lookup is still the arm's only suppression
+    // point — unresolvable returns with zero drops — and resolveTaskId only
+    // ever WRITES the reverse map (backfill), never nil-drops it.
+    const lookup = body.indexOf('guard let taskId = resolveTaskId(for: downloadTask) else { return }');
     const seed = body.indexOf('let watermark = lastProgressBytes[taskId] ?? 0');
     const gate = body.search(/totalBytesWritten - watermark >= PhlixDownloader\.progressThrottleBytes else \{ return \}/);
     const write = body.indexOf('lastProgressBytes[taskId] = totalBytesWritten');
@@ -220,7 +236,14 @@ describe('PhlixDownloader.swift — progress throttle + final emit + pause teard
     );
     // The lookup IS the suppression point; no drop may live in this arm
     // (a second suppression point is the double-drop regression class).
-    expect(done).toContain('guard let taskId = identifierToTaskId[task.taskIdentifier] else { return }');
+    // S-native-10b rotation (dated): didCompleteWithError now resolves through
+    // the same ledger-anchored resolveTaskId(for:) and early-exits the
+    // nil-error SUCCESS before resolving (didFinish owns success teardown, so a
+    // late success callback can no longer re-pollute the maps post-cleanup).
+    // Law intact: one unresolvable-return suppression point, zero drops in the
+    // arm (the cleanup() call below is the sole teardown, as ever).
+    expect(done).toContain('guard let error = error else { return }');
+    expect(done).toContain('guard let taskId = resolveTaskId(for: task) else { return }');
     expect(done).not.toMatch(/identifierToTaskId\[[^\]]+\] = nil/);
     expect(done).toContain('cleanup(taskId: taskId, identifier: task.taskIdentifier)');
     // File-wide statistic: exactly two task.taskIdentifier-keyed drops —
