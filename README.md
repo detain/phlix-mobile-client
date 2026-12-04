@@ -47,14 +47,17 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   is no in-app slider), and there is **no playback-speed control** yet.
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
-> **Background/lock-screen playback is iOS-only today.** The iOS player activates a
-> `.playback` `AVAudioSession` and the app declares `UIBackgroundModes =
-> [audio]`, so a "music in pocket" track keeps playing — and Picture in
-> picture is genuinely live there. Android has **no MediaSession /
-> foreground service**: backgrounding stops playback, and the 📺 PiP
-> control does not render there at all (Android's native player command
-> surface implements no PiP — a visible button would be decorative).
-> The Android side is a feature-scale gap, not a configuration oversight.
+> **Background/lock-screen audio playback is iOS-only today — Picture in
+> picture is not.** The iOS player activates a `.playback` `AVAudioSession`
+> and the app declares `UIBackgroundModes = [audio]`, so a "music in pocket"
+> track keeps playing. PiP is genuinely live on BOTH platforms: the 📺
+> control renders on Android as well, whose command surface implements
+> startPiP/stopPiP (S-mobile-once-13 / finding mobile-once-031) — the
+> floating window works from the foreground, and both exit edges
+> (user-dismiss and stopPiP) pause playback explicitly. What Android still
+> lacks is a **MediaSession / foreground service**: backgrounding stops
+> playback and PiP has no background audio bed behind it. That Android
+> background half is a feature-scale gap, not a configuration oversight.
 - **Subtitle Support**: Multiple subtitle tracks and audio tracks
 - **Quality Selection**: When a title falls back to on-demand transcoding (the direct file isn't natively playable), a quality menu in the player lets you pick **Auto** — native adaptive bitrate — or pin a specific resolution rung; the menu is hidden entirely for titles that play back directly. Your choice is remembered as your default for next time, and switching mid-playback resumes from where you left off instead of restarting.
 - **Search**: Global text search across all media types, plus an **advanced
