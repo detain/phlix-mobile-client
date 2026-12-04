@@ -16,6 +16,11 @@
 //   1. relay mode            → the hub relay-proxy root, hub bearer only;
 //   2. direct same-origin    → the roster URL, vault token keeps riding;
 //   3. everything else       → the login root, fail-closed, legacy untouched.
+// Fix1 (review r1 MAJOR): the IDENTITY PLANE (/auth/**, webauthn and quick-
+// connect included) is exempt from arms 1/2 at both doors, and the SYNC door
+// is login-pure — a persisted relay state can never strand sign-in or the
+// vault refresh leg on a proxy that structurally 403s auth verbs. MINOR-2:
+// the awaited door reports its resolved root through the M-MOBILE-51 seam.
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
@@ -24,10 +29,12 @@ import {
   getApiBaseUrl,
   buildRequestHeaders,
   absolutizeApiPathAsync,
+  refreshAccessToken,
   type RestBaseAuthority,
 } from '../client';
 import { secureStorage } from '../../services/SecureStorage';
 import { useSettingsStore } from '../../stores/useSettingsStore';
+import { useConnectionSecurityStore } from '../../stores/useConnectionSecurityStore';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
@@ -109,11 +116,66 @@ describe('S-data-23 — relay arm: REST dials the hub relay-proxy', () => {
     expect(config.headers._store['X-Phlix-Device-Type']).toBeTruthy();
   });
 
-  it('the sync door (getApiBaseUrl) follows the relay arm too', () => {
+  it('the sync door stays LOGIN-PURE under a relay authority (r1 MAJOR law)', () => {
+    // Identity/raw lanes (AuthManager base pin, /auth/logout, the Live TV
+    // resolve) ride the sync door; a relay-arm re-home there strands the
+    // whole identity plane on a proxy that 403s auth verbs — permanently,
+    // because the hub session persists independently of the vault.
     setRestBaseAuthority(relayAuthority());
-    expect(getApiBaseUrl()).toBe(`${PROXY_ROOT}/api/v1`);
-    setRestBaseAuthority(null);
     expect(getApiBaseUrl()).toBe('https://login.example/api/v1');
+  });
+
+  it('identity-plane path legs keep the LOGIN root and the vault pin — the hub bearer never arms on them', async () => {
+    setRestBaseAuthority(relayAuthority());
+    const legs = [
+      '/auth/login',
+      '/auth/register',
+      '/auth/refresh',
+      '/auth/me',
+      '/auth/webauthn/login/options',
+      '/auth/quick-connect/AB12/status',
+    ];
+    for (const url of legs) {
+      const config: any = { url, method: 'post', ...makeHeaders() };
+      await requestInterceptor(config);
+      expect(config.baseURL).toBe('https://login.example/api/v1');
+      expect(config.headers._store.Authorization).toBe('Bearer vault-tok');
+    }
+  });
+
+  it('the vault refresh leg still dials the login root under a relay authority (aggravator regression)', async () => {
+    // Pre-cure, hostOf(getBaseUrl()) resolved to the HUB host in relay mode,
+    // so the per-origin check threw a local refusal — which
+    // refreshProvesDeath() classes as proof of death — wiping a healthy vault
+    // on an unrelated 401. Post-cure the leg is login-pure: it refreshes,
+    // re-pins to the login base, and never touches the hub.
+    setRestBaseAuthority(relayAuthority());
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'acc-rot', refresh_token: 'ref-rot' },
+    });
+
+    await expect(refreshAccessToken()).resolves.toBe('acc-rot');
+
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(mockedAxios.post.mock.calls[0][0]).toBe(
+      'https://login.example/api/v1/auth/refresh',
+    );
+    expect(await secureStorage.getAccessToken()).toBe('acc-rot');
+  });
+
+  it('the awaited door reports its resolved root through the connection-security seam (r1 MINOR-2)', async () => {
+    // An http:// hub-proxy root is exactly the cleartext fact the M-MOBILE-51
+    // banner exists to surface — the async door must mark it, not only the
+    // sync login lane.
+    useConnectionSecurityStore.getState().resetLanes();
+    setRestBaseAuthority(
+      relayAuthority({ hubProxyRoot: () => 'http://hub.example/api/v1/servers/srv-1/proxy' }),
+    );
+    const config: any = { url: '/libraries', method: 'get', ...makeHeaders() };
+
+    await requestInterceptor(config);
+
+    expect(useConnectionSecurityStore.getState().cleartext.rest).toBe(true);
   });
 
   it('server-relative signed paths absolutize onto the proxy host (signed-URL hosts match)', async () => {

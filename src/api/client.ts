@@ -56,32 +56,33 @@ const markRestRoot = (root: string): void => {
 };
 
 /**
- * S-data-23: the SYNC door — login lane plus the sync-visible relay arm.
- * The awaited lanes (axios interceptor, `absolutizeApiPathAsync`) run the
- * full three-arm resolution; this stays the honest fallback for every
- * caller that cannot await.
+ * S-data-23: the SYNC door is LOGIN-PURE (review r1 MAJOR). The identity
+ * plane rides the raw doors that cannot await (AuthManager legs, the
+ * `/auth/logout` absolutize, the refresh literal's `${getBaseUrl()}`), and
+ * the hub relay proxy structurally cannot answer an auth leg. Because the
+ * relay arm survives restarts via the persisted hub session INDEPENDENTLY
+ * of the vault, a relay-re-homed sync door would strand a vault-death
+ * session in sign-in 403s with no in-app escape. Re-homing lives ONLY in
+ * the awaited doors, which exempt the identity plane.
  */
 const getServerRoot = (): string => {
-  const loginRoot = resolveLoginRoot();
-  const authority = restBaseAuthority;
-  if (authority !== null) {
-    const proxyRoot = authority.hubProxyRoot();
-    if (proxyRoot !== null && proxyRoot !== '') {
-      const root = proxyRoot.replace(/\/+$/, '');
-      markRestRoot(root);
-      return root;
-    }
-  }
-  markRestRoot(loginRoot);
-  return loginRoot;
+  const root = resolveLoginRoot();
+  markRestRoot(root);
+  return root;
 };
 
 /** Effective axios base URL including the `/api/v1` prefix. */
 const getBaseUrl = (): string => `${getServerRoot()}${API_PREFIX}`;
 
-/** S-data-23: the async effective base the awaited lanes dial through. */
-const getEffectiveBaseUrlForPath = async (path: string | undefined): Promise<string> =>
-  `${await resolveEffectiveRootForPath(path)}${API_PREFIX}`;
+/** S-data-23: the async effective base the awaited lanes dial through.
+ * M-MOBILE-51 law (review r1 MINOR-2): every per-dial resolution REPORTS
+ * its effective root — the hub-proxy and roster-alias arms are exactly
+ * where cleartext can newly appear, so the mark lives beside the await. */
+const getEffectiveBaseUrlForPath = async (path: string | undefined): Promise<string> => {
+  const root = await resolveEffectiveRootForPath(path);
+  markRestRoot(root);
+  return `${root}${API_PREFIX}`;
+};
 
 /**
  * Public helpers for callers that must issue a RAW (non-axios) request — e.g.
@@ -241,20 +242,32 @@ export const setActiveSessionId = (id: string | null | undefined): void => {
 // route STRIPS client Authorization at the trust boundary anyway, so there is
 // nothing to leak and nothing to gain. This seam is that law for REST:
 //
-//   1. RELAY mode signed-in with a selected server → every path REST call
-//      dials `{hubUrl}/api/v1/servers/{id}/proxy` + its path, carrying the
-//      HUB SESSION bearer (the proxy's auth) plus the device headers. Scope
-//      refusals come back as the hub's own `proxy.scope_denied` envelope and
-//      render through apiErrorMessage — honest, visible. (Playback session
-//      CREATE/PROGRESS are not yet in the hub's relay write scope: hub-repo
-//      policy row, banked with this step.)
+//   1. RELAY mode signed-in with a selected server → every AWAITED, DATA-
+//      PLANE path call dials `{hubUrl}/api/v1/servers/{id}/proxy` + its
+//      path, carrying the HUB SESSION bearer (the proxy's auth) plus the
+//      device headers. Scope refusals come back as the hub's own
+//      `proxy.scope_denied` envelope and render through apiErrorMessage —
+//      honest, visible. (Playback session CREATE/PROGRESS are not yet in the
+//      hub's relay write scope: hub-repo policy row, banked with this step.)
+//      The IDENTITY PLANE — every `/auth/...` leg, webauthn and quick-
+//      connect included — is EXEMPT at both doors (review r1 MAJOR): the
+//      proxy structurally cannot answer auth verbs (it strips client
+//      Authorization at the tunnel trust boundary and stamps identity from
+//      the hub side), and a persisted relay state must never strand
+//      sign-in on a route that 403s it forever.
 //   2. DIRECT mode, or a relay arm mid-construction, where the HUB-ACTIVE
 //      ROOT resolves to the SAME ORIGIN as the vault's minted host → the
 //      hub's roster hostname is simply another address for the server that
-//      already vouches for this session: the base re-points to it and the
-//      vault token keeps riding under the SAME per-origin pin.
-//   3. Everything else — no hub, no selected server, a foreign direct host —
-//      keeps the login base and today's pin, fail-closed, untouched.
+//      already vouches for this session: the awaited base re-points to it
+//      and the vault token keeps riding under the SAME per-origin pin.
+//      (Sync/async door shape in these configs — review r1 INFO-3: raw
+//      sync doors dial the login root while awaited doors dial the roster
+//      alias; outcome-equivalent, because adoption REQUIRES the two
+//      origins to match. The refresh leg is exempt by shape: it keeps the
+//      S280-pinned login-root literal.)
+//   3. Everything else — no hub, no selected server, a foreign direct host,
+//      any identity-plane path, any sync-door caller — keeps the login base
+//      and today's pin, fail-closed, untouched.
 //
 // No import cycle by construction: client.ts NEVER imports the hub store.
 // store/hubStore.ts (which already imports this module) installs an
@@ -308,10 +321,25 @@ let hubProxyDial: { root: string; token: string } | null = null;
  *    re-point at it (a roster alias of the login server);
  *  - fallback — the login root unchanged (fail-closed default).
  */
+/** S-data-23 fix1 (review r1 MAJOR): the identity plane — `/auth/...`
+ * login/register/refresh/me, webauthn ceremonies, quick-connect status and
+ * approval — is EXEMPT from both re-homing arms of the awaited doors. The
+ * hub proxy never admits auth verbs, and the vault credentials belong to
+ * the login server that minted them; the per-origin pin would refuse them
+ * mid-lane on any other host anyway. */
+const isIdentityPlanePath = (path: string | undefined): boolean =>
+  path !== undefined && path.toLowerCase().startsWith('/auth/');
+
 const resolveEffectiveRootForPath = async (path: string | undefined): Promise<string> => {
   const loginRoot = resolveLoginRoot();
   const authority = restBaseAuthority;
-  if (authority === null || path === undefined || !path.startsWith('/') || path.includes('://')) {
+  if (
+    authority === null ||
+    path === undefined ||
+    !path.startsWith('/') ||
+    path.includes('://') ||
+    isIdentityPlanePath(path)
+  ) {
     return loginRoot;
   }
   const proxyRoot = authority.hubProxyRoot();
@@ -335,8 +363,20 @@ const effectiveHeaders = async (
   path?: string,
 ): Promise<Record<string, string>> => {
   const authority = restBaseAuthority;
+  // INFO-2 window disclosure: the dial stamp below is module-global and
+  // clears only at THIS entry — a raw lane calling buildRequestHeaders
+  // between two awaited dials inherits the last settled proxy stamp. The
+  // stamp can only ever match proxy-root targets, and the hub strips client
+  // Authorization at the tunnel boundary, so no credential crosses a host
+  // line through this window. Identity-plane paths are belt-excluded.
   hubProxyDial = null;
-  if (authority !== null && path !== undefined && path.startsWith('/') && !path.includes('://')) {
+  if (
+    authority !== null &&
+    path !== undefined &&
+    path.startsWith('/') &&
+    !path.includes('://') &&
+    !isIdentityPlanePath(path)
+  ) {
     const proxyRoot = authority.hubProxyRoot();
     if (
       proxyRoot !== null &&
