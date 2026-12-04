@@ -112,8 +112,10 @@ class PhlixPlayerViewWrapper: UIView {
             // S-mobile-once-10b: the audio selection is scoped to the LOADED
             // title (PlayerScreen resets its rails on every media load — the
             // r1 persistence-scoping law). Drop the stored ordinal on a
-            // genuine src change; keep it across a same-src reload (a
-            // subtitle swap re-enters loadVideo and the ready arm re-applies).
+            // genuine src change; keep it across a same-src reload. Since
+            // S-native-03 subtitle swaps NO LONGER reload the video, so this
+            // arm fires only on a real title change; a subtitle change flows
+            // through applySubtitleSelection() on the live item instead.
             if oldValue != src {
                 audioTrackIndex = nil
             }
@@ -145,18 +147,28 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
-    // E3-native (UNTESTED in CI): selected subtitle VTT URL, "" = off.
-    // AVPlayer cannot trivially side-load a remote sidecar WebVTT into a plain
-    // AVURLAsset; full support needs an AVMutableComposition / AVAssetResourceLoader
-    // sidecar pipeline. We store the selection and re-load so the seam is in place;
-    // deep rendering is deferred and must be verified on-device.
+    // S-native-03 (finding phlix-mobile-native-019, supersedes the E3-native
+    // seam): the selected subtitle VTT URL, "" = off. A swap now applies to
+    // the LIVE item via applySubtitleSelection() — never a reload. The old
+    // arm re-entered loadVideo() for the SAME src: AVFoundation rebuilt the
+    // player against the same asset, rendered nothing new (the external
+    // sidecar was never muxed by a reload either — S507/AD-8 delivery:
+    // 'external'), and threw away the playhead. Removing the rebuild means
+    // currentTime needs no capture/restore because there IS no reload; any
+    // future reload arm must re-adopt the live position per the playjump
+    // law (PlayerScreen.tsx setPlayerStartPosition before the direct→HLS
+    // swap is the JS-side exemplar). Remote sidecar WebVTT into a plain
+    // AVURLAsset still needs an AVMutableComposition /
+    // AVAssetResourceLoaderDelegate pipeline — that rendering half stays
+    // deferred (TODO below) and must keep this no-reload contract.
     @objc var subtitleUrl: String = "" {
         didSet {
             // TODO(E3-native): render selected subtitleUrl via AVMutableComposition
             // (merge external WebVTT as a text track) or AVAssetResourceLoaderDelegate.
-            // Re-load only when the source is already set and the value changed.
-            if !src.isEmpty && oldValue != subtitleUrl {
-                loadVideo()
+            // Apply to the live asset on change; device-verified only (no
+            // Xcode target on this venue).
+            if oldValue != subtitleUrl {
+                applySubtitleSelection()
             }
         }
     }
@@ -219,6 +231,47 @@ class PhlixPlayerViewWrapper: UIView {
         guard let group = asset.mediaSelectionGroup(forMediaCharacteristic: .audible) else { return }
         guard index >= 0, index < group.options.count else { return }
         asset.select(group.options[index], in: group)
+    }
+
+    /// S-native-03 (finding phlix-mobile-native-019): apply the stored
+    /// `subtitleUrl` selection to the LIVE item — the subtitle mirror of
+    /// applyAudioTrackSelection(), same fail-soft contract. The server
+    /// delivers subtitles as external signed sidecars (S507/AD-8), so HLS
+    /// masters carry no legible AVMediaSelectionGroup: there the pick is
+    /// stored and the arm no-ops (rendering stays deferred to the E3 TODO
+    /// below the property). Where a legible group DOES exist — muxed
+    /// direct-play files with embedded text tracks — "" selects off and a
+    /// URL selects by the POSITIONAL ordinal the server embeds in the
+    /// sidecar path (`/subtitles/{index}` on the playback-info rail,
+    /// `sub-{index}.vtt` in the transcode job dir), matching group.options
+    /// order exactly like the audio arm matches group.options[index].
+    /// Called from didSet AND the item-ready arm (options only reliably
+    /// answer once the item is loaded, 10b precedent). Device-verified only.
+    private func applySubtitleSelection() {
+        guard let asset = playerItem?.asset else { return }
+        guard let group = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
+        if subtitleUrl.isEmpty {
+            asset.select(nil, in: group)
+            return
+        }
+        guard let ordinal = Self.subtitleOrdinal(in: subtitleUrl) else { return }
+        guard ordinal >= 0, ordinal < group.options.count else { return }
+        asset.select(group.options[ordinal], in: group)
+    }
+
+    /// Parse the positional sidecar ordinal out of a signed subtitle URL
+    /// (query stripped): `/subtitles/{index}` (SubtitleController route) or
+    /// `/sub-{index}.vtt` (TranscodeManager job-dir naming). Nil when the
+    /// URL carries neither shape — the caller fails soft.
+    private static func subtitleOrdinal(in url: String) -> Int? {
+        let path = url.components(separatedBy: "?").first ?? url
+        for marker in ["/subtitles/", "/sub-"] {
+            guard let range = path.range(of: marker, options: .backwards) else { continue }
+            let digits = path[range.upperBound...].prefix { $0.isNumber }
+            guard let value = Int(digits) else { continue }
+            return value
+        }
+        return nil
     }
 
     // S-mobile-once-55b (finding phlix-mobile-once-056): the selected aspect
@@ -458,6 +511,11 @@ class PhlixPlayerViewWrapper: UIView {
                 // stored ordinal here so a selection made before (or across)
                 // a reload lands (Android re-applies via onTracksChanged).
                 applyAudioTrackSelection()
+                // S-native-03: same load-order contract for the legible
+                // group — re-apply the stored subtitle selection on the
+                // freshly loaded item (no reload is triggered by a
+                // subtitle swap itself).
+                applySubtitleSelection()
                 onPlaybackEvent?(["event": "ready"])
             } else if playerItem?.status == .failed {
                 // S-native-20: scrub signed-URL credentials before the error
