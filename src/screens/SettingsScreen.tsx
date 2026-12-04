@@ -284,7 +284,11 @@ const SettingsScreen: React.FC = () => {
   // `theme` key, revert + Alert on rejection) — plus the one difference the
   // feature demands: the mirror is the whole resolved bundle (id + palette +
   // note + dark) in ONE store update, so a torn half-applied repaint is
-  // impossible.
+  // impossible. The PUT itself goes through themeManager.persistTheme: the
+  // theme facade is the single door for the `theme` wire key (r1 review —
+  // make-it-real-or-remove-it resolved toward single-door, so the key
+  // literal lives in exactly one production place, symmetric to the
+  // applyEffectiveTheme read door).
   const applyThemeChoice = (themeId: string) => {
     if (themeId === serverTheme) {
       return;
@@ -297,7 +301,7 @@ const SettingsScreen: React.FC = () => {
       serverThemeNote: next.note,
       serverThemeDark: next.dark,
     });
-    userManager.updateSettings({ theme: themeId }).catch((err) => {
+    themeManager.persistTheme(themeId).catch((err) => {
       setServerThemeState({
         serverTheme,
         themePalette: previous.palette,

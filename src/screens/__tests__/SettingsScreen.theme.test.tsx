@@ -14,7 +14,11 @@
 //   * guest gating (theme doors are authenticated);
 //   * the picker offers built-ins ∪ gallery with the gallery's name;
 //   * selecting a theme writes EXACTLY the single whitelisted key
-//     {theme: id} through PUT /users/me/settings (updateSettings door);
+//     {theme: id}, through the themeManager.persistTheme facade door into
+//     PUT /users/me/settings (fix1 single-door law: the screen never touches
+//     updateSettings for theme; the delegation itself is pinned by the real
+//     facade in src/api/__tests__/ThemeManager.test.ts, and mirrored by the
+//     harness mock below so the end-to-end key shape stays asserted here);
 //   * the store mirror is the WHOLE resolved bundle in one setServerThemeState
 //     call (id + palette + note + dark — no torn repaint);
 //   * same-value press is a no-op; rejected write REVERTS the bundle and
@@ -236,10 +240,19 @@ jest.mock('../../api/UserManager', () => {
 });
 
 // S-mobile-once-38: the gallery door is its own module handle; the picker
-// legs resolve it per test.
+// legs resolve it per test. persistTheme mirrors the REAL facade's contract
+// (single-key delegation to updateSettings, pinned in ThemeManager.test) so
+// the screen's write lands end-to-end on the same spy the key assertions
+// read — fix1 routed the screen through the facade, and this harness follows.
 jest.mock('../../api/ThemeManager', () => {
+  const userManagerMock = jest.requireMock('../../api/UserManager') as {
+    __userManager: { updateSettings: jest.Mock };
+  };
   const themeManager = {
     listThemes: jest.fn(async () => [] as unknown[]),
+    persistTheme: jest.fn((id: string) =>
+      userManagerMock.__userManager.updateSettings({ theme: id })
+    ),
   };
   return { themeManager, __themeManager: themeManager };
 });
@@ -325,9 +338,10 @@ interface UserApi {
 const api = (): UserApi =>
   (jest.requireMock('../../api/UserManager') as any).__userManager as UserApi;
 
-const gallery = (): { listThemes: jest.Mock } =>
+const gallery = (): { listThemes: jest.Mock; persistTheme: jest.Mock } =>
   (jest.requireMock('../../api/ThemeManager') as any).__themeManager as {
     listThemes: jest.Mock;
+    persistTheme: jest.Mock;
   };
 
 function mount() {
@@ -467,6 +481,11 @@ describe('SettingsScreen — Appearance theme section (S-mobile-once-38)', () =>
     press(findLabel(tree, 'theme-daylight'));
     await flush();
 
+    // fix1 single-door law: the screen hands the id to the theme facade,
+    // and the facade owns the {theme: id} wire key (mirrored delegation,
+    // real contract pinned in src/api/__tests__/ThemeManager.test.ts).
+    expect(gallery().persistTheme).toHaveBeenCalledTimes(1);
+    expect(gallery().persistTheme).toHaveBeenCalledWith('daylight');
     expect(api().updateSettings).toHaveBeenCalledTimes(1);
     expect(api().updateSettings).toHaveBeenCalledWith({ theme: 'daylight' });
 
@@ -496,6 +515,7 @@ describe('SettingsScreen — Appearance theme section (S-mobile-once-38)', () =>
     tree = rerender();
     press(findLabel(tree, 'theme-daylight'));
     await flush();
+    expect(gallery().persistTheme).not.toHaveBeenCalled();
     expect(api().updateSettings).not.toHaveBeenCalled();
     expect(settings().setServerThemeState).not.toHaveBeenCalled();
   });
