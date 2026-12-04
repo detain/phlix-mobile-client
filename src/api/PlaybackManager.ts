@@ -98,6 +98,29 @@ class PlaybackManager {
     const item = await libraryManager.getMediaItem(itemId);
     return item.stream_url;
   }
+
+  /**
+   * Manually mark an item WATCHED → POST /api/v1/media/{id}/watched (empty
+   * body) → { message: 'Item marked as watched.' }.
+   *
+   * This is the DETAIL-LEVEL manual mark (S-mobile-once-36 priority 1): it
+   * completes the item server-side the way `reached_end` does at the end of a
+   * session — the row becomes watched, it drops out of Continue Watching, and
+   * Next Up advances past it. Distinct from `completeSession` (which carries
+   * watch-time stats) and from favorite/rating (user_data axes).
+   */
+  async markWatched(itemId: string): Promise<void> {
+    await apiClient.post<{ message: string }>(`/media/${encodeURIComponent(itemId)}/watched`);
+  }
+
+  /**
+   * Manually mark an item UNWATCHED → POST /api/v1/media/{id}/unwatched
+   * (empty body) → { message: 'Item marked as unwatched.' }. Clears the
+   * watched flag server-side so the item re-enters unwatched rails.
+   */
+  async markUnwatched(itemId: string): Promise<void> {
+    await apiClient.post<{ message: string }>(`/media/${encodeURIComponent(itemId)}/unwatched`);
+  }
 }
 
 export const playbackManager = new PlaybackManager();

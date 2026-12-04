@@ -191,6 +191,19 @@ jest.mock('../../api/LibraryManager', () => ({
 jest.mock('../../api/UserManager', () => ({
   userManager: {
     getContinueWatching: jest.fn(async () => mockMedia.rail),
+    // S-mobile-once-36: the detail extras effect (Trailers / Similar) asks
+    // these best-effort; empty-by-default keeps pre-existing trees stable.
+    getTrailers: jest.fn(async () => []),
+    getSimilar: jest.fn(async () => []),
+  },
+}));
+
+// S-mobile-once-36: manual watched/unwatched posts go through this door;
+// stubbed so the screen never reaches the real axios client.
+jest.mock('../../api/PlaybackManager', () => ({
+  playbackManager: {
+    markWatched: jest.fn(async () => undefined),
+    markUnwatched: jest.fn(async () => undefined),
   },
 }));
 

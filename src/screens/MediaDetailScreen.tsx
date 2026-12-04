@@ -27,12 +27,15 @@ import { libraryManager } from '../api/LibraryManager';
 import { favoritesManager } from '../api/FavoritesManager';
 import { markerManager } from '../api/MarkerManager';
 import { userManager } from '../api/UserManager';
+import { playbackManager } from '../api/PlaybackManager';
 import { apiErrorMessage } from '../api/client';
 import { buildResumeMap, ticksToSeconds } from '../utils/resumePositions';
 import {
   MediaItem,
   Season,
   Episode,
+  Trailer,
+  SimilarItem,
   MOBILE_UNSUPPORTED_LABEL,
   isMobileUnsupportedType,
 } from '../types/media';
@@ -170,6 +173,14 @@ const MediaDetailScreen: React.FC = () => {
   // this screen used to read was a client-fabricated field the server has
   // never sent, so Resume/`hasResumePosition` were permanently dead.
   const [resumeTicks, setResumeTicks] = useState<Record<string, number>>({});
+  // S-mobile-once-36 (priorities 1, 3): manual watched/unwatched state, seeded
+  // from `user_data.watched` exactly like the favorite/rating block above
+  // (`user_data` is null for guests → the toggle rides `userDataPresent`);
+  // and the detail-page trailer/similar tails the server has always served.
+  const [isWatched, setIsWatched] = useState(false);
+  const [watchedBusy, setWatchedBusy] = useState(false);
+  const [trailers, setTrailers] = useState<Trailer[]>([]);
+  const [similar, setSimilar] = useState<SimilarItem[]>([]);
 
   // S-ui-20 (phlix-mobile-ui-025): per-loader generation guards. Details,
   // episodes and chapters paint independent state, so each gets its own
@@ -178,6 +189,8 @@ const MediaDetailScreen: React.FC = () => {
   const detailsLoader = useSequencedLoader();
   const episodesLoader = useSequencedLoader();
   const chaptersLoader = useSequencedLoader();
+  // S-mobile-once-36: extras/similar paint their own two lists; same law.
+  const extrasLoader = useSequencedLoader();
 
   // Best-effort: logged out / offline simply leaves the map empty (Play, no
   // Resume — honest degradation, matching HomeScreen's rail fetch).
@@ -187,6 +200,24 @@ const MediaDetailScreen: React.FC = () => {
       .then((items) => setResumeTicks(buildResumeMap(items)))
       .catch(() => setResumeTicks({}));
   }, [itemId]);
+
+  // S-mobile-once-36 (priority 3): trailers + similar on detail. Same
+  // best-effort contract as the resume map above — both endpoints are
+  // AuthMiddleware server-side, so a guest run (or any failure) lands as
+  // empty sections rather than an error surface.
+  useEffect(() => {
+    const generation = extrasLoader.nextGeneration();
+    Promise.all([
+      userManager.getTrailers(itemId).catch(() => [] as Trailer[]),
+      userManager.getSimilar(itemId).catch(() => [] as SimilarItem[]),
+    ]).then(([trailerList, similarList]) => {
+      if (!extrasLoader.isCurrent(generation)) {
+        return;
+      }
+      setTrailers(trailerList);
+      setSimilar(similarList);
+    });
+  }, [itemId, extrasLoader]);
 
   useEffect(() => {
     loadMediaDetails();
@@ -265,6 +296,9 @@ const MediaDetailScreen: React.FC = () => {
       setUserDataPresent(Boolean(ud));
       setIsFavorite(Boolean(ud?.favorite));
       setRating(ud?.rating ?? null);
+      // S-mobile-once-36 (priority 1): the same user_data block carries the
+      // server's watched flag — seed the manual mark toggle from it.
+      setIsWatched(Boolean(ud?.watched));
 
       // P1-S8: fetch aggregate ratings (non-critical, silently fail)
       try {
@@ -480,6 +514,35 @@ const MediaDetailScreen: React.FC = () => {
     }
   };
 
+  // S-mobile-once-36 priority 1: manual watched/unwatched marking
+  // (POST /media/{id}/watched and /media/{id}/unwatched, empty body — the
+  // server owns both transitions). Optimistic with revert-on-error, the same
+  // law as the favorite/rating toggles above.
+  const handleToggleWatched = async () => {
+    if (watchedBusy) {
+      return;
+    }
+    const previous = isWatched;
+    const next = !previous;
+    setIsWatched(next);
+    setWatchedBusy(true);
+    try {
+      if (next) {
+        await playbackManager.markWatched(itemId);
+      } else {
+        await playbackManager.markUnwatched(itemId);
+      }
+    } catch (err) {
+      setIsWatched(previous); // revert
+      Alert.alert(
+        'Watched Failed',
+        apiErrorMessage(err, 'Could not update watched status.')
+      );
+    } finally {
+      setWatchedBusy(false);
+    }
+  };
+
   const downloadButtonLabel = (): string => {
     if (!downloadTask) {
       return 'Download';
@@ -652,6 +715,31 @@ const MediaDetailScreen: React.FC = () => {
                     <Text style={styles.ratingValue}>{rating}/10</Text>
                   )}
                 </View>
+
+                {/* S-mobile-once-36 priority 1: manual watched mark. The glyph
+                    pair is ✓/○ (universally available, per the M-MOBILE-79
+                    glyph law); the accessible name carries the meaning. */}
+                <TouchableOpacity
+                  style={styles.watchedMarkButton}
+                  onPress={handleToggleWatched}
+                  disabled={watchedBusy}
+                  // M-MOBILE-46 sibling: shoulder-to-shoulder neighbours, so
+                  // the touch growth is vertical-only.
+                  hitSlop={{ top: 6, bottom: 6 }}
+                  accessibilityLabel={
+                    isWatched ? 'Mark as unwatched' : 'Mark as watched'
+                  }
+                  accessibilityState={{ selected: isWatched }}
+                >
+                  <Text
+                    style={[
+                      styles.watchedMarkText,
+                      isWatched && styles.watchedMarkTextActive,
+                    ]}
+                  >
+                    {isWatched ? '✓' : '○'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             )}
 
@@ -805,6 +893,82 @@ const MediaDetailScreen: React.FC = () => {
                 <Text style={styles.genreText}>{genre}</Text>
               </View>
             ))}
+          </View>
+        )}
+
+        {/* S-mobile-once-36 priority 3: trailers (server GET
+            /media/{id}/trailers). Informational cards: the upstream url is
+            external (TMDB/YouTube hosted) and this screen has no external
+            link door, so there is deliberately no play affordance. */}
+        {trailers.length > 0 && (
+          <View style={styles.chaptersSection}>
+            <Text style={styles.sectionLabel} accessibilityRole="header">
+              Trailers
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {trailers.map((trailer) => {
+                const meta = [trailer.source, trailer.quality]
+                  .filter((part): part is string => Boolean(part))
+                  .join(' · ');
+                return (
+                  <View key={trailer.id} style={styles.trailerCard}>
+                    <Text style={styles.trailerTitle} numberOfLines={2}>
+                      {trailer.title || 'Trailer'}
+                    </Text>
+                    {meta !== '' && (
+                      <Text style={styles.trailerMeta} numberOfLines={1}>
+                        {meta}
+                      </Text>
+                    )}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* S-mobile-once-36 priority 3: similar titles (server GET
+            /media/{id}/similar). `posterUrl` camelCase is the wire truth
+            here, not the snake_case MediaItem spelling. A card press opens
+            that title's detail — the ids are real media ids. */}
+        {similar.length > 0 && (
+          <View style={styles.chaptersSection}>
+            <Text style={styles.sectionLabel} accessibilityRole="header">
+              Similar Titles
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {similar.map((row) => {
+                const posterUri = firstUsableUri(row.posterUrl);
+                return (
+                  <TouchableOpacity
+                    key={row.id}
+                    style={styles.similarCard}
+                    onPress={() =>
+                      navigation.navigate('MediaDetail', { itemId: row.id })
+                    }
+                    accessibilityRole="link"
+                    accessibilityLabel={`Open similar title ${row.title}`}
+                  >
+                    {posterUri !== undefined ? (
+                      <Image
+                        source={{ uri: posterUri }}
+                        resizeMethod="resize"
+                        style={styles.similarImage}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <LocalPlaceholder style={styles.similarImage} />
+                    )}
+                    <Text style={styles.similarTitle} numberOfLines={1}>
+                      {row.title}
+                    </Text>
+                    {row.year != null && (
+                      <Text style={styles.similarMeta}>{row.year}</Text>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
           </View>
         )}
 
@@ -1231,6 +1395,60 @@ const styles = StyleSheet.create({
   backButtonText: {
     color: '#fff',
     fontSize: 24,
+  },
+  // S-mobile-once-36 priority 1: watched mark button in the favorite row.
+  // Dim glyph for unwatched, bright for watched (mirrors the star/heart idiom).
+  watchedMarkButton: {
+    paddingVertical: 4,
+    paddingLeft: 12,
+    justifyContent: 'center',
+  },
+  watchedMarkText: {
+    fontSize: 20,
+    color: '#555',
+  },
+  watchedMarkTextActive: {
+    color: '#4caf50',
+  },
+  // S-mobile-once-36 priority 3: trailer info cards (horizontal rail).
+  trailerCard: {
+    width: 180,
+    marginRight: 12,
+    padding: 12,
+    borderRadius: 8,
+    backgroundColor: '#2d2d44',
+  },
+  trailerTitle: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  trailerMeta: {
+    color: '#888',
+    fontSize: 12,
+    marginTop: 6,
+  },
+  // S-mobile-once-36 priority 3: similar-title cards (horizontal rail,
+  // 2:3 poster aspect like the rest of the app's poster surfaces).
+  similarCard: {
+    width: 110,
+    marginRight: 12,
+  },
+  similarImage: {
+    width: 110,
+    height: 165,
+    borderRadius: 8,
+    backgroundColor: '#2d2d44',
+  },
+  similarTitle: {
+    color: '#ccc',
+    fontSize: 12,
+    marginTop: 6,
+  },
+  similarMeta: {
+    color: '#888',
+    fontSize: 11,
+    marginTop: 2,
   },
 });
 

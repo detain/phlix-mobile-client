@@ -185,7 +185,7 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   'src/api/PhotoManager.ts': 5,
   // C17 (review mobile__gameux): +1 = the completeSession POST /sessions/{id}/complete
   // site (watch finalize / history feed); manifest tuple check passes on it.
-  'src/api/PlaybackManager.ts': 4,
+  'src/api/PlaybackManager.ts': 6,
   'src/api/ProfileManager.ts': 7,
   // m11 (review mobile__asphp Minor 11): 4→3 — the dead REST leaveRoom was
   // deleted (the WS lane's leaveGroup is the live path; both shared one
@@ -195,7 +195,7 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // called DELETE and failed).
   'src/api/SyncPlayManager.ts': 3,
   'src/api/TranscodeManager.ts': 2,
-  'src/api/UserManager.ts': 6,
+  'src/api/UserManager.ts': 12,
   'src/api/WebAuthnManager.ts': 6,
   'src/api/client.ts': 1,
   // S280 finding: one screen mints a request URL directly (bypassing the api
