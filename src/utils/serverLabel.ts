@@ -7,6 +7,7 @@
 
 // src/utils/serverLabel.ts
 import { hostOf } from './serverHost';
+import { t } from '../i18n';
 
 /**
  * MOB-16: the host the app dials when no server address is saved (client.ts
@@ -21,8 +22,11 @@ export const DEFAULT_SERVER_HOST = 'api.phlix.app';
  * phrase while the Settings connection toggle showed a shorter variant of
  * it for the same state — the literal now exists ONCE, right here; both
  * surfaces render this constant so the two cannot drift again.
+ * S-ui-04b: the bytes moved into the grow-only catalog — key
+ * `labels.relay_mode` in src/i18n/lang/en.json holds the exact shipped
+ * value; this expression still exists ONCE, and the catalog owns it now.
  */
-export const RELAY_MODE_LABEL = 'Via Hub Relay';
+export const RELAY_MODE_LABEL = t('labels.relay_mode');
 
 /** Label for the Settings server card: the server's name, else its host. */
 export function serverCardLabel(serverName: string, serverUrl: string): string {

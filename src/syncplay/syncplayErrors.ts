@@ -14,12 +14,20 @@
 // speak codes, clients speak languages") and the `phlix-syncplay` SPEC:
 // clients read `error_code` first, then `code`.
 //
-// LANGUAGE: this catalog is ENGLISH-ONLY, deliberately. This repo has no i18n
-// infrastructure today — its 33 screens (27 root + 6 admin) carry inline English strings and it
-// does not depend on @phlix/ui. Shipping a half-wired translation layer would
-// be dishonest. Instead the catalog is a keyed code→message table behind ONE
-// resolver (`describeSyncPlayError`), so a future i18n wave only has to swap
-// the value type for a locale map and every call site keeps working.
+// LANGUAGE: this catalog is ENGLISH-ONLY, deliberately, and that posture is
+// unchanged since this block was written. What HAS changed (S-ui-04/S-ui-04b):
+// the repo now carries an i18n foundation — one grow-only English catalog
+// (`src/i18n/lang/en.json`) behind ONE resolver (`t`), policed by
+// scripts/check-i18n-catalogs.mjs and the machine-checked
+// src/i18n/pinned-files.json list, with screens migrating to it tranche by
+// tranche. This file is NOT converted by that wave: these strings are
+// error-code wire copy with their own parity contract against the contracts
+// registry (syncplayErrors.test.ts), so the catalog stays a keyed
+// code→message table behind ONE resolver (`describeSyncPlayError`).
+// Shipping a half-wired translation layer would be dishonest — so a future
+// locale wave here swaps the value type for a locale map (or routes the
+// values through `t`) in one deliberate act, and every call site keeps
+// working. The app's `@phlix/ui` non-dependency is likewise unchanged.
 //
 // COVERAGE: every member of the contracts `SyncPlayErrorCode` union —
 // the 12 legacy SCREAMING_SNAKE codes of the server's `error_code` wire

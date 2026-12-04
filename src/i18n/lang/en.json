@@ -4,5 +4,21 @@
   "syncplay.notice.host_changed": "{host} is now the host",
   "syncplay.notice.host_changed_unknown": "Host changed",
   "syncplay.notice.queue_updated": "Queue updated — {queue_summary} — next: {next_title}",
-  "errors.server_unreachable_stem": "Can't reach your Phlix server. Check that it's running and that this device is on the same network."
+  "errors.server_unreachable_stem": "Can't reach your Phlix server. Check that it's running and that this device is on the same network.",
+  "errors.home_server_blackout_tail": "If its address changed, sign out and sign in again with the new address.",
+  "labels.relay_mode": "Via Hub Relay",
+  "admin.users.approve_failed_title": "Approve failed",
+  "admin.users.approve_failed_body": "Could not approve this user.",
+  "admin.users.disable_failed_title": "Disable failed",
+  "admin.users.disable_failed_body": "Could not disable this user.",
+  "admin.users.reject_failed_title": "Reject failed",
+  "admin.users.reject_failed_body": "Could not reject this user.",
+  "admin.users.admin_status_failed_title": "Change admin status failed",
+  "admin.users.admin_status_failed_body": "Could not change the admin status for this user.",
+  "admin.libraries.scan_failed_title": "Scan failed",
+  "admin.libraries.scan_failed_body": "Could not start the library scan.",
+  "admin.libraries.rescan_failed_title": "Rescan failed",
+  "admin.libraries.rescan_failed_body": "Could not start the library rescan.",
+  "admin.libraries.match_metadata_failed_title": "Match metadata failed",
+  "admin.libraries.match_metadata_failed_body": "Could not start the metadata match for this library."
 }

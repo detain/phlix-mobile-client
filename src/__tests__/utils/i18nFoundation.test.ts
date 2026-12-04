@@ -23,6 +23,8 @@ import path from 'path';
 
 import { hostChangedNotice, memberJoinedNotice, memberLeftNotice, queueUpdatedNotice } from '../../screens/syncplayNoticeCopy';
 import { SERVER_UNREACHABLE_STEM } from '../../utils/serverUnreachableCopy';
+import { RELAY_MODE_LABEL } from '../../utils/serverLabel'; // S-ui-04b
+import { HOME_SERVER_BLACKOUT_MESSAGE } from '../../screens/homeFailurePolicy'; // S-ui-04b
 import { t, type MessageKey } from '../../i18n';
 
 const repoRoot = path.resolve(__dirname, '../../..');
@@ -73,6 +75,13 @@ describe('i18n foundation (S-ui-04)', () => {
     expect(queueUpdatedNotice(3, 'Dune')).toBe('Queue updated — 3 items — next: Dune');
     expect(SERVER_UNREACHABLE_STEM).toBe(
       "Can't reach your Phlix server. Check that it's running and that this device is on the same network.",
+    );
+    // S-ui-04b tranche: the Settings relay term and the Home blackout tail
+    // render byte-ident to the pre-catalog literals they replaced.
+    expect(RELAY_MODE_LABEL).toBe('Via Hub Relay');
+    expect(HOME_SERVER_BLACKOUT_MESSAGE).toBe(
+      "Can't reach your Phlix server. Check that it's running and that this device is on the same network. " +
+        'If its address changed, sign out and sign in again with the new address.',
     );
   });
 

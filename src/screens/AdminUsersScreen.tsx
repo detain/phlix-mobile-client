@@ -31,6 +31,7 @@ import {
   type UserStatusFilter,
 } from './admin/adminScreenHelpers';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../i18n'; // S-ui-04b (phlix-mobile-ui-004): catalog-backed failure copy
 
 /** Title-cased label for a status filter chip. */
 const filterLabel = (f: UserStatusFilter): string =>
@@ -143,23 +144,25 @@ const AdminUsersScreen: React.FC = () => {
    * leaving object-less bodies like 'Could not change admin status.' that no
    * translation layer could reassemble. Titles keep their exact rendered
    * text; the bodies gain the honest objects they always needed.
+   * S-ui-04b: the eight sentences moved into the grow-only catalog (the
+   * `admin.users.*` keys below); rendered bytes are unchanged.
    */
   type ActionFailure = { title: string; message: string };
   const APPROVE_FAILURE: ActionFailure = {
-    title: 'Approve failed',
-    message: 'Could not approve this user.',
+    title: t('admin.users.approve_failed_title'),
+    message: t('admin.users.approve_failed_body'),
   };
   const DISABLE_FAILURE: ActionFailure = {
-    title: 'Disable failed',
-    message: 'Could not disable this user.',
+    title: t('admin.users.disable_failed_title'),
+    message: t('admin.users.disable_failed_body'),
   };
   const REJECT_FAILURE: ActionFailure = {
-    title: 'Reject failed',
-    message: 'Could not reject this user.',
+    title: t('admin.users.reject_failed_title'),
+    message: t('admin.users.reject_failed_body'),
   };
   const ADMIN_STATUS_FAILURE: ActionFailure = {
-    title: 'Change admin status failed',
-    message: 'Could not change the admin status for this user.',
+    title: t('admin.users.admin_status_failed_title'),
+    message: t('admin.users.admin_status_failed_body'),
   };
 
   const runAction = async (failure: ActionFailure, fn: () => Promise<void>) => {

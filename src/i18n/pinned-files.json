@@ -1,4 +1,6 @@
 [
+  "src/screens/homeFailurePolicy.ts",
   "src/screens/syncplayNoticeCopy.ts",
+  "src/utils/serverLabel.ts",
   "src/utils/serverUnreachableCopy.ts"
 ]

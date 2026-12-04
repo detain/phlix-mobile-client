@@ -67,8 +67,12 @@ const CATALOG_FILE_RE = /^([a-z0-9-]+)\.json$/;
 // CI instead of silently de-protecting a converted module.
 // [S-ui-04] seeded the list with the two sentence-template modules that
 // S-ui-05/S-ui-26 settled into whole-sentence copy first.
+// [S-ui-04b] grew it with the next two fully catalog-backed modules: the
+// Settings/Home copy leaflets whose every display string is now keyed.
 const PINNED_FILES = [
   'src/screens/syncplayNoticeCopy.ts',
+  'src/screens/homeFailurePolicy.ts',
+  'src/utils/serverLabel.ts',
   'src/utils/serverUnreachableCopy.ts',
 ];
 
