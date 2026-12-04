@@ -19,6 +19,15 @@
 // (phlix-mobile-native-031). The JS surface in
 // src/services/DownloadService.ts is byte-identical across this change.
 //
+// S-native-13 fix1 (review r1 MAJOR-1/MAJOR-2/MINOR-1): the foreground
+// contract is COMPLETED here — getForegroundInfo() is overridden so the
+// SystemForegroundService restore path re-presents the same promotion the
+// live worker shows (the androidx default throws). The facade now marks a
+// superseded generation cancelled BEFORE its REPLACE enqueue, because a
+// scheduler stop reaches onStopped unflagged and unflagged exits are
+// error-arms by law. And a pause armed while work sits in the constraint
+// queue binds at registry install instead of being silently dropped.
+//
 // UNTESTED-in-CI: no device/emulator run exists in this environment. The
 // compile and merged-manifest gates are the verification floor.
 package com.phlixmobile.download
@@ -89,8 +98,12 @@ class PhlixDownloadWorker(
         /**
          * The single work-spec builder shared with the facade. Unique work
          * series name is the taskId (the facade enqueues with
-         * ExistingWorkPolicy.REPLACE), so a re-issued download under one id
-         * always supersedes the prior generation at the scheduler level too.
+         * ExistingWorkPolicy.REPLACE). S-native-13 fix1 (MAJOR-2) truth:
+         * the scheduler arm alone does NOT supersede honestly — a REPLACE
+         * stop arrives through onStopped WITHOUT the cancelled flag, so the
+         * facade also marks a live control cancelled before this enqueue
+         * (registry.supersedeRunning); install() stays as the worker-start
+         * backstop for a generation the facade could not see.
          */
         fun buildRequest(
             taskId: String,
@@ -169,28 +182,59 @@ class PhlixDownloadWorker(
         // backgrounded. Fail-soft BY DESIGN — a notification the platform
         // refuses (channel policy, permission timing, an older device) must
         // not abort the durable background job WorkManager exists to run;
-        // the download continues either way.
+        // the download continues either way. The SAME buildForegroundInfo()
+        // feeds the platform getForegroundInfo() contract below, so the
+        // SystemForegroundService restore path re-presents this exact
+        // notification (S-native-13 fix1, MAJOR-1).
         try {
-            ensureNotificationChannel(applicationContext)
-            val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Downloading")
-                .setContentText(localPath.substringAfterLast(File.separatorChar))
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build()
             // The public promotion API in this artifact is the async one
             // (Worker's blocking setForeground is restricted internals);
             // brief bounded wait so the FGS transition actually precedes
             // the first bytes, then carry on regardless.
-            setForegroundAsync(ForegroundInfo(NOTIFICATION_ID, notification))
+            setForegroundAsync(buildForegroundInfo())
                 .get(10, TimeUnit.SECONDS)
         } catch (e: Throwable) {
             // Swallowed: see the fail-soft law above.
         }
 
         return runDownload(taskId, httpUrl, localPath, dest, resumeOffset, totalBytesHint, workerControl)
+    }
+
+    /**
+     * S-native-13 fix1 (MAJOR-1) — the completed dataSync foreground
+     * contract. WorkManager calls getForegroundInfo (via
+     * getForegroundInfoAsync) whenever it must (re-)establish the
+     * foreground service WITHOUT the in-worker promotion path having run —
+     * the SystemForegroundService restore/short-overrun restart after a
+     * process reclaim, exactly the survival scenario this step exists for.
+     * The androidx Worker DEFAULT implementation THROWS
+     * IllegalStateException, so this override is not decoration: without
+     * it foreground promotion cannot be re-established after a restart.
+     * Both callers share ONE builder, so the restore presents the same
+     * honest id/notification pair the live promotion does.
+     */
+    override fun getForegroundInfo(): ForegroundInfo = buildForegroundInfo()
+
+    /**
+     * The single ForegroundInfo build shared by the in-worker promotion
+     * (fail-soft try/catch at the call site) and the platform override:
+     * quiet LOW-importance channel, ongoing frame, the stable
+     * NOTIFICATION_ID the FGS must re-adopt. Null-guarded throughout —
+     * the system-service lookup degrades to the builder's own defaults
+     * rather than throwing across the platform contract.
+     */
+    private fun buildForegroundInfo(): ForegroundInfo {
+        ensureNotificationChannel(applicationContext)
+        val localPath = inputData.getString(KEY_LOCAL_PATH) ?: ""
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Downloading")
+            .setContentText(localPath.substringAfterLast(File.separatorChar))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        return ForegroundInfo(NOTIFICATION_ID, notification)
     }
 
     /**

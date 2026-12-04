@@ -1018,20 +1018,114 @@ describe('DownloadService', () => {
       expect(slice).toContain('Result.failure()');
     });
 
-    it('foreground promotion is fail-soft — a refused setForeground must not kill the download', () => {
+    it('foreground promotion is fail-soft AND getForegroundInfo is overridden — the platform contract is complete (S-native-13 fix1 MAJOR-1, INFO-1)', () => {
       const src = engineSource();
       // setForegroundAsync can legitimately fail (POST_NOTIFICATIONS
       // denied, background-start policy). The pull is durable work; losing
       // the notification must never lose the download, so the promotion
       // sits in its own try/catch(Throwable) and the channel is created
       // idempotently before it.
-      expect(src).toContain('setForegroundAsync(ForegroundInfo(');
+      //
+      // S-native-13 fix1 (MAJOR-1): the old pin CLAIMED the override in a
+      // comment and asserted a string the promotion call site satisfied
+      // vacuously. The androidx Worker DEFAULT getForegroundInfo() THROWS
+      // IllegalStateException, and WorkManager calls it on the
+      // SystemForegroundService restore path — the process-reclaim restart
+      // this step exists to survive. Assert the override itself, and that
+      // both paths share ONE build so the restore re-presents the same
+      // honest id/notification.
+      const overrideAt = src.indexOf('override fun getForegroundInfo(): ForegroundInfo');
+      expect(overrideAt).toBeGreaterThan(-1);
+      expect(src.slice(overrideAt, overrideAt + 120)).toContain('buildForegroundInfo()');
+      expect(src).toContain('setForegroundAsync(buildForegroundInfo())');
+      expect(src).toContain('return ForegroundInfo(NOTIFICATION_ID, notification)');
       expect(src).toContain('NotificationCompat.Builder(applicationContext, CHANNEL_ID)');
       expect(src).toContain('ensureNotificationChannel');
-      const promo = src.indexOf('setForegroundAsync(ForegroundInfo(');
-      expect(src.slice(promo)).toMatch(/catch \(e: Throwable\)/);
-      // The worker declares getForegroundInfo for the platform contract.
-      expect(src).toContain('ForegroundInfo(');
+      // INFO-1 cure: bounded slice — the old src.slice(promo) ran to EOF,
+      // so runDownload's later catch (e: Throwable) would have satisfied it
+      // even with the promotion's own try/catch removed.
+      const promoBlock = src.slice(
+        src.indexOf('setForegroundAsync(buildForegroundInfo())'),
+        src.indexOf('return runDownload(')
+      );
+      expect(promoBlock).toContain('.get(10, TimeUnit.SECONDS)');
+      expect(promoBlock).toMatch(/catch \(e: Throwable\)/);
+      // The shared builder sits between doWork and onStopped, so the slice
+      // above cannot reach any later catch arm by file construction.
+      expect(src.indexOf('private fun buildForegroundInfo')).toBeLessThan(
+        src.indexOf('override fun onStopped')
+      );
+    });
+
+    it('a same-taskId re-issue marks the live control cancelled BEFORE the REPLACE enqueue — no spurious EVENT_ERROR (S-native-13 fix1 MAJOR-2)', () => {
+      const src = engineSource();
+      // Base-era law (81076d50, phlix-mobile-native-014/015): startDownload
+      // synchronously flagged AND interrupted the prior control on the
+      // caller thread, so a supersede always exited silent. WorkManager's
+      // REPLACE can only stop the prior generation through onStopped,
+      // which interrupts WITHOUT the flag (classic Worker carries no
+      // StopReason there — a constraint stop must keep its EVENT_ERROR
+      // contract) — the carrier's claim that the scheduler supersede
+      // matched the registry's was false: re-issue fired a transient
+      // failure frame for the row the replacement was about to drive.
+      const facade = src.slice(
+        src.indexOf('fun startDownload('),
+        src.indexOf('fun pauseDownload(')
+      );
+      const markAt = facade.indexOf('PhlixDownloadRegistry.supersedeRunning(taskId)');
+      const enqueueAt = facade.indexOf('enqueueUniqueWork(');
+      expect(markAt).toBeGreaterThan(-1);
+      expect(enqueueAt).toBeGreaterThan(markAt);
+      // Mark is caller-time AND guard-passing: a refused re-issue (bad
+      // path or URL) must not disturb a live generation's control —
+      // phlix-mobile-native-014 refusal law, preserved.
+      expect(markAt).toBeGreaterThan(facade.indexOf('not a valid http(s) URL'));
+      // The registry arm: mark + interrupt, no eviction, no byte sweep —
+      // the replacement resumes from the .part the prior generation left;
+      // only the cancel lane sweeps bytes.
+      const sup = src.slice(
+        src.indexOf('fun supersedeRunning('),
+        src.indexOf('fun ownsSlot(')
+      );
+      expect(sup).toContain('prior.cancelled = true');
+      expect(sup).toContain('prior.call?.cancel()');
+      expect(sup).not.toContain('unlinkOwned');
+      expect(sup).not.toContain('controls.remove');
+    });
+
+    it('a pause armed in the constraint-queued window binds at install — the user intent is preserved (S-native-13 fix1 MINOR-1)', () => {
+      const src = engineSource();
+      // WorkManager added a state class the bare-thread era never had:
+      // enqueued-but-not-started (the NetworkType.CONNECTED queue). There
+      // was no control to flag, so pause was silently lost and the row sat
+      // 'downloading' while the download eventually completed against the
+      // user's wish. The honest bind chosen here: park a process-wide
+      // intent marker and let install() start the generation PAUSED — its
+      // first loop check then exits with the real EVENT_PAUSED frame
+      // before writing a byte. (updatePause/EnabledState and a JS-side
+      // optimistic row flip were the alternatives; the first cannot be
+      // verified on this SDK-less host and would cancel-with-error-frame a
+      // RUNNING generation, the second lies about state the worker has not
+      // agreed to. Disclosed in the changelog bank per the verdict's
+      // document-your-choice instruction.)
+      const pause = src.slice(src.indexOf('fun pause(taskId'), src.indexOf('fun resume(taskId'));
+      expect(pause).toContain('control.paused = true');
+      expect(pause).toContain('pendingPauses.add(taskId)');
+      const install = src.slice(
+        src.indexOf('fun install('),
+        src.indexOf('fun supersedeRunning(')
+      );
+      expect(install).toContain('control.paused = taskId in pendingPauses');
+      expect(install).toContain('pendingPauses.remove(taskId)');
+      // Every fresh-intent path drops a stale marker: re-issue supersedes
+      // it, JS resume re-issues past it, cancel deletes the row that owns
+      // it.
+      const sup = src.slice(src.indexOf('fun supersedeRunning('), src.indexOf('fun ownsSlot('));
+      expect(sup).toContain('pendingPauses.remove(taskId)');
+      const resume = src.slice(src.indexOf('fun resume(taskId'), src.indexOf('fun cancel(taskId'));
+      expect(resume).toContain('pendingPauses.remove(taskId)');
+      const cancel = src.slice(src.indexOf('fun cancel(taskId'), src.indexOf('fun unlinkOwned'));
+      expect(cancel).toContain('pendingPauses.remove(taskId)');
     });
 
     it('onStopped interrupts the call without setting cancelled — user cancel still marks first', () => {

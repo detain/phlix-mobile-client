@@ -92,13 +92,19 @@ class PhlixDownloaderModule(
         // S-native-13: durable scheduling replaces the bare thread. The
         // unique work series name is the taskId; ExistingWorkPolicy.REPLACE
         // supersedes any not-yet-started prior generation at the scheduler
-        // level, and PhlixDownloadRegistry.install repeats the flag-and-
-        // interrupt supersede for a generation that IS mid-run
-        // (phlix-mobile-native-014/015 law, now enforced across process
-        // boundaries too). The worker re-validates this same path and URL
-        // against its own context on every headless re-drive — the guards
-        // above answer the JS caller; the worker's answer the persisted
-        // work spec.
+        // level. S-native-13 fix1 (MAJOR-2) restores the base-era
+        // caller-time half: mark a live control cancelled and interrupt its
+        // Call BEFORE the enqueue, so the superseded exit is SILENT. A
+        // REPLACE stop reaches the worker only via onStopped, which
+        // interrupts WITHOUT the flag (classic Worker carries no StopReason
+        // there, and a constraint stop must keep its EVENT_ERROR contract) —
+        // unmarked, a same-id re-issue fired a transient false failure for
+        // the row the replacement was about to drive. Registry install()
+        // repeats the flag-and-interrupt as the worker-start backstop. The
+        // mark lands only after BOTH guards pass: a refused re-issue must
+        // not disturb a live generation (phlix-mobile-native-014 refusal
+        // law).
+        PhlixDownloadRegistry.supersedeRunning(taskId)
         WorkManager.getInstance(reactContext.applicationContext)
             .enqueueUniqueWork(
                 taskId,
@@ -115,6 +121,12 @@ class PhlixDownloaderModule(
 
     @ReactMethod
     fun pauseDownload(taskId: String) {
+        // S-native-13 fix1 (MINOR-1): honest queue-window pause — with no
+        // live control (work enqueued, constraints unmet) the registry
+        // arms a marker that binds at install; the worker then exits with
+        // the real EVENT_PAUSED frame before writing bytes. The row stays
+        // 'downloading' until the worker wakes; the intent is preserved,
+        // never silently dropped.
         PhlixDownloadRegistry.pause(taskId)
     }
 

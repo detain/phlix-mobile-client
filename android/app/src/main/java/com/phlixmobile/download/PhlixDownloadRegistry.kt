@@ -20,6 +20,10 @@
 //    by the bridge guard (module) and the headless re-validation guard
 //    (worker) so both sides of the persisted boundary apply ONE rule.
 //  - phlix-mobile-data-007: the cancel lane's owned-byte sweep.
+//  - S-native-13 fix1: caller-time supersede at the facade
+//    (supersedeRunning — a REPLACE stop alone is unflagged and would fire
+//    a spurious EVENT_ERROR on re-issue) and the constraint-queued-window
+//    pause bind (pendingPauses, consumed at install).
 package com.phlixmobile.download
 
 import com.facebook.react.bridge.Arguments
@@ -60,6 +64,16 @@ internal object PhlixDownloadRegistry {
 
     // taskId -> control flags for the running download worker.
     private val controls = ConcurrentHashMap<String, Control>()
+
+    // S-native-13 fix1 (MINOR-1): pause intent for work that is ENQUEUED
+    // BUT NOT STARTED — the NetworkType.CONNECTED constraint queue, a
+    // state class the bare-thread era never had. There is no control to
+    // flag yet in that window, so the intent parks here and install()
+    // binds it; every fresh-intent path (re-issue supersede, JS resume,
+    // cancel) clears it. Process-wide by the same necessity as the
+    // controls map; nothing about it survives or needs to survive process
+    // death (the JS S-native-12 sweep owns row truth after a restart).
+    private val pendingPauses: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     // Listener gate — Android counterpart to the iOS module's RCTEventEmitter
     // startObserving/stopObserving -> `hasListeners` flag
@@ -132,7 +146,40 @@ internal object PhlixDownloadRegistry {
             prior.cancelled = true
             prior.call?.cancel()
         }
+        // S-native-13 fix1 (MINOR-1): a pause armed during the constraint-
+        // queued window binds right here — the generation STARTS paused and
+        // its first loop check exits with the honest EVENT_PAUSED frame
+        // before a single byte is written. The marker is consumed by ANY
+        // install for the id: it names the work, not a generation the
+        // facade could see.
+        control.paused = taskId in pendingPauses
+        pendingPauses.remove(taskId)
         controls[taskId] = control
+    }
+
+    /**
+     * S-native-13 fix1 (MAJOR-2) — caller-time supersede for the facade's
+     * re-issue path, restoring the base-era law (81076d50: startDownload
+     * synchronously marked the prior control cancelled and interrupted its
+     * Call on the JS caller thread BEFORE the new generation began). The
+     * WorkManager carrier dropped that marking: REPLACE stops the prior
+     * generation only through onStopped, which interrupts WITHOUT the flag
+     * — unmarked, the superseded stream failure fell through the catch as
+     * a spurious EVENT_ERROR for the taskId the replacement was about to
+     * drive (JS handleNativeError failed a live row, pumped the queue, and
+     * re-appeared only at the next frame). Mark here at enqueue time;
+     * install() stays as the worker-start backstop. NO eviction (the
+     * flagged control dies by its own worker's finally — native-015) and
+     * NO byte sweep (the replacement resumes from the .part the prior
+     * generation left; only the cancel lane sweeps). The queue-window
+     * pause marker dies too: a re-issue is a fresh intent.
+     */
+    fun supersedeRunning(taskId: String) {
+        pendingPauses.remove(taskId)
+        controls[taskId]?.let { prior ->
+            prior.cancelled = true
+            prior.call?.cancel()
+        }
     }
 
     /**
@@ -166,13 +213,34 @@ internal object PhlixDownloadRegistry {
         })
     }
 
-    fun pause(taskId: String) {
-        controls[taskId]?.paused = true
+    /**
+     * S-native-08 — pause the live control. S-native-13 fix1 (MINOR-1):
+     * with WorkManager the generation can also be enqueued-not-started
+     * (the CONNECTED-constraint queue), where there is no control to flag;
+     * the pause arms a pending marker consumed by install() instead of
+     * being silently dropped. The row keeps showing 'downloading' until
+     * the worker actually wakes and exits with the real EVENT_PAUSED frame
+     * — the wait is the queue's own semantics, and the user's intent is
+     * preserved rather than lost. Returns whether a live control took the
+     * flag directly (the facade ignores it; the marker arm is the point).
+     */
+    fun pause(taskId: String): Boolean {
+        val control = controls[taskId]
+        if (control != null) {
+            control.paused = true
+            return true
+        }
+        pendingPauses.add(taskId)
+        return false
     }
 
     fun resume(taskId: String) {
         // Resume is driven by the JS layer re-issuing startDownload with the
         // resumeOffset; no-op here beyond clearing a lingering pause flag.
+        // S-native-13 fix1 (MINOR-1): also disarm a queue-window marker, so
+        // a resume racing a not-yet-started generation is not swallowed by
+        // the install-time bind.
+        pendingPauses.remove(taskId)
         controls[taskId]?.paused = false
     }
 
@@ -188,6 +256,10 @@ internal object PhlixDownloadRegistry {
      * facade can note the worker never started when it returns null).
      */
     fun cancel(taskId: String): Control? {
+        // S-native-13 fix1 (MINOR-1): the queue-window pause marker dies
+        // with the cancel too — the JS row is gone, and a future re-issue
+        // under this id is a fresh intent, not the old one waking paused.
+        pendingPauses.remove(taskId)
         val control = controls[taskId] ?: return null
         control.cancelled = true
         control.call?.cancel()
