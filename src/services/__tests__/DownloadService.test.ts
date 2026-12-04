@@ -69,6 +69,7 @@ function loadService(opts: { withNative: boolean }): {
   native: NativeDownloaderMock | null;
   emitter: EmitterMock;
   showNotification: jest.Mock;
+  client: typeof import('../../api/client');
 } {
   const native: NativeDownloaderMock | null = opts.withNative
     ? {
@@ -90,6 +91,7 @@ function loadService(opts: { withNative: boolean }): {
   };
 
   let serviceMod!: typeof import('../DownloadService');
+  let clientMod!: typeof import('../../api/client');
   const showNotification = jest.fn();
   jest.isolateModules(() => {
     jest.doMock('react-native', () => ({
@@ -97,6 +99,11 @@ function loadService(opts: { withNative: boolean }): {
       NativeModules: { PhlixDownloader: native ?? undefined },
       NativeEventEmitter: jest.fn().mockImplementation(() => emitter),
     }));
+    // S-data-23b: require the api client FIRST inside this isolate so the
+    // isolated DownloadService binds to THIS copy — the caller installs the
+    // hub relay authority on it and the awaited door sees the same module
+    // state the beginDownload lane actually resolves through.
+    clientMod = require('../../api/client');
     // Keep the isolated DownloadService bound to the SAME store singleton the
     // test inspects (isolateModules would otherwise give it a fresh store copy).
     // S-data-01: the service module also imports the terminal-status helper
@@ -125,7 +132,13 @@ function loadService(opts: { withNative: boolean }): {
     serviceMod = require('../DownloadService');
   });
 
-  return { service: serviceMod.downloadService, native, emitter, showNotification };
+  return {
+    service: serviceMod.downloadService,
+    native,
+    emitter,
+    showNotification,
+    client: clientMod,
+  };
 }
 
 function resetStore(): void {
@@ -1066,6 +1079,66 @@ describe('DownloadService', () => {
       const row = useDownloadStore.getState().tasks[taskId];
       expect(row.status).toBe('completed');
       expect(row.progress).toBe(1);
+    });
+  });
+
+  // ── S-data-23b (finding phlix-mobile-data-009, beginDownload base
+  // consumption) ────────────────────────────────────────────────────────────
+  // The catalog leg that MINTS stream_url now dials the effective (hub-active)
+  // server under relay. The download lane must consume that payload through
+  // the awaited door: a server-relative signed path joins the SAME effective
+  // root that served it (the hub-proxy host, so the HMAC verifies against the
+  // host the bytes are fetched from), an absolute mint rides unchanged, and
+  // with no authority installed the behavior is byte-for-byte the legacy
+  // login-root join.
+  describe('beginDownload — effective-base consumption (S-data-23b)', () => {
+    const PROXY_ROOT = 'https://hub.example/api/v1/servers/srv-1/proxy';
+
+    const relayAuthority = (): import('../../api/client').RestBaseAuthority => ({
+      hubProxyRoot: () => PROXY_ROOT,
+      activeServerRoot: () => 'https://srv1.example',
+      hubAccessToken: () => 'hub-bearer-1',
+      refreshHubToken: async () => null,
+      vaultMatchesActiveHost: async () => false,
+    });
+
+    it('joins a server-relative signed stream URL onto the hub-proxy root under relay', async () => {
+      mockGetStreamUrl.mockResolvedValue('/media/item-1/stream?exp=1&sig=a');
+      const { service, native, client } = loadService({ withNative: true });
+      client.setRestBaseAuthority(relayAuthority());
+      await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      const args = native!.startDownload.mock.calls[0];
+      expect(args.length).toBe(5);
+      expect(args[1]).toBe(`${PROXY_ROOT}/media/item-1/stream?exp=1&sig=a`);
+      // signed-URL host match: the bytes are fetched from the host the
+      // hub-active server answered on, never the login server.
+      expect(args[1]).not.toContain('login.example');
+    });
+
+    it('passes an ABSOLUTE signed stream URL through untouched (minting host keeps serving)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://srv1.example/media/item-1/stream?exp=1&sig=a');
+      const { service, native, client } = loadService({ withNative: true });
+      client.setRestBaseAuthority(relayAuthority());
+      await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      expect(native!.startDownload.mock.calls[0][1]).toBe(
+        'https://srv1.example/media/item-1/stream?exp=1&sig=a',
+      );
+    });
+
+    it('no authority installed: the relative URL rides the login root exactly as before the seam', async () => {
+      await useSettingsStore.getState().setServerUrl('https://login.example');
+      mockGetStreamUrl.mockResolvedValue('/media/item-1/stream?exp=1&sig=a');
+      const { service, native } = loadService({ withNative: true });
+      await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      expect(native!.startDownload.mock.calls[0][1]).toBe(
+        'https://login.example/media/item-1/stream?exp=1&sig=a',
+      );
     });
   });
 });

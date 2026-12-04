@@ -22,7 +22,7 @@ import {
   type DownloadErrorPayload,
   type DownloadPausedPayload,
 } from '../native/types';
-import { apiErrorMessage } from '../api/client';
+import { apiErrorMessage, absolutizeApiPathAsync } from '../api/client';
 
 // The ONE source of truth for download concurrency (S-data-05 /
 // phlix-mobile-data-018): the former useSettingsStore.maxConcurrentDownloads
@@ -534,7 +534,18 @@ class DownloadService {
       if (!streamUrl) {
         throw new Error('No downloadable stream available for this item');
       }
-      const localPath = this.getLocalPath(task.item, streamUrl);
+      // S-data-23b (phlix-mobile-data-009, beginDownload base consumption):
+      // the catalog leg that MINTED this URL now dials the effective
+      // (hub-active) server, but the payload itself may arrive server-relative
+      // or absolute. The awaited door is the ONE resolution law: an absolute
+      // http(s) URL rides unchanged (its minting host signed it — the host
+      // match data-009 demanded), a server-relative signed path is joined onto
+      // the SAME effective root that served the detail call — under relay that
+      // is the hub-proxy root, so the signature verifies against the host the
+      // bytes are fetched from. A foreign scheme demotes loudly (door law) and
+      // a refusal fails the task through the catch below.
+      const downloadUrl = await absolutizeApiPathAsync(streamUrl);
+      const localPath = this.getLocalPath(task.item, downloadUrl);
       // S-data-02 (phlix-mobile-data-007): record the owned path the moment
       // the stream starts, not only at completion. handleNativeComplete's
       // own updateTaskLocalPath stays (it re-affirms the path the native
@@ -547,7 +558,7 @@ class DownloadService {
 
       // 5-arg shape (taskId, url, localPath, resumeOffset, totalBytesHint) —
       // identical across the TS interface and both native modules.
-      PhlixDownloader.startDownload(taskId, streamUrl, localPath, task.resumeOffset ?? 0, 0);
+      PhlixDownloader.startDownload(taskId, downloadUrl, localPath, task.resumeOffset ?? 0, 0);
     } catch (err) {
       // MW-098's sibling on this surface (review mobile__casualgamer #1/#2):
       // the app's own throws above ("No downloadable stream available…") are
