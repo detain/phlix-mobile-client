@@ -1,0 +1,480 @@
+// android/app/src/main/java/com/phlixmobile/download/PhlixDownloadWorker.kt
+//
+// S-native-13 (phlix-mobile-native-012): the Android download engine moves
+// from a bare `thread{}` inside the bridge module to a WorkManager
+// OneTimeWorkRequest. That is the finding this step closes: a bare thread
+// dies with the process — background kills, app updates and low memory all
+// silently abandoned in-flight downloads, and the MainApplication comment
+// advertised "background downloader" the implementation could not deliver.
+// WorkManager persists the work, re-drives it after restart, and can run it
+// as a foreground service while the app is backgrounded (API 34 dataSync).
+//
+// The download LAW is unchanged, transcribed obligation-for-obligation from
+// the pre-WorkManager body: `.part` staging with validated atomic publish
+// (phlix-mobile-native-002), Range resume honoured only on a 206 whose
+// Content-Range starts at exactly our offset (phlix-mobile-native-003),
+// byte-count validation before COMPLETE (native-002), generation-owned
+// identity-keyed exits and cancel/pause silence (S-native-08), the 512KiB
+// progress throttle and the gated EVENT_* contract
+// (phlix-mobile-native-031). The JS surface in
+// src/services/DownloadService.ts is byte-identical across this change.
+//
+// UNTESTED-in-CI: no device/emulator run exists in this environment. The
+// compile and merged-manifest gates are the verification floor.
+package com.phlixmobile.download
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.WritableMap
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.concurrent.TimeUnit
+
+class PhlixDownloadWorker(
+    context: Context,
+    params: WorkerParameters
+) : Worker(context, params) {
+
+    companion object {
+        // Persisted input keys. resumeOffset/totalBytesHint are Long here;
+        // the bridge receives Double and truncates with the same
+        // `.toLong()` the pre-WorkManager thread applied.
+        private const val KEY_TASK_ID = "task_id"
+        private const val KEY_URL = "url"
+        private const val KEY_LOCAL_PATH = "local_path"
+        private const val KEY_RESUME_OFFSET = "resume_offset"
+        private const val KEY_TOTAL_BYTES_HINT = "total_bytes_hint"
+
+        // S-native-08 sizes carried unchanged.
+        private const val PROGRESS_THROTTLE_BYTES = 512 * 1024L
+
+        // phlix-mobile-native-003: the single-range response form
+        // "bytes <start>-<end>/<total>" (total may be *). Parsed only to
+        // honour/measure a resume — never to fabricate one.
+        private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)")
+
+        // The foreground notification — S-native-13's own surface, kept
+        // separate from the notifee JS channels ('phlix-general' /
+        // 'phlix-playback') because the worker may run while no JS context
+        // exists at all.
+        private const val NOTIFICATION_ID = 513
+        private const val CHANNEL_ID = "phlix-downloads"
+
+        // Process-wide HTTP client, same timeouts as the pre-WorkManager
+        // module instance (S-native-08 / phlix-mobile-native-015 law kept:
+        // the Call travels on the control so cancel can interrupt it).
+        private val httpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .build()
+        }
+
+        /**
+         * The single work-spec builder shared with the facade. Unique work
+         * series name is the taskId (the facade enqueues with
+         * ExistingWorkPolicy.REPLACE), so a re-issued download under one id
+         * always supersedes the prior generation at the scheduler level too.
+         */
+        fun buildRequest(
+            taskId: String,
+            url: String,
+            localPath: String,
+            resumeOffset: Long,
+            totalBytesHint: Long
+        ): OneTimeWorkRequest {
+            return OneTimeWorkRequestBuilder<PhlixDownloadWorker>()
+                .setInputData(
+                    workDataOf(
+                        KEY_TASK_ID to taskId,
+                        KEY_URL to url,
+                        KEY_LOCAL_PATH to localPath,
+                        KEY_RESUME_OFFSET to resumeOffset,
+                        KEY_TOTAL_BYTES_HINT to totalBytesHint,
+                    )
+                )
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
+        }
+    }
+
+    // The control this worker instance owns, for onStopped to interrupt.
+    // Reference-shared only with this generation; the registry slot may
+    // already point elsewhere.
+    @Volatile
+    private var control: PhlixDownloadRegistry.Control? = null
+
+    override fun doWork(): Result {
+        val taskId = inputData.getString(KEY_TASK_ID) ?: return Result.failure()
+        val url = inputData.getString(KEY_URL) ?: return Result.failure()
+        val localPath = inputData.getString(KEY_LOCAL_PATH) ?: return Result.failure()
+        val resumeOffset = inputData.getLong(KEY_RESUME_OFFSET, 0L)
+        val totalBytesHint = inputData.getLong(KEY_TOTAL_BYTES_HINT, 0L)
+
+        // S-native-13 defense-in-depth: persisted input re-enters through a
+        // path that never passed the bridge guards (a headless restart
+        // re-drives whatever was enqueued). Re-apply the SAME laws here —
+        // containment against this process's filesDir, and the http(s)
+        // parse — so a tampered work spec refuses like a tampered call
+        // would. A refusal emits the existing EVENT_ERROR contract and
+        // touches no registry slot (phlix-mobile-native-014 refusal law).
+        val dest = PhlixDownloadRegistry.containedDestination(
+            applicationContext.filesDir,
+            localPath
+        )
+        if (dest == null) {
+            PhlixDownloadRegistry.emitError(
+                taskId,
+                "Download rejected: path does not resolve under documents root"
+            )
+            return Result.failure()
+        }
+        val httpUrl = url.toHttpUrlOrNull()
+        if (httpUrl == null) {
+            PhlixDownloadRegistry.emitError(taskId, "Download rejected: not a valid http(s) URL")
+            return Result.failure()
+        }
+
+        val workerControl = PhlixDownloadRegistry.Control().apply {
+            downloadedBytes = resumeOffset
+            destFile = dest
+        }
+        control = workerControl
+        // S-native-08 supersede law, now at worker-start: any prior
+        // generation still trickling bytes under this id is flagged and its
+        // call interrupted before ours begins.
+        PhlixDownloadRegistry.install(taskId, workerControl)
+
+        // S-native-13: present as a foreground service while the app is
+        // backgrounded. Fail-soft BY DESIGN — a notification the platform
+        // refuses (channel policy, permission timing, an older device) must
+        // not abort the durable background job WorkManager exists to run;
+        // the download continues either way.
+        try {
+            ensureNotificationChannel(applicationContext)
+            val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Downloading")
+                .setContentText(localPath.substringAfterLast(File.separatorChar))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+            // The public promotion API in this artifact is the async one
+            // (Worker's blocking setForeground is restricted internals);
+            // brief bounded wait so the FGS transition actually precedes
+            // the first bytes, then carry on regardless.
+            setForegroundAsync(ForegroundInfo(NOTIFICATION_ID, notification))
+                .get(10, TimeUnit.SECONDS)
+        } catch (e: Throwable) {
+            // Swallowed: see the fail-soft law above.
+        }
+
+        return runDownload(taskId, httpUrl, localPath, dest, resumeOffset, totalBytesHint, workerControl)
+    }
+
+    /**
+     * onStopped fires when WorkManager cancels or interrupts the work
+     * (constraint loss, explicit cancelUniqueWork from the facade, forced
+     * stop). Interrupting the in-flight Call mirrors the cancel path's
+     * immediate-exit law instead of the 60s timeout pace. Constraint-loss
+     * interruption deliberately does NOT set the cancelled flag — the user
+     * did not cancel; the stream failure that follows reaches the existing
+     * IOException/finishError arm, the same EVENT_ERROR UX a dropped
+     * network produced before WorkManager existed. cancelDownload marks
+     * its flag BEFORE calling cancelUniqueWork, so a user cancel still
+     * exits silently.
+     */
+    override fun onStopped() {
+        control?.call?.cancel()
+    }
+
+    private fun runDownload(
+        taskId: String,
+        httpUrl: HttpUrl,
+        localPath: String,
+        dest: File,
+        resumeOffset: Long,
+        totalBytesHint: Long,
+        control: PhlixDownloadRegistry.Control
+    ): Result {
+        try {
+            // `dest` is the validated canonical file from above — the
+            // writer touches nothing that did not contain first.
+            dest.parentFile?.mkdirs()
+            // phlix-mobile-native-002: the stream NEVER writes the final
+            // path in place. Bytes land on `<dest>.part`; a file at the
+            // real name appears only via the validated atomic rename at
+            // completion. A crash mid-stream leaves a resumable .part,
+            // never a half-written "downloaded" file.
+            val part = File(dest.path + ".part")
+            // The store treats resumeOffset as "already downloaded";
+            // trust the on-disk .part length for where to continue
+            // writing (the final path is not a resume source anymore).
+            var offset = if (resumeOffset > 0 && part.exists()) part.length() else 0L
+
+            val builder = Request.Builder().url(httpUrl)
+            if (offset > 0) {
+                builder.header("Range", "bytes=$offset-")
+            }
+
+            // S-native-08 (phlix-mobile-native-015): register the Call
+            // on the control before executing it, so cancel/replace can
+            // interrupt a blocked read.
+            val call = httpClient.newCall(builder.build())
+            control.call = call
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    PhlixDownloadRegistry.finishError(taskId, control, "HTTP ${response.code}")
+                    return Result.failure()
+                }
+                val body = response.body ?: run {
+                    PhlixDownloadRegistry.finishError(taskId, control, "Empty response body")
+                    return Result.failure()
+                }
+                // phlix-mobile-native-003: the resume arm is trusted ONLY
+                // when the server actually honored the Range — a 206 whose
+                // Content-Range starts at exactly our offset. A 200 carries
+                // the whole representation again: restart from 0 and let
+                // the body rewrite from the top (setLength truncates any
+                // stale .part tail). A 206 for some OTHER range is bytes
+                // that fit nowhere honest — fail closed rather than seek
+                // into corruption and inflate the total.
+                val contentRange = response.header("Content-Range")
+                if (offset > 0L) {
+                    val resumeValid = response.code == 206 &&
+                        contentRangeStartsAt(contentRange, offset)
+                    if (!resumeValid) {
+                        if (response.code == 206) {
+                            PhlixDownloadRegistry.finishError(
+                                taskId,
+                                control,
+                                "Server returned a content range we did not ask for"
+                            )
+                            return Result.failure()
+                        }
+                        offset = 0L
+                    }
+                }
+                val bodyLength = body.contentLength()
+                val rangeTotal = contentRangeTotal(contentRange)
+                // Total = the caller's hint when it has one; else the
+                // server-declared full-entity length (Content-Range);
+                // else (bytes already validly on disk) + (bytes sent).
+                val totalBytes = when {
+                    totalBytesHint > 0 -> totalBytesHint
+                    rangeTotal > 0 -> rangeTotal
+                    bodyLength > 0 -> offset + bodyLength
+                    else -> 0L
+                }
+
+                var written = offset
+                control.downloadedBytes = written
+                var lastEmitted = written
+
+                RandomAccessFile(part, "rw").use { raf ->
+                    // Discard any bytes past the (validated) resume point
+                    // — stale tail from a previous attempt must not ride
+                    // into the published file.
+                    raf.setLength(offset)
+                    raf.seek(offset)
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            if (control.cancelled) {
+                                // S-native-08 silent exit: the user
+                                // cancelled; JS owns the UX.
+                                return Result.success()
+                            }
+                            if (control.paused) {
+                                control.downloadedBytes = written
+                                PhlixDownloadRegistry.emit(
+                                    PhlixDownloadRegistry.EVENT_PAUSED,
+                                    pausedMap(taskId, written)
+                                )
+                                return Result.success()
+                            }
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            raf.write(buffer, 0, read)
+                            written += read
+                            control.downloadedBytes = written
+                            if (written - lastEmitted >= PROGRESS_THROTTLE_BYTES) {
+                                lastEmitted = written
+                                PhlixDownloadRegistry.emit(
+                                    PhlixDownloadRegistry.EVENT_PROGRESS,
+                                    progressMap(taskId, written, totalBytes)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // phlix-mobile-native-002: EOF is not completion.
+                // COMPLETE requires the byte count to validate against
+                // the known total; a shortfall (truncated stream,
+                // mismatched Range bookkeeping) is an honest EVENT_ERROR.
+                // totalBytes <= 0 means the total was genuinely unknown
+                // (no hint, no length, chunked) — the only case that may
+                // complete unvalidated. The .part STAYS on disk for a
+                // later resume; orphan cleanup is the cancel/delete lane.
+                val validated = totalBytes <= 0L || written == totalBytes
+                if (!validated) {
+                    PhlixDownloadRegistry.finishError(
+                        taskId,
+                        control,
+                        "Incomplete download: $written of $totalBytes bytes"
+                    )
+                    return Result.failure()
+                }
+
+                // S-native-08 (phlix-mobile-native-015): re-read the
+                // cancel flag before publishing. A cancel that landed
+                // during the final chunks already removed the row in JS
+                // and swept these paths; renaming now and emitting
+                // COMPLETE would bless bytes the cancel lane is
+                // concurrently deleting. Leave silently — the worker's
+                // finally closes the slot, and the cancel owns the row.
+                if (control.cancelled) {
+                    return Result.success()
+                }
+
+                // phlix-mobile-native-002: atomic publish — rename(2)
+                // within one private directory is atomic on Android, so
+                // the final path is whole-or-absent at every moment.
+                if (!part.renameTo(dest)) {
+                    PhlixDownloadRegistry.finishError(taskId, control, "Could not publish download file")
+                    return Result.failure()
+                }
+
+                // S-native-08 (phlix-mobile-native-015): the post-
+                // publish re-read closes the rename-vs-unlink window.
+                // If cancel marked the control after the check above,
+                // its sweep either already took the fresh final file
+                // (nothing left to do) or lands next moment on the
+                // path THIS lane just created — so finish cancel's job
+                // here: an owned-but-unrowed file must not survive as
+                // an orphan. Still no COMPLETE frame: the user
+                // cancelled, and JS dropped the row.
+                if (control.cancelled) {
+                    PhlixDownloadRegistry.unlinkOwned(dest)
+                    return Result.success()
+                }
+
+                // S-native-08 (phlix-mobile-native-014): identity sweep
+                // BEFORE the emit arms. A generation the registry has
+                // already forgotten (id re-issued while this worker
+                // ran) stays silent — the replacement owns the row and
+                // any emits here would corrupt its state. And once our
+                // own slot is closed, the cancel lane finds no entry to
+                // sweep against the published file.
+                if (!PhlixDownloadRegistry.removeIfOwned(taskId, control)) {
+                    return Result.success()
+                }
+                PhlixDownloadRegistry.emit(
+                    PhlixDownloadRegistry.EVENT_PROGRESS,
+                    progressMap(taskId, written, totalBytes)
+                )
+                // EVENT_COMPLETE still echoes the JS-supplied `localPath`
+                // verbatim — the JS restore-gate equality law
+                // (downloadStore.isContainedLocalPath) keeps holding.
+                PhlixDownloadRegistry.emit(
+                    PhlixDownloadRegistry.EVENT_COMPLETE,
+                    Arguments.createMap().apply {
+                        putString("taskId", taskId)
+                        putString("localPath", localPath)
+                    }
+                )
+                return Result.success()
+            }
+        } catch (e: Throwable) {
+            // phlix-mobile-native-004: every escape from the download body
+            // lands as a task failure the JS lane can show. Cancel/pause
+            // stay silent lanes (JS owns their UX, the control flags prove
+            // intent).
+            //
+            // S-native-08 (phlix-mobile-native-014/015): the guard
+            // consults THIS worker's own control, never the taskId slot
+            // — a re-issue replaces the slot's occupant, and a cancel
+            // deliberately leaves its flagged entry registered until the
+            // worker exits, so an id-lookup probe would answer for
+            // someone else's download and fire a spurious EVENT_ERROR.
+            // Not our slot, our cancel, or our pause: leave silently;
+            // whoever holds the slot owns the row.
+            if (PhlixDownloadRegistry.ownsSlot(taskId, control) && !control.cancelled && !control.paused) {
+                PhlixDownloadRegistry.finishError(taskId, control, e.message ?: "Download failed")
+            }
+            return Result.failure()
+        } finally {
+            // S-native-08 (phlix-mobile-native-015): worker exit is the
+            // single sweeper of the slot this control occupies. The
+            // two-argument remove is identity-keyed, so a superseded
+            // worker never evicts the live generation it replaced on its
+            // way out, and a cancelled entry — which cancel now
+            // intentionally keeps registered — dies exactly here.
+            PhlixDownloadRegistry.removeIfOwned(taskId, control)
+        }
+    }
+
+    // phlix-mobile-native-003: a resume is honoured only when the server
+    // said 206 AND the declared range starts exactly at the offset we
+    // asked to continue from. Group 1 is the range start.
+    private fun contentRangeStartsAt(header: String?, offset: Long): Boolean {
+        val match = header?.let { CONTENT_RANGE.matchEntire(it) } ?: return false
+        val start = match.groupValues[1].toLongOrNull() ?: return false
+        return start == offset
+    }
+
+    // Full-entity length from the Content-Range `/<total>` field; -1 when
+    // the header is absent, malformed, or the total is unknown (`*`).
+    private fun contentRangeTotal(header: String?): Long {
+        val match = header?.let { CONTENT_RANGE.matchEntire(it) } ?: return -1L
+        return match.groupValues[3].toLongOrNull() ?: -1L
+    }
+
+    private fun progressMap(taskId: String, written: Long, totalBytes: Long): WritableMap =
+        Arguments.createMap().apply {
+            putString("taskId", taskId)
+            putDouble("downloadedBytes", written.toDouble())
+            putDouble("totalBytes", totalBytes.toDouble())
+        }
+
+    private fun pausedMap(taskId: String, written: Long): WritableMap =
+        Arguments.createMap().apply {
+            putString("taskId", taskId)
+            putDouble("downloadedBytes", written.toDouble())
+        }
+
+    private fun ensureNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return
+        }
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        // Idempotent: re-creating an existing channel id is a no-op.
+        // Importance LOW keeps the download notification quiet; this native
+        // channel is S-native-13's own surface, never a notifee channel.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Downloads", NotificationManager.IMPORTANCE_LOW)
+        )
+    }
+}

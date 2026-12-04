@@ -1,0 +1,249 @@
+// android/app/src/main/java/com/phlixmobile/download/PhlixDownloadRegistry.kt
+//
+// S-native-13 (phlix-mobile-native-012): the download control registry and
+// event-gate seam, extracted from PhlixDownloaderModule so the module can
+// become a thin bridge facade while the durable download itself runs on a
+// WorkManager worker. The worker executes in a context that may outlive (or
+// precede) any module instance, so the registry is process-wide by necessity
+// — it is the single authority on which generation owns a taskId.
+//
+// Laws carried forward verbatim from their introduction in the module:
+//  - phlix-mobile-native-031: emits gate on the JS listener count
+//    (NativeEventEmitter addListener/removeListeners hooks) — frames produced
+//    while nothing is observing are dropped, matching iOS `hasListeners`.
+//  - phlix-mobile-native-014/015 (S-native-08): generation-owned controls —
+//    supersede flags-and-cancels the prior occupant, identity-keyed exits
+//    never evict or emit for a slot this control no longer owns, and cancel
+//    deliberately keeps the flagged entry registered until the worker's own
+//    finally sweeps it.
+//  - phlix-mobile-native-036: the containment canonicalization law, shared
+//    by the bridge guard (module) and the headless re-validation guard
+//    (worker) so both sides of the persisted boundary apply ONE rule.
+//  - phlix-mobile-data-007: the cancel lane's owned-byte sweep.
+package com.phlixmobile.download
+
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.WritableMap
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import okhttp3.Call
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+internal object PhlixDownloadRegistry {
+
+    // Event names — MUST match DOWNLOAD_EVENTS in src/native/types.ts.
+    internal const val EVENT_PROGRESS = "PhlixDownloadProgress"
+    internal const val EVENT_COMPLETE = "PhlixDownloadComplete"
+    internal const val EVENT_ERROR = "PhlixDownloadError"
+    internal const val EVENT_PAUSED = "PhlixDownloadPaused"
+
+    class Control {
+        @Volatile var cancelled = false
+        @Volatile var paused = false
+        @Volatile var downloadedBytes = 0L
+        // S-data-02 (phlix-mobile-data-007): the containment-validated
+        // destination this control's stream owns. Cancel reads it to unlink
+        // what the writer leaves behind — the registry used to be pure
+        // flags, so a cancelled task orphaned its `.part` (and, in a
+        // rename race, its final file) on disk with no row left to name it.
+        @Volatile var destFile: File? = null
+        // S-native-08 (phlix-mobile-native-015): the in-flight HTTP call,
+        // kept on the control so cancel/replace can break a blocked
+        // `input.read` immediately. Before this, the flag was polled only
+        // at chunk boundaries — a stalled stream ignored cancel until the
+        // 60s read timeout fired.
+        @Volatile var call: Call? = null
+    }
+
+    // taskId -> control flags for the running download worker.
+    private val controls = ConcurrentHashMap<String, Control>()
+
+    // Listener gate — Android counterpart to the iOS module's RCTEventEmitter
+    // startObserving/stopObserving -> `hasListeners` flag
+    // (ios/LocalPods/PhlixPlayer/PhlixDownloader.swift). RN's
+    // NativeEventEmitter calls addListener(eventName) once per JS
+    // subscription and removeListeners(count) as subscriptions are torn
+    // down; counting them here yields the same hasListeners semantics, so
+    // EVENT_* emits stay gated identically on both platforms.
+    private val listenerCount = AtomicInteger(0)
+
+    // The bridge this registry emits through. Set by the module constructor;
+    // emits before any ReactContext exists (a headless worker running while
+    // no RN instance is attached) drop the frames — the same hasListeners
+    // law, taken to its logical end at the process boundary.
+    @Volatile
+    private var reactContext: ReactApplicationContext? = null
+
+    fun attach(context: ReactApplicationContext) {
+        reactContext = context
+    }
+
+    fun addListener() {
+        listenerCount.incrementAndGet()
+    }
+
+    fun removeListeners(count: Int) {
+        // Decrement by the reported count, floored at zero so a stray
+        // removeListeners can never drive the gate negative.
+        listenerCount.updateAndGet { (it - count).coerceAtLeast(0) }
+    }
+
+    fun emit(name: String, body: WritableMap) {
+        // Contract symmetry with iOS (PhlixDownloader.swift emit helper:
+        // `guard hasListeners else { return }`). Frames produced while no JS
+        // listener is observing are dropped on both platforms.
+        if (listenerCount.get() <= 0) {
+            return
+        }
+        val context = reactContext ?: return
+        context
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit(name, body)
+    }
+
+    /**
+     * S-native-08 (phlix-mobile-native-014) — the pre-thread error arm. A
+     * refusal registers no control, so it performs no registry surgery:
+     * evicting by id alone could throw out the live control a concurrent
+     * re-issue had just registered under this taskId. Emit the existing
+     * EVENT_ERROR contract only — JS handleNativeError marks the asking
+     * row failed, exactly as before; only the eviction was a bug.
+     */
+    fun emitError(taskId: String, message: String) {
+        emit(EVENT_ERROR, Arguments.createMap().apply {
+            putString("taskId", taskId)
+            putString("error", message)
+        })
+    }
+
+    /**
+     * Install the worker's control for [taskId], superseding any prior
+     * occupant. S-native-08 (phlix-mobile-native-014/015): flag it AND
+     * interrupt its HTTP call so a blocked read returns at once instead of
+     * trickling bytes that race ours for the same paths. Its slot is
+     * deliberately not touched: the map now points at us, and its
+     * identity-keyed exit sweeps its own generation, never ours.
+     */
+    fun install(taskId: String, control: Control) {
+        controls[taskId]?.let { prior ->
+            prior.cancelled = true
+            prior.call?.cancel()
+        }
+        controls[taskId] = control
+    }
+
+    /**
+     * S-native-08 (phlix-mobile-native-014) — identity probe for the
+     * taskId-keyed registry. TaskIds are re-issued: a resume re-drives
+     * startDownload under the same id, and from that moment the slot
+     * answers about a DIFFERENT download. A worker asking "is my slot
+     * still mine" must compare against its own control — reference
+     * equality is the one thing a supersede can never fake.
+     */
+    fun ownsSlot(taskId: String, control: Control): Boolean = controls[taskId] === control
+
+    /** Identity-keyed two-argument remove — the law from S-native-08. */
+    fun removeIfOwned(taskId: String, control: Control): Boolean =
+        controls.remove(taskId, control)
+
+    /**
+     * S-native-08 (phlix-mobile-native-014) — the in-worker error arm. The
+     * exit is identity-keyed: a superseded worker neither evicts the
+     * generation that took its slot nor emits a taskId-keyed error for a
+     * download it no longer owns — the replacement's own frames carry the
+     * row. Returns whether the caller's slot was actually closed.
+     */
+    fun finishError(taskId: String, control: Control, message: String) {
+        if (!removeIfOwned(taskId, control)) {
+            return
+        }
+        emit(EVENT_ERROR, Arguments.createMap().apply {
+            putString("taskId", taskId)
+            putString("error", message)
+        })
+    }
+
+    fun pause(taskId: String) {
+        controls[taskId]?.paused = true
+    }
+
+    fun resume(taskId: String) {
+        // Resume is driven by the JS layer re-issuing startDownload with the
+        // resumeOffset; no-op here beyond clearing a lingering pause flag.
+        controls[taskId]?.paused = false
+    }
+
+    /**
+     * S-native-08 (phlix-mobile-native-015): cancel marks the intent and
+     * interrupts the blocked read through the stored Call so the exit is
+     * immediate rather than timeout-paced. The flagged control STAYS
+     * registered until the worker itself leaves (its finally is the
+     * sweeper) — evicting here is what used to make the worker's
+     * cancel-induced read failure look up an empty slot and fire a
+     * spurious EVENT_ERROR for a task the user had just cancelled.
+     * Returns the control so the caller can sweep its owned bytes (and the
+     * facade can note the worker never started when it returns null).
+     */
+    fun cancel(taskId: String): Control? {
+        val control = controls[taskId] ?: return null
+        control.cancelled = true
+        control.call?.cancel()
+        return control
+    }
+
+    /**
+     * S-data-02 (phlix-mobile-data-007) — the cancel lane's own byte sweep.
+     * dest arrives containment-validated (it is the startDownload guard's
+     * result); both candidates go: the `.part` the stream writes into (the
+     * normal case) and the final path (the rename-vs-cancel race). A
+     * missing file is success; a delete failure is never re-thrown into the
+     * bridge — the cancel contract is the flag + the row, the sweep is the
+     * honesty tax on top.
+     */
+    fun unlinkOwned(dest: File) {
+        try {
+            val part = File(dest.path + ".part")
+            if (part.exists()) {
+                part.delete()
+            }
+            if (dest.exists()) {
+                dest.delete()
+            }
+        } catch (e: Exception) {
+            // Swallowed by design — see the doc comment.
+        }
+    }
+
+    /**
+     * phlix-mobile-native-036 — path containment. Canonicalizes the
+     * supplied bridge path and returns it as a File only when it resolves
+     * under documents root (`filesDir`, published to JS as `documentsPath`);
+     * null fail-closes, including the root itself and an empty/unreadable
+     * root. Root and candidate both go through `File.canonicalFile`, so
+     * lexical (`..`) traversal and symlink redirection normalize
+     * identically on both sides of the prefix test. The module applies this
+     * to every fresh startDownload (the bridge layer); the worker applies
+     * it AGAIN to its persisted input on every run, because a headless
+     * restart re-drives the task through a path that never passed the
+     * bridge guard.
+     */
+    fun containedDestination(filesRootDir: File?, localPath: String): File? {
+        if (localPath.isEmpty()) {
+            return null
+        }
+        val root = try {
+            filesRootDir?.canonicalFile
+        } catch (e: IOException) {
+            null
+        } ?: return null
+        val candidate = try {
+            File(localPath).canonicalFile
+        } catch (e: IOException) {
+            null
+        } ?: return null
+        return if (candidate.path.startsWith(root.path + File.separator)) candidate else null
+    }
+}

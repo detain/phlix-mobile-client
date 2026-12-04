@@ -170,4 +170,13 @@ dependencies {
     // must declare it; 18.3.0 is the version the auth:21.1.1 graph already
     // resolves (no version bump rides along).
     implementation 'com.google.android.gms:play-services-base:18.3.0'
+
+    // S-native-13 (phlix-mobile-native-012): the Android download engine
+    // runs on WorkManager so in-flight downloads survive process death
+    // instead of dying with a bare thread. Plain work-runtime — the worker
+    // uses the classic Worker API, no ktx/coroutines surface is needed
+    // (work-runtime-ktx is merged in here since 2.10; unused either way).
+    // 2.12.0 is the current release and carries the Android 14
+    // foreground-service-type declaration on SystemForegroundService.
+    implementation 'androidx.work:work-runtime:2.12.0'
 }
