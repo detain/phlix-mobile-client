@@ -70,7 +70,8 @@ The mapping lives in `src/theme/serverTheme.ts` (the law, with its pins in
   mount/unmount. There is therefore no single-site imperative trick: the
   theme must flow through the app's two declared doors.
 - Those doors now consume `src/theme/useTheme.ts`: `App.tsx` (root) and
-  `SafeContainer.tsx` (per-screen, 228 call sites) declare
+  `SafeContainer.tsx` (per-screen — 90 mounted JSX doors across 35 files,
+  `src/`, measured 2026-12-06) declare
   `barStyle = barStyleForShell(serverThemeDark)` live — dark shells
   (Nocturne/Midnight/every plugin by default) keep `light-content` icons,
   Daylight flips to `dark-content`. At boot the store defaults reproduce the
