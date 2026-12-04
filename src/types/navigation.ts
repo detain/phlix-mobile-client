@@ -74,6 +74,11 @@ export type RootStackParamList = {
   // from Settings: version (derived from package.json, never a second
   // literal) + user-doc links. Param-free.
   About: undefined;
+  // S-mobile-once-33 (phlix-mobile-once-033). Quick-Connect APPROVER leg:
+  // enter the pairing code (+ secret) the TV shows and approve it from the
+  // signed-in session. Param-free — the pairing state is server truth,
+  // never nav payload.
+  QuickConnect: undefined;
   Cast: {
     mediaItemId: string;
     streamUrl: string;

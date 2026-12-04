@@ -119,6 +119,12 @@ export const PHLIX_LINKING_CONFIG = {
     // Passkeys/Profiles/ParentalControls above; registeredRoutesGuard keeps
     // the whole table honest.
     About: 'about',
+    // S-mobile-once-33 (phlix-mobile-once-033): the Quick-Connect approver
+    // leg. The LoginScreen entry affordance parks exactly this URL and the
+    // post-auth replay resolves it here; the screen only exists behind the
+    // auth gate, so a cold unsigned link parks honestly instead of lying
+    // with a 404-to-nowhere. registeredRoutesGuard keeps the table honest.
+    QuickConnect: 'quick-connect',
   },
 };
 

@@ -170,7 +170,11 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // (4) + single-job fetch (1) + ... all AdminManager additions; every new
   // tuple verified against the vendored server manifest before rotating.
   'src/api/AdminManager.ts': 75,
-  'src/api/AuthManager.ts': 4,
+  // 4 → 6 2026-12-03 S-mobile-once-33: Quick-Connect approver leg — the two
+  // template-literal calls (GET …/{code}/status, POST …/{code}/approve) are
+  // tuple-exact against the vendored manifest; rotated from the gate's own
+  // measured red, per this file's rotation ritual.
+  'src/api/AuthManager.ts': 6,
   'src/api/CastManager.ts': 24,
   'src/api/CollectionManager.ts': 10,
   'src/api/FavoritesManager.ts': 6,

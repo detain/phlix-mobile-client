@@ -23,6 +23,11 @@ import { SafeContainer } from '../components/layout';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { apiErrorMessage } from '../api/client';
+// S-mobile-once-33 (phlix-mobile-once-033): the Quick-Connect entry
+// affordance parks `phlix://quick-connect` instead of navigating — the
+// approver screen only exists behind the auth gate, and the post-auth
+// replay in RootNavigator drains the park through the linking table.
+import { parkPendingDeepLink } from '../navigation/deepLinkGate';
 import { colors } from '../theme/tokens'; // S-ui-17: AA placeholder ink
 import { webAuthnService } from '../services/WebAuthnService';
 import {
@@ -256,7 +261,7 @@ const LoginScreen: React.FC = () => {
               </View>
             )}
 
-            {mode === 'signup' && notice && (
+            {notice && (
               <View style={styles.noticeContainer}>
                 <Text style={styles.noticeText}>{notice}</Text>
               </View>
@@ -409,6 +414,31 @@ const LoginScreen: React.FC = () => {
                     🔑 Sign in with a passkey
                   </Text>
                 )}
+              </TouchableOpacity>
+            )}
+
+            {/* S-mobile-once-33 (phlix-mobile-once-033): the Quick-Connect
+                entry affordance the phone never had. It PARKS the deep link
+                (the approver screen lives behind the auth gate; a cold jump
+                would resolve to nothing) and tells the truth about what
+                happens next — sign in and the parked link replays straight
+                onto the pairing screen. Disabled while an auth dispatch is
+                in flight, same law as the mode toggle beside it. */}
+            {mode === 'signin' && (
+              <TouchableOpacity
+                style={styles.modeToggle}
+                onPress={() => {
+                  setError(null);
+                  parkPendingDeepLink('phlix://quick-connect');
+                  setNotice(
+                    'Your pairing code is waiting — sign in and Phlix will open Quick Connect.',
+                  );
+                }}
+                disabled={isLoading}
+              >
+                <Text style={styles.modeToggleText}>
+                  Got a pairing code from your TV?
+                </Text>
               </TouchableOpacity>
             )}
           </View>
