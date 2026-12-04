@@ -78,15 +78,18 @@ describe('CI installs honor the tracked lockfile (review mobile__devops MAJ-2)',
     }
   });
 
-  it('exactly five legs run the lock-verbatim `npm ci --allow-git=all`', () => {
-    // 1 (test) + 2 (android debug/release) + 2 (ios debug/release). A NEW
+  it('exactly six legs run the lock-verbatim `npm ci --allow-git=all`', () => {
+    // 1 (test) + 3 (android debug/release/R8-probe) + 2 (ios debug/release).
+    // The probe job (S-mobile-once-30) needs node_modules for the React
+    // Native gradle config hook, so it runs the same lock-verbatim install.
+    // A NEW
     // workflow file must add its leg lawfully — update the expected count
     // deliberately when jobs are born, never silently.
     const legs = WORKFLOWS.reduce(
       (sum, file) => sum + (read(file).match(/run: npm ci --allow-git=all/g) ?? []).length,
       0
     );
-    expect(legs).toBe(5);
+    expect(legs).toBe(6);
   });
 
   it('the lock the legs honor is real and present', () => {

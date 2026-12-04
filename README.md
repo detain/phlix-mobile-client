@@ -574,9 +574,13 @@ automate (there is no fastlane or store-upload machinery in this repository).
    `latest` GitHub prerelease carrying `app-release.apk`. The release build
    currently uses the debug signing config, so the APK is **debug-signed** —
    fine for sideload and testing, not for a store.
-2. **Google Play / F-Droid (manual)**: requires a real release keystore and
-   `minifyEnabled`/signing changes; the preparation steps are documented in
-   [docs/signing.md](docs/signing.md). No CI workflow performs an upload.
+2. **Google Play / F-Droid (manual)**: requires a real release keystore and a
+   store-style (shrunk) build. The signing recipe lives in
+   [docs/signing.md](docs/signing.md); code shrinking is already property-
+   gated (`-PenableMinify` in `android/app/build.gradle`) and exercised on
+   every push by the `android-r8-probe` CI leg, so a store build re-runs a
+   command R8 has already seen instead of meeting it for the first time. No
+   CI workflow performs an upload.
 
 ### iOS
 

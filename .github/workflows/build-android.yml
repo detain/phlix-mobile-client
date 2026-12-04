@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 # Top-level least privilege (review phlix-mobile-once-021): every job in this
-# trio only READS the repository (checkout + artifact uploads). The single
+# quartet only READS the repository (checkout + artifact uploads). The single
 # writer — release-latest in build-android.yml — keeps its explicit job-level
 # `permissions: contents: write`, which overrides this default for that job.
 #
@@ -17,6 +17,10 @@ on:
 # build-provenance attestation needs to mint its Sigstore signing and store
 # the result. Neither writes repository contents; `contents: write` still
 # belongs to release-latest alone.
+#
+# S-mobile-once-30 adds the fourth job (android-r8-probe, bottom of file):
+# it compiles with R8 switched on via -PenableMinify, uploads nothing and
+# publishes nothing, so it needs no permission beyond the read default.
 permissions:
   contents: read
 
@@ -268,3 +272,66 @@ jobs:
               --target "$GITHUB_SHA" --title "Latest (master)" \
               --notes-file "$notes" --prerelease --latest=false
           fi
+
+  # S-mobile-once-30 (review phlix-mobile-once-025). Until this leg existed,
+  # NOTHING ever ran R8 against this app's dependency graph: the release job
+  # builds minifyEnabled false (the debug-signed sideload artifact) and the
+  # android.enableR8.fullMode flag in gradle.properties had nothing to
+  # govern, so the FIRST store-style build would have been R8's first real
+  # exercise — an untested first run on a bring-up afternoon. This job runs
+  # the same assembleRelease with -PenableMinify (the property gate in
+  # android/app/build.gradle), i.e. the first real R8 run happens on push,
+  # in CI. It is a GATE, not a publisher: no upload-artifact step, no
+  # release touch — the rolling `latest` APK stays the unminified build from
+  # build-android-release above. A RED probe is the store-lane bring-up
+  # signal (docs/signing.md "Store bring-up"), never a reason to neuter this
+  # leg; the debug/release/publish chain is untouched by it by design.
+  # Kept LAST in the file: androidReleaseNotes.gate.test.ts slices this job
+  # to EOF to pin the no-upload, no-publish posture.
+  android-r8-probe:
+    name: Android R8 Minify Probe
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+
+      - name: Install dependencies
+        # Lock-honoring install; rationale at the Build (Debug) leg. The RN
+        # gradle plugin shells out to the RN cli, so this job needs the JS
+        # graph exactly as pinned (workflowInstalls.gate.test.ts counts it).
+        run: npm ci --allow-git=all
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699
+        with:
+          packages: 'platform-tools'
+
+      # Identical key inputs to the other Android jobs — whichever runs first
+      # seeds the cache for the rest (M36 rationale at the debug leg).
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties', 'package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Probe R8 (assembleRelease -PenableMinify)
+        run: cd android && ./gradlew assembleRelease -PenableMinify
+        # No artifact upload on purpose: a minified probe APK must never be
+        # mistaken for the published sideload build (see the job header).
