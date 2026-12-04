@@ -149,12 +149,13 @@ describe("M6 — the 'hubApi' fourth lane", () => {
     expect(auth).toMatch(/\.mark\('hubApi', url\)/);
   });
 
-  test('the raw-fetch mint provider and the hub-aware builder report too', () => {
+  // S-data-23 (finding phlix-mobile-data-027): api/hubAwareClient.ts is deleted
+  // — it had zero production consumers and its own test; the hub-proxy REST
+  // arm now reports through the 'rest' lane seam in api/client.ts, so the
+  // hubApi trio (auth, mint, the store's own lanes) is the full roster.
+  test('the raw-fetch mint provider reports too', () => {
     expect(read('src/hub/RelayTokenProvider.ts')).toMatch(
       /\.mark\('hubApi', hubUrl\)/
-    );
-    expect(read('src/api/hubAwareClient.ts')).toMatch(
-      /\.mark\('hubApi', url\)/
     );
   });
 });

@@ -91,7 +91,6 @@ interface Site {
  * New request-issuing file appears → this list or the pin must change → RED.
  */
 const EXCLUDED_FILES: Record<string, string> = {
-  'src/api/hubAwareClient.ts': 'passthrough wrapper; forwards caller-supplied `url` variables (server-addressed callers are scanned; hub-addressed callers live under src/hub/)',
   'src/hub/HubAuthService.ts': 'hub-addressed axios instance (baseURL = hub root): /api/v1/auth/login|refresh proxied by the hub, /api/v1/me/servers is HUB-only',
   'src/hub/RelayTokenProvider.ts': 'hub-addressed fetch: POST /api/v1/me/servers/{id}/relay-token is minted by the HUB (S298/S2a)',
 };

@@ -9,7 +9,7 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { HubSession, HubServer, hubAuthService } from '../hub/HubAuthService';
-import { apiErrorMessage } from '../api/client';
+import { apiErrorMessage, setRestBaseAuthority, type RestBaseAuthority } from '../api/client';
 import { hostOf } from '../utils/serverHost';
 import { secureStorage } from '../services/SecureStorage';
 import { resetServerScopedState } from './serverScope';
@@ -838,3 +838,73 @@ export function healLapsedHubSession(): Promise<boolean> {
 
 // Re-export for convenience
 export type { HubSession, HubServer };
+
+// ── S-data-23 (findings phlix-mobile-data-009/027): install the REST base
+// authority. The object is installed ONCE at module load; every method reads
+// LIVE store state on each dial, so sign-in, server switches, mode flips and
+// sign-out are reflected on the very next request — no subscription wiring,
+// no import cycle (this module already imports api/client; client.ts never
+// imports this one). Semantics mirror the WS lane's law in
+// syncplay/wsEndpoint.ts: relay mode reaches the hub, direct mode reaches the
+// roster URL, and the vault's SERVER JWT only ever rides to the host that
+// minted it (the same-origin check lives client-side, behind
+// vaultMatchesActiveHost).
+
+function trimTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+const hubRestAuthority: RestBaseAuthority = {
+  hubProxyRoot(): string | null {
+    const s = useHubStore.getState();
+    if (s.connectionMode !== 'relay' || s.session === null || s.activeServerId === null || s.hubUrl === null) {
+      return null;
+    }
+    // phlix-hub src/Application.php: /servers/{id}/proxy/{path} under the
+    // /api/v1 group behind AuthMiddleware — hub session bearer is the auth.
+    return trimTrailingSlash(s.hubUrl) + '/api/v1/servers/' + encodeURIComponent(s.activeServerId) + '/proxy';
+  },
+  activeServerRoot(): string | null {
+    const s = useHubStore.getState();
+    if (s.session === null || s.activeServerId === null) {
+      return null;
+    }
+    // resolveEffectiveUrl: relay → hub relay origin (NOT an HTTP root — the
+    // proxy arm above owns relay); direct → the roster server root.
+    if (s.connectionMode === 'relay') {
+      return null;
+    }
+    return s.effectiveServerUrl !== '' ? s.effectiveServerUrl : null;
+  },
+  hubAccessToken(): string | null {
+    const s = useHubStore.getState();
+    return s.session?.accessToken ?? null;
+  },
+  async refreshHubToken(): Promise<string | null> {
+    const s = useHubStore.getState();
+    if (s.session === null) {
+      return null;
+    }
+    try {
+      await s.refreshHubSession();
+      return useHubStore.getState().session?.accessToken ?? null;
+    } catch {
+      // refreshHubSession signs out on failure — null means 'no hub session
+      // anymore'; the caller rejects the replay honestly.
+      return null;
+    }
+  },
+  async vaultMatchesActiveHost(): Promise<boolean> {
+    const s = useHubStore.getState();
+    if (s.session === null || s.activeServerId === null || s.connectionMode === 'relay') {
+      return false;
+    }
+    const vaultHost = await secureStorage.getIssuedHost();
+    if (vaultHost === null || vaultHost === '') {
+      return false;
+    }
+    return hostOf(s.effectiveServerUrl) === vaultHost;
+  },
+};
+
+setRestBaseAuthority(hubRestAuthority);

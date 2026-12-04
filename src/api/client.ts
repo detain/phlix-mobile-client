@@ -32,25 +32,56 @@ const BUILD_TIME_BASE_URL = Config.PHLIX_BASE_URL || 'https://api.phlix.app';
 const API_PREFIX = '/api/v1';
 
 /**
- * Gets the effective server ROOT (no `/api/v1` suffix).
- * Priority:
+ * The LOGIN server ROOT (no `/api/v1` suffix) — the legacy priority chain:
  * 1. Runtime override from settings store (serverUrl)
  * 2. Build-time env var (PHLIX_BASE_URL from .env via react-native-config)
  * 3. Hardcoded default
+ *
+ * S-data-23: a hub-proxy or same-origin re-pointed dial resolves through
+ * `resolveEffectiveRootForPath` instead; both arms keep reporting through
+ * the M-MOBILE-51 seam below.
  */
-const getServerRoot = (): string => {
+const resolveLoginRoot = (): string => {
   const settingsUrl = useSettingsStore.getState().serverUrl;
   const root = settingsUrl && settingsUrl.trim() !== '' ? settingsUrl.trim() : BUILD_TIME_BASE_URL;
-  // M-MOBILE-51 (review mobile__secnet m3): every REST dial derives from
-  // here, so this is the lane's honest REPORT seam — cleartext becomes the
-  // visible fact it should be (write-gated; see the store's law header).
-  useConnectionSecurityStore.getState().mark('rest', root);
   // Normalize: strip trailing slash so prefix joins cleanly.
   return root.replace(/\/+$/, '');
 };
 
+/** M-MOBILE-51 (review mobile__secnet m3): every REST dial reports through
+ * this seam — cleartext becomes the visible fact it should be (write-gated;
+ * see the store's law header). */
+const markRestRoot = (root: string): void => {
+  useConnectionSecurityStore.getState().mark('rest', root);
+};
+
+/**
+ * S-data-23: the SYNC door — login lane plus the sync-visible relay arm.
+ * The awaited lanes (axios interceptor, `absolutizeApiPathAsync`) run the
+ * full three-arm resolution; this stays the honest fallback for every
+ * caller that cannot await.
+ */
+const getServerRoot = (): string => {
+  const loginRoot = resolveLoginRoot();
+  const authority = restBaseAuthority;
+  if (authority !== null) {
+    const proxyRoot = authority.hubProxyRoot();
+    if (proxyRoot !== null && proxyRoot !== '') {
+      const root = proxyRoot.replace(/\/+$/, '');
+      markRestRoot(root);
+      return root;
+    }
+  }
+  markRestRoot(loginRoot);
+  return loginRoot;
+};
+
 /** Effective axios base URL including the `/api/v1` prefix. */
 const getBaseUrl = (): string => `${getServerRoot()}${API_PREFIX}`;
+
+/** S-data-23: the async effective base the awaited lanes dial through. */
+const getEffectiveBaseUrlForPath = async (path: string | undefined): Promise<string> =>
+  `${await resolveEffectiveRootForPath(path)}${API_PREFIX}`;
 
 /**
  * Public helpers for callers that must issue a RAW (non-axios) request — e.g.
@@ -95,6 +126,30 @@ export const absolutizeApiPath = (pathOrUrl: string): string => {
 };
 
 /**
+ * S-data-23: await the effective-root join so a relay-mode signed path
+ * (subtitles, playlist manifests) lands on the hub-proxy host that actually
+ * served it — the sync door above stays for callers that must not await,
+ * and it already follows the same relay arm through `getServerRoot`.
+ */
+export const absolutizeApiPathAsync = async (pathOrUrl: string): Promise<string> => {
+  if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
+    return pathOrUrl;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(pathOrUrl)) {
+    console.warn(
+      `absolutizeApiPathAsync: refusing foreign scheme from server payload: '${pathOrUrl.slice(0, 80)}'`,
+    );
+    // Mirror the sync door exactly: the demotion target is the effective
+    // root (relay arm included), not a second policy.
+    const root = getServerRoot();
+    return `${root}/${pathOrUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')}`;
+  }
+  const root = await resolveEffectiveRootForPath(pathOrUrl);
+  markRestRoot(root);
+  return `${root}${pathOrUrl}`;
+};
+
+/**
  * S-data-22 (finding phlix-mobile-data-013): per-origin token binding for the
  * RAW fetch lanes. The axios request interceptor only let a vault token ride
  * to the host that minted it (review mobile__exploiter M1); this helper used
@@ -107,10 +162,28 @@ export const absolutizeApiPath = (pathOrUrl: string): string => {
  * resolved API base). A pre-pin (migrated) session has no origin the vault
  * can vouch for and fails CLOSED: device headers still ride (non-credential),
  * Authorization does not.
+ *
+ * S-data-23 (findings phlix-mobile-data-009/027): the resolved API base can
+ * now re-point to the hub-active server (relay proxy, or the same-origin
+ * roster alias). This pin is armed for the host ACTUALLY DIALLED — a vault
+ * token still refuses to ride to any host that did not mint it, whichever
+ * base won the resolution race.
  */
 export const buildRequestHeaders = async (
   targetUrl?: string,
 ): Promise<Record<string, string>> => {
+  // S-data-23: a hub-proxy dial swaps the credential at the door — the hub
+  // session bearer is the proxy's auth; the vault token stays home. Raw
+  // lanes reach the same law through `effectiveHeaders`.
+  if (hubProxyDial !== null && targetUrl !== undefined && targetUrl.startsWith(hubProxyDial.root)) {
+    return buildPhlixHeaders({
+      deviceId: getCachedDeviceId(),
+      deviceName: getDeviceName(),
+      deviceType: DEVICE_TYPE,
+      sessionId: activeSessionId,
+      token: hubProxyDial.token,
+    });
+  }
   const token = await secureStorage.getAccessToken();
   let ridingToken: string | undefined;
   if (token) {
@@ -142,6 +215,148 @@ let activeSessionId: string | undefined;
 /** Set (or clear) the active session id used for the `X-Phlix-Session-ID` header. */
 export const setActiveSessionId = (id: string | null | undefined): void => {
   activeSessionId = id ?? undefined;
+};
+
+// ── S-data-23 (findings phlix-mobile-data-009/027) — the single effective
+// REST base ────────────────────────────────────────────────────────────────
+//
+// Before this seam the REST surface was hard-wired to `settings.serverUrl` —
+// the LOGIN server — while the syncplay WS lane (syncplay/wsEndpoint.ts) and
+// the hub store dial the HUB-ACTIVE server. A watch party whose host chose a
+// different server through the Hub split its lanes: session create/progress/
+// complete and the catalog ride the login server while the group's frames
+// ride the active one, ids mis-resolve on the wrong host, and server-signed
+// subtitle/playlist paths HMAC-verify against a host that never issued them
+// (finding phlix-mobile-data-009). The dead phantom that was supposed to fix
+// it (api/hubAwareClient.ts — bare global-axios statics, no timeout, outside
+// every interceptor law, zero production callers) is deleted by this step
+// (finding phlix-mobile-data-027).
+//
+// The estate has exactly one lawful way to REACH a foreign hub-active server
+// — the hub's relay proxy (phlix-hub src/Application.php registers
+// /servers/{id}/proxy/{path} behind its AuthMiddleware; server side the
+// RelayConsumer stamps the trusted identity from the tunnel). The vault
+// SERVER JWT never rides to another host (review mobile__exploiter M1, the
+// S-data-22 pin, the WS lane's SyncPlayHostPinError law) — and the hub-proxy
+// route STRIPS client Authorization at the trust boundary anyway, so there is
+// nothing to leak and nothing to gain. This seam is that law for REST:
+//
+//   1. RELAY mode signed-in with a selected server → every path REST call
+//      dials `{hubUrl}/api/v1/servers/{id}/proxy` + its path, carrying the
+//      HUB SESSION bearer (the proxy's auth) plus the device headers. Scope
+//      refusals come back as the hub's own `proxy.scope_denied` envelope and
+//      render through apiErrorMessage — honest, visible. (Playback session
+//      CREATE/PROGRESS are not yet in the hub's relay write scope: hub-repo
+//      policy row, banked with this step.)
+//   2. DIRECT mode, or a relay arm mid-construction, where the HUB-ACTIVE
+//      ROOT resolves to the SAME ORIGIN as the vault's minted host → the
+//      hub's roster hostname is simply another address for the server that
+//      already vouches for this session: the base re-points to it and the
+//      vault token keeps riding under the SAME per-origin pin.
+//   3. Everything else — no hub, no selected server, a foreign direct host —
+//      keeps the login base and today's pin, fail-closed, untouched.
+//
+// No import cycle by construction: client.ts NEVER imports the hub store.
+// store/hubStore.ts (which already imports this module) installs an
+// authority object at module load; its methods read live hub state per dial,
+// so sign-in, server switches, mode flips and sign-out are reflected on the
+// next request with zero wiring here. `setRestBaseAuthority(null)` restores
+// pure legacy addressing (the default when no hub store has loaded).
+
+/** The installable base authority — see the seam docblock. */
+export interface RestBaseAuthority {
+  /** Fully-built hub relay-proxy ROOT
+   * (`{hubUrl}/api/v1/servers/{id}/proxy`) for this dial, or null when not
+   * in the relay arm. */
+  hubProxyRoot(): string | null;
+  /** The hub-active server ROOT for this dial (direct mode: the roster
+   * URL; relay mode: the relay origin the WS lane would dial), or null
+   * when no server is selected. */
+  activeServerRoot(): string | null;
+  /** The hub session bearer for proxy dials, or null. */
+  hubAccessToken(): string | null;
+  /** Rotate the hub session; resolves with the fresh bearer, or null when
+   * rotation failed (sign-out included). The CALLER keeps the old token. */
+  refreshHubToken(): Promise<string | null>;
+  /** True while the vault token genuinely belongs to the hub-active host
+   * (same origin as the login server the vault was minted by). */
+  vaultMatchesActiveHost(): Promise<boolean>;
+}
+
+let restBaseAuthority: RestBaseAuthority | null = null;
+
+/** Install (or clear with null) the hub REST-base authority. */
+export const setRestBaseAuthority = (authority: RestBaseAuthority | null): void => {
+  restBaseAuthority = authority;
+};
+
+const originsMatch = (a: string, b: string): boolean =>
+  a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+
+/** Set while a request interceptor is dialling through the hub proxy, so
+ * the header law can swap credentials honestly; null on every other leg. */
+let hubProxyDial: { root: string; token: string } | null = null;
+
+/**
+ * S-data-23 arms layered over the login-root resolver. Returns the effective
+ * root for a PATH call (the axios interceptor and the async absolutize door
+ * — server-relative wire paths ride the SAME lane they were fetched on, so
+ * signed URLs always match the dialled host):
+ *
+ *  - relay arm — the authority hands us the hub proxy root, go;
+ *  - same-origin arm — the active root equals the vault's minted origin,
+ *    re-point at it (a roster alias of the login server);
+ *  - fallback — the login root unchanged (fail-closed default).
+ */
+const resolveEffectiveRootForPath = async (path: string | undefined): Promise<string> => {
+  const loginRoot = resolveLoginRoot();
+  const authority = restBaseAuthority;
+  if (authority === null || path === undefined || !path.startsWith('/') || path.includes('://')) {
+    return loginRoot;
+  }
+  const proxyRoot = authority.hubProxyRoot();
+  if (proxyRoot !== null && proxyRoot !== '') {
+    return proxyRoot.replace(/\/+$/, '');
+  }
+  const active = authority.activeServerRoot();
+  if (active !== null && active !== '' && !originsMatch(active, loginRoot)) {
+    if (await authority.vaultMatchesActiveHost()) {
+      return active.replace(/\/+$/, '');
+    }
+  }
+  return loginRoot;
+};
+
+/** The header arm: a hub-proxy dial carries the HUB session bearer; any
+ * other target keeps the vault token under the per-origin pin. Awaited by
+ * BOTH doors (axios interceptor + raw fetch callers). */
+const effectiveHeaders = async (
+  targetUrl: string,
+  path?: string,
+): Promise<Record<string, string>> => {
+  const authority = restBaseAuthority;
+  hubProxyDial = null;
+  if (authority !== null && path !== undefined && path.startsWith('/') && !path.includes('://')) {
+    const proxyRoot = authority.hubProxyRoot();
+    if (
+      proxyRoot !== null &&
+      proxyRoot !== '' &&
+      targetUrl.startsWith(proxyRoot.replace(/\/+$/, ''))
+    ) {
+      const token = authority.hubAccessToken();
+      if (token !== null) {
+        hubProxyDial = { root: proxyRoot.replace(/\/+$/, ''), token };
+        return buildPhlixHeaders({
+          deviceId: getCachedDeviceId(),
+          deviceName: getDeviceName(),
+          deviceType: DEVICE_TYPE,
+          sessionId: activeSessionId,
+          token,
+        });
+      }
+    }
+  }
+  return buildRequestHeaders(targetUrl);
 };
 
 // ── Auth-failure plumbing (audit M2/M3, M-MOBILE-34/52) ────────────────────
@@ -342,6 +557,8 @@ const refreshProvesDeath = (refreshError: unknown): boolean => {
 class ApiClient {
   private client: AxiosInstance;
   private refreshPromise: Promise<string> | null = null;
+  /** S-data-23: single-flight hub-session rotation for proxy dials. */
+  private hubRefreshPromise: Promise<string> | null = null;
 
   constructor() {
     this.client = axios.create({
@@ -367,8 +584,10 @@ class ApiClient {
     // are unchanged; the law pins live in client.test.ts.
     this.client.interceptors.request.use(
       async (config) => {
-        // Re-resolve base URL so a runtime server change takes effect.
-        config.baseURL = getBaseUrl();
+        // S-data-23: re-resolve the base per dial — login lane unchanged,
+        // plus the hub-proxy arm (relay mode) and the same-origin roster
+        // re-pin (direct mode) from the installed authority.
+        config.baseURL = await getEffectiveBaseUrlForPath(config.url);
 
         // S-data-22: the per-origin token-binding law (review
         // mobile__exploiter M1 — a vault token rides ONLY to the host that
@@ -378,7 +597,8 @@ class ApiClient {
         // memo semantics are untouched: the same SecureStorage read-through
         // facades run per pass, so a session snapshot still costs exactly one
         // physical keychain decrypt (the MW-106 pins below keep proving it).
-        const deviceHeaders = await buildRequestHeaders(config.baseURL);
+        // S-data-23 layered the hub-proxy credential swap onto the same door.
+        const deviceHeaders = await effectiveHeaders(config.baseURL, config.url);
         // Merge device + auth headers without clobbering per-call headers
         // (e.g. Content-Type). buildPhlixHeaders sets Authorization when a token
         // is present, so we do not set it separately.
@@ -400,6 +620,26 @@ class ApiClient {
         // not re-enter the interceptor and loop refreshing forever.
         if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
           originalRequest._retry = true;
+          // S-data-23: a hub-proxy 401 means the HUB session lapsed — the
+          // vault refresh leg cannot answer for it (its per-origin pin
+          // refuses the proxy URL, and the hub strips client Authorization
+          // at the trust boundary anyway). Rotate the hub session through
+          // the authority; the replay simply omits the stale bearer and the
+          // request interceptor re-arms the fresh one. The vault stays
+          // untouched — this lane is not its business.
+          if (this.isProxyDial(originalRequest)) {
+            try {
+              await this.refreshHubToken();
+              if (originalRequest.headers && typeof originalRequest.headers.delete === 'function') {
+                originalRequest.headers.delete('Authorization');
+              } else {
+                delete originalRequest.headers.Authorization;
+              }
+              return this.client(originalRequest);
+            } catch {
+              return Promise.reject(error);
+            }
+          }
           try {
             const newToken = await this.refreshToken();
             originalRequest.headers.Authorization = `Bearer ${newToken}`;
@@ -555,6 +795,47 @@ class ApiClient {
    */
   async refreshAccessToken(): Promise<string> {
     return this.refreshToken();
+  }
+
+  /** S-data-23: is this request leg dialling the hub proxy? Checks the URL
+   * the leg ACTUALLY carries (the interceptor re-resolved it), so a
+   * mid-flight mode flip cannot mis-route the refresh. */
+  private isProxyDial(originalRequest: InternalAxiosRequestConfig): boolean {
+    const authority = restBaseAuthority;
+    if (authority === null) {
+      return false;
+    }
+    const proxyRoot = authority.hubProxyRoot();
+    if (proxyRoot === null || proxyRoot === '') {
+      return false;
+    }
+    const base = originalRequest.baseURL ?? '';
+    const path = typeof originalRequest.url === 'string' ? originalRequest.url : '';
+    const dialled = base.includes('://') ? base : base + path;
+    return dialled.startsWith(proxyRoot.replace(/\/+$/, ''));
+  }
+
+  /** S-data-23: single-flight hub-session rotation for proxy dials. */
+  private async refreshHubToken(): Promise<string> {
+    const authority = restBaseAuthority;
+    if (authority === null) {
+      throw new Error('No hub authority installed');
+    }
+    if (this.hubRefreshPromise) {
+      return this.hubRefreshPromise;
+    }
+    this.hubRefreshPromise = (async () => {
+      const fresh = await authority.refreshHubToken();
+      if (fresh === null || fresh === '') {
+        throw new Error('Hub session rotation refused');
+      }
+      return fresh;
+    })();
+    try {
+      return await this.hubRefreshPromise;
+    } finally {
+      this.hubRefreshPromise = null;
+    }
   }
 
   // Generic HTTP methods
