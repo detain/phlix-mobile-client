@@ -510,6 +510,70 @@ describe('DownloadService', () => {
       expect(native!.deleteFile).toHaveBeenCalledWith('/Documents/item-1.mp4');
       expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
     });
+
+    // S-native-08 (phlix-mobile-native-013): the delete lane used to be
+    // COMPLETED-ONLY — a failed row that had already written bytes (the
+    // stream parks them at `<path>.part` on Android) could never be
+    // cleared: deleteDownload returned without unlinking or removing the
+    // row, so the partial sat on disk forever with no honest path to
+    // reclaim it. deleteDownload now sweeps everything a TERMINAL row
+    // names, exactly like the cancel lane sweeps a live one.
+    it('deleteDownload unlinks the owned bytes of a failed row and removes the row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      const owned = useDownloadStore.getState().tasks[taskId].localPath;
+      expect(owned).toBe('/Documents/item_1_Test_Movie.mp4');
+
+      service.handleNativeError(taskId, 'HTTP 500');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('failed');
+
+      await service.deleteDownload(taskId);
+      expect(native!.deleteFile).toHaveBeenCalledWith(owned);
+      expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
+    });
+
+    it('deleteDownload unlinks the owned bytes of a cancelled row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      // A 'cancelled' row that outlived its service call (store-persisted,
+      // as the store's own cancelTask writes produce) must still be
+      // clearable: same terminal-status law as 'failed'.
+      const item = makeItem({ id: 'item-c' });
+      const row: DownloadTask = {
+        id: 'canc-1',
+        itemId: item.id,
+        item,
+        status: 'cancelled',
+        progress: 50,
+        downloadedBytes: 500,
+        totalBytes: 1000,
+        localPath: '/Documents/item_c_Test_Movie.mp4',
+        quality: 'original',
+        createdAt: 1,
+      };
+      useDownloadStore.setState({ tasks: { 'canc-1': row } });
+
+      await service.deleteDownload('canc-1');
+      expect(native!.deleteFile).toHaveBeenCalledWith('/Documents/item_c_Test_Movie.mp4');
+      expect(useDownloadStore.getState().tasks['canc-1']).toBeUndefined();
+    });
+
+    it('deleteDownload stays inert for a non-terminal row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('downloading');
+
+      // An in-flight row is the cancel lane's contract, not the delete
+      // lane's — deleting live bytes would orphan the writer. Gate shape
+      // stays terminal-only (S-data-01 symmetry).
+      await service.deleteDownload(taskId);
+      expect(native!.deleteFile).not.toHaveBeenCalled();
+      expect(useDownloadStore.getState().tasks[taskId]).toBeDefined();
+    });
   });
 
   // S-native-20 (finding mobile-native-037): native error strings can embed
@@ -668,6 +732,127 @@ describe('DownloadService', () => {
       const slice = src.slice(threadStart, src.indexOf('private fun finishError'));
       expect(slice).toContain('catch (e: Throwable)');
       expect(slice).not.toContain('catch (e: IOException)');
+    });
+  });
+
+  // S-native-08 (findings phlix-mobile-native-013 / -014 / -015): the
+  // Android downloader's task-lifecycle laws — identity-keyed map surgery,
+  // a cancel flag that out-lives its reader, an interruptible OkHttp call.
+  // Same fs-read law as S-native-07 above: the native lane has no
+  // CI-compiled harness in this venue, so each law is pinned by source
+  // text — a regression must redden jest, not survive on manual review.
+  describe('S-native-08 — Android downloader task lifecycle (source guards)', () => {
+    function downloaderSource(): string {
+      try {
+        return fs.readFileSync(
+          path.resolve(
+            __dirname,
+            '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt'
+          ),
+          'utf8'
+        );
+      } catch {
+        throw new Error(
+          'S-native-08 pin cannot be measured: PhlixDownloaderModule.kt is missing — FAIL LOUD.'
+        );
+      }
+    }
+
+    it('map removals are identity CAS — a superseded worker cannot evict a new generation', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-014: taskIds are re-issued (resume re-drives
+      // startDownload with the same id). Bare `controls.remove(taskId)`
+      // let the OLD thread's exit — or a pre-thread rejection — evict the
+      // NEW generation's control. Every removal compares identities first.
+      expect(src).not.toMatch(/controls\.remove\(taskId\)/);
+      expect(src).toContain('controls.remove(taskId, control)');
+      expect(src).toContain('controls[taskId] === control');
+    });
+
+    it('the in-flight Call is kept on the control and cancelled on replace', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-015: the reader sat blocked in
+      // `input.read(buffer)` — the cancel flag was only noticed at the
+      // next chunk boundary (or after the 60s read timeout). Storing the
+      // Call lets cancel/replace break the block immediately.
+      expect(src).toContain('import okhttp3.Call');
+      expect(src).toContain('@Volatile var call: Call?');
+      expect(src).toContain('control.call = call');
+      expect(src).toContain('prior.call?.cancel()');
+    });
+
+    it('cancelDownload flags and interrupts but never evicts — the thread exit is the sweeper', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-015: cancel used to remove the entry FIRST,
+      // so the worker's cancel-induced IOException found
+      // `controls[taskId]?.cancelled` null (slot gone), failed the
+      // != true guard, and emitted a spurious EVENT_ERROR for a task the
+      // user just cancelled. The flagged control now stays registered
+      // until the thread itself leaves.
+      const slice = src.slice(src.indexOf('fun cancelDownload'), src.indexOf('private fun unlinkOwned'));
+      expect(slice).toContain('cancelled = true');
+      expect(slice).toContain('call?.cancel()');
+      expect(slice).not.toContain('controls.remove');
+    });
+
+    it('the catch guard consults its OWN control, and the thread finally CAS-sweeps the slot', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-014: the old guard read `controls[taskId]?.cancelled`
+      // — a slot a re-issue could already have replaced, so the verdict
+      // belonged to someone else. Ownership is reference identity, and
+      // every exit path funnels through one finally-sweep that removes
+      // only the thread's own generation.
+      expect(src).toContain('private fun ownsSlot');
+      const threadStart = src.indexOf('thread(name = "phlix-dl-');
+      const threadEnd = src.indexOf('private fun contentRangeStartsAt');
+      expect(threadStart).toBeGreaterThan(-1);
+      expect(threadEnd).toBeGreaterThan(threadStart);
+      const slice = src.slice(threadStart, threadEnd);
+      expect(slice).toContain('ownsSlot(taskId, control)');
+      expect(slice).toMatch(/finally\s*\{[\s\S]*controls\.remove\(taskId, control\)/);
+    });
+
+    it('pre-thread rejections emit the contract without touching the map', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-014: the path/URL refusal arms used to run
+      // finishError's bare remove — evicting a live same-id download
+      // while refusing this one. A rejection registers nothing, so it
+      // must emit nothing but the EVENT_ERROR frame.
+      const guardStart = src.indexOf('val dest = containedDestination(localPath)');
+      const threadStart = src.indexOf('thread(name = "phlix-dl-');
+      expect(guardStart).toBeGreaterThan(-1);
+      const slice = src.slice(guardStart, threadStart);
+      expect(slice).toContain('emitError(');
+      expect(slice).not.toContain('finishError(');
+    });
+
+    it('the final leg re-checks the cancel flag before publishing, and sweeps its own slot before COMPLETE', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-015: between the byte-validation gate and the
+      // rename a cancel can land — its unlink targets the very paths the
+      // publish is about to bless. The writer re-reads its own flag first
+      // and leaves silently (cancel owns the row; no COMPLETE lie, no
+      // EVENT_ERROR noise). Then it CAS-exits BEFORE the emits, so the
+      // cancel lane can no longer find a live entry to sweep after the
+      // final file exists.
+      const rename = src.indexOf('part.renameTo(dest)');
+      const cas = src.indexOf('controls.remove(taskId, control)', rename);
+      const complete = src.indexOf('emit(EVENT_COMPLETE');
+      expect(rename).toBeGreaterThan(-1);
+      expect(cas).toBeGreaterThan(rename);
+      expect(complete).toBeGreaterThan(cas);
+      const finalSlice = src.slice(src.indexOf('val validated ='), rename);
+      expect(finalSlice).toContain('if (control.cancelled)');
+    });
+
+    it('fresh writes truncate the stale .part tail (no old bytes past the new EOF)', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-013 (fresh-start leg, sealed by S-native-07's
+      // gate): a restart-at-0 arm that only seek()s keeps yesterday's
+      // tail past the new stream's EOF — silently published into a
+      // "complete" file. Every write leg sets the length before seeking.
+      expect(src).toContain('raf.setLength(offset)');
+      expect(src).toContain('raf.seek(offset)');
     });
   });
 

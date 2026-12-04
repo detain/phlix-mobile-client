@@ -16,6 +16,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -75,6 +76,12 @@ class PhlixDownloaderModule(
         // flags, so a cancelled task orphaned its `.part` (and, in a
         // rename race, its final file) on disk with no row left to name it.
         @Volatile var destFile: File? = null
+        // S-native-08 (phlix-mobile-native-015): the in-flight HTTP call,
+        // kept on the control so cancel/replace can break a blocked
+        // `input.read` immediately. Before this, the flag was polled only
+        // at chunk boundaries — a stalled stream ignored cancel until the
+        // 60s read timeout fired.
+        @Volatile var call: Call? = null
     }
 
     override fun getConstants(): MutableMap<String, Any> {
@@ -137,13 +144,16 @@ class PhlixDownloaderModule(
         // phlix-mobile-native-036: contain the destination BEFORE any
         // bookkeeping or filesystem work. A refusal rides the existing
         // EVENT_ERROR contract (JS handleNativeError marks the task failed);
-        // no control is registered for a rejected path. EVENT_COMPLETE still
+        // no control is registered for a rejected path — and per
+        // S-native-08 (phlix-mobile-native-014) the refusal must not touch
+        // the registry either: a same-id download that IS live keeps its
+        // slot when this one is refused. EVENT_COMPLETE still
         // echoes the JS-supplied `localPath` verbatim below, so the JS
         // restore-gate equality law (downloadStore.isContainedLocalPath)
         // keeps holding on every honest path.
         val dest = containedDestination(localPath)
         if (dest == null) {
-            finishError(taskId, "Download rejected: path does not resolve under documents root")
+            emitError(taskId, "Download rejected: path does not resolve under documents root")
             return
         }
 
@@ -158,12 +168,20 @@ class PhlixDownloaderModule(
         // (okhttp3.HttpUrl.Companion, OkHttp 4.x).
         val httpUrl = url.toHttpUrlOrNull()
         if (httpUrl == null) {
-            finishError(taskId, "Download rejected: not a valid http(s) URL")
+            emitError(taskId, "Download rejected: not a valid http(s) URL")
             return
         }
 
-        // Replace any prior control for this taskId.
-        controls[taskId]?.cancelled = true
+        // S-native-08 (phlix-mobile-native-014/015): supersede any prior
+        // control for this taskId — flag it AND interrupt its HTTP call so
+        // the blocked read returns at once instead of trickling bytes that
+        // race ours for the same paths. Its slot is deliberately not
+        // touched: the map now points at us, and its identity-keyed exit
+        // sweeps its own generation, never ours.
+        controls[taskId]?.let { prior ->
+            prior.cancelled = true
+            prior.call?.cancel()
+        }
         val control = Control().apply {
             downloadedBytes = resumeOffset.toLong()
             destFile = dest
@@ -191,13 +209,18 @@ class PhlixDownloaderModule(
                     builder.header("Range", "bytes=$offset-")
                 }
 
-                httpClient.newCall(builder.build()).execute().use { response ->
+                // S-native-08 (phlix-mobile-native-015): register the Call
+                // on the control before executing it, so cancel/replace can
+                // interrupt a blocked read from the UI thread.
+                val call = httpClient.newCall(builder.build())
+                control.call = call
+                call.execute().use { response ->
                     if (!response.isSuccessful) {
-                        finishError(taskId, "HTTP ${response.code}")
+                        finishError(taskId, control, "HTTP ${response.code}")
                         return@thread
                     }
                     val body = response.body ?: run {
-                        finishError(taskId, "Empty response body")
+                        finishError(taskId, control, "Empty response body")
                         return@thread
                     }
                     // phlix-mobile-native-003: the resume arm is trusted ONLY
@@ -216,6 +239,7 @@ class PhlixDownloaderModule(
                             if (response.code == 206) {
                                 finishError(
                                     taskId,
+                                    control,
                                     "Server returned a content range we did not ask for"
                                 )
                                 return@thread
@@ -286,7 +310,18 @@ class PhlixDownloaderModule(
                     // later resume; orphan cleanup is the cancel/delete lane.
                     val validated = totalBytes <= 0L || written == totalBytes
                     if (!validated) {
-                        finishError(taskId, "Incomplete download: $written of $totalBytes bytes")
+                        finishError(taskId, control, "Incomplete download: $written of $totalBytes bytes")
+                        return@thread
+                    }
+
+                    // S-native-08 (phlix-mobile-native-015): re-read the
+                    // cancel flag before publishing. A cancel that landed
+                    // during the final chunks already removed the row in JS
+                    // and swept these paths; renaming now and emitting
+                    // COMPLETE would bless bytes the cancel lane is
+                    // concurrently deleting. Leave silently — the thread's
+                    // finally closes the slot, and the cancel owns the row.
+                    if (control.cancelled) {
                         return@thread
                     }
 
@@ -294,11 +329,34 @@ class PhlixDownloaderModule(
                     // within one private directory is atomic on Android, so
                     // the final path is whole-or-absent at every moment.
                     if (!part.renameTo(dest)) {
-                        finishError(taskId, "Could not publish download file")
+                        finishError(taskId, control, "Could not publish download file")
                         return@thread
                     }
 
-                    controls.remove(taskId)
+                    // S-native-08 (phlix-mobile-native-015): the post-
+                    // publish re-read closes the rename-vs-unlink window.
+                    // If cancel marked the control after the check above,
+                    // its sweep either already took the fresh final file
+                    // (nothing left to do) or lands next moment on the
+                    // path THIS lane just created — so finish cancel's job
+                    // here: an owned-but-unrowed file must not survive as
+                    // an orphan. Still no COMPLETE frame: the user
+                    // cancelled, and JS dropped the row.
+                    if (control.cancelled) {
+                        unlinkOwned(dest)
+                        return@thread
+                    }
+
+                    // S-native-08 (phlix-mobile-native-014): identity sweep
+                    // BEFORE the emit arms. A generation the registry has
+                    // already forgotten (id re-issued while this thread
+                    // ran) stays silent — the replacement owns the row and
+                    // any emits here would corrupt its state. And once our
+                    // own slot is closed, the cancel lane finds no entry to
+                    // sweep against the published file.
+                    if (!controls.remove(taskId, control)) {
+                        return@thread
+                    }
                     emit(EVENT_PROGRESS, Arguments.createMap().apply {
                         putString("taskId", taskId)
                         putDouble("downloadedBytes", written.toDouble())
@@ -313,12 +371,31 @@ class PhlixDownloaderModule(
                 // phlix-mobile-native-004: the sole catch used to be
                 // IOException; any RuntimeException or Error on this bare
                 // thread{} reached Kotlin's default handler and killed the
-                // app process. Every escape now lands as an EVENT_ERROR task
-                // failure the JS lane can show. Cancel/pause stay silent
-                // lanes (JS owns their UX, the control flags prove intent).
-                if (controls[taskId]?.cancelled != true && controls[taskId]?.paused != true) {
-                    finishError(taskId, e.message ?: "Download failed")
+                // app process. Every escape now lands as a task failure the
+                // JS lane can show. Cancel/pause stay silent lanes (JS owns
+                // their UX, the control flags prove intent).
+                //
+                // S-native-08 (phlix-mobile-native-014/015): the guard
+                // consults THIS thread's own control, never the taskId slot
+                // — a re-issue replaces the slot's occupant, and a cancel
+                // deliberately leaves its flagged entry registered until
+                // the worker exits, so the old `controls[taskId]?.cancelled`
+                // probe answered for someone else's download: a cancelled
+                // user received a spurious failure event for the
+                // interruption Call.cancel() provoked. Not our slot, our
+                // cancel or our pause: leave silently; whoever holds the
+                // slot owns the row.
+                if (ownsSlot(taskId, control) && !control.cancelled && !control.paused) {
+                    finishError(taskId, control, e.message ?: "Download failed")
                 }
+            } finally {
+                // S-native-08 (phlix-mobile-native-015): thread exit is the
+                // single sweeper of the slot this control occupies. The
+                // two-argument remove is identity-keyed, so a superseded
+                // worker never evicts the live generation it replaced on
+                // its way out, and a cancelled entry — which cancel now
+                // intentionally keeps registered — dies exactly here.
+                controls.remove(taskId, control)
             }
         }
     }
@@ -339,8 +416,39 @@ class PhlixDownloaderModule(
         return match.groupValues[3].toLongOrNull() ?: -1L
     }
 
-    private fun finishError(taskId: String, message: String) {
-        controls.remove(taskId)
+    /**
+     * S-native-08 (phlix-mobile-native-014) — identity probe for the
+     * taskId-keyed registry. TaskIds are re-issued: a resume re-drives
+     * startDownload under the same id, and from that moment the slot
+     * answers about a DIFFERENT download. A worker asking "is my slot
+     * still mine" must compare against its own control — reference
+     * equality is the one thing a supersede can never fake.
+     */
+    private fun ownsSlot(taskId: String, control: Control): Boolean = controls[taskId] === control
+
+    /**
+     * S-native-08 (phlix-mobile-native-014) — the pre-thread error arm. A
+     * refusal registers no control, so it performs no registry surgery:
+     * evicting by id alone could throw out the live control a concurrent
+     * re-issue had just registered under this taskId. Emit the existing
+     * EVENT_ERROR contract only — JS handleNativeError marks the asking
+     * row failed, exactly as before; only the eviction was a bug.
+     */
+    private fun emitError(taskId: String, message: String) {
+        emit(EVENT_ERROR, Arguments.createMap().apply {
+            putString("taskId", taskId)
+            putString("error", message)
+        })
+    }
+
+    private fun finishError(taskId: String, control: Control, message: String) {
+        // S-native-08 (phlix-mobile-native-014): the exit is identity-
+        // keyed. A superseded worker neither evicts the generation that
+        // took its slot nor emits a taskId-keyed error for a download it
+        // no longer owns — the replacement's own frames carry the row.
+        if (!controls.remove(taskId, control)) {
+            return
+        }
         emit(EVENT_ERROR, Arguments.createMap().apply {
             putString("taskId", taskId)
             putString("error", message)
@@ -361,17 +469,25 @@ class PhlixDownloaderModule(
 
     @ReactMethod
     fun cancelDownload(taskId: String) {
-        // S-data-02 (phlix-mobile-data-007): capture the control BEFORE
-        // removal so the owned destination survives the un-register; the
-        // writer thread sees `cancelled` at its next chunk and returns, so
-        // the unlink below may race a still-open `.part` handle — POSIX
-        // makes that safe (the write goes to an unlinked inode and the
-        // space is reclaimed on close; any late rename fails and folds into
-        // the finishError path the cancel already won).
-        val control = controls[taskId]
-        control?.cancelled = true
-        controls.remove(taskId)
-        control?.destFile?.let { unlinkOwned(it) }
+        // S-native-08 (phlix-mobile-native-015): cancel used to evict the
+        // entry as its FIRST act — the worker's cancel-induced read failure
+        // then looked up the slot by id, found it empty, failed the
+        // `cancelled != true` probe, and fired a spurious EVENT_ERROR for a
+        // task the user had just cancelled. The flagged control therefore
+        // STAYS registered until the thread itself leaves (its finally is
+        // the sweeper): cancel only marks the intent, interrupts the blocked
+        // read through the stored Call so the exit is immediate rather than
+        // timeout-paced, and sweeps the bytes the row owns.
+        //
+        // S-data-02 (phlix-mobile-data-007) law kept: capture the control
+        // before sweeping; the unlink races the writer POSIX-safe, and the
+        // publish lane re-reads the cancelled flag on both sides of the
+        // rename, so a cancel landing around the publish leaves neither an
+        // orphaned file nor a COMPLETE lie.
+        val control = controls[taskId] ?: return
+        control.cancelled = true
+        control.call?.cancel()
+        control.destFile?.let { unlinkOwned(it) }
     }
 
     /**

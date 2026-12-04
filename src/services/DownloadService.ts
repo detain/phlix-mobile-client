@@ -402,12 +402,26 @@ class DownloadService {
   async deleteDownload(taskId: string): Promise<void> {
     const store = useDownloadStore.getState();
     const task = store.tasks[taskId];
-    if (!task || task.status !== 'completed') {
+    // S-native-08 (phlix-mobile-native-013): the delete lane used to be
+    // COMPLETED-ONLY, so a failed or cancelled row that had already
+    // written bytes — Android streams them at `<path>.part`, iOS parks
+    // partials the same way — could never be cleared: this gate returned
+    // early, orphaning the partial on disk alongside the row that named
+    // it. The law now mirrors the store's terminal-status shape: every
+    // SETTLED row's paths are swept (the native deleteFile deletes both
+    // the final path and its `.part` sibling, containment-validated in
+    // the module), then the row goes. An in-flight row stays the cancel
+    // lane's contract — unlinking bytes a live writer holds would orphan
+    // the stream (S-data-01 symmetry).
+    if (!task || !isTerminalDownloadStatus(task.status)) {
       return;
     }
 
     const PhlixDownloader = getNativeDownloader();
-    if (PhlixDownloader?.deleteFile) {
+    // A settled row that never reached beginDownload owns no path; the
+    // cancel lane's `task.localPath &&` shape applies here too — an
+    // empty string would only feed the bridge a guaranteed rejection.
+    if (task.localPath && PhlixDownloader?.deleteFile) {
       try { await PhlixDownloader.deleteFile(task.localPath); } catch {}
     }
     await store.removeDownload(taskId);
