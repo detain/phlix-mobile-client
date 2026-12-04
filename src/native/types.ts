@@ -68,11 +68,14 @@ export interface PhlixPlayerViewProps {
  *     prepends the view tag when routing a dispatched command).
  *   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
  *     — receiveCommand branches.
- * Cross-platform commands are the shared six; startPiP/stopPiP are iOS-only
- * (Android has no PiP branch and PlayerScreen gates the PiP control with
- * Platform.OS === 'ios'). setPlaybackRate joins the shared set at
- * S-mobile-once-12 (finding mobile-once-012): both bridges carry a
- * 0.5..3.0 rate arm (AVPlayer.rate / Media3 PlaybackParameters).
+ * Cross-platform commands are the shared eight: setPlaybackRate joined the
+ * set at S-mobile-once-12 (finding mobile-once-012), and the startPiP/stopPiP
+ * pair joined at S-mobile-once-13 (finding mobile-once-031) — Android's
+ * receiveCommand grew the PiP arms, MainActivity.enterPhlixPictureInPicture
+ * is the activity entry, and the manifest declares
+ * android:supportsPictureInPicture. iOS PiP rests on
+ * AVPictureInPictureController (PhlixPlayerView.swift); both bridges decline
+ * quietly where the platform cannot float.
  *
  * NativeAudioSelectionBoundary.test.ts asserts this runtime surface against
  * both managers — the typed interface cannot fabricate commands.
@@ -85,8 +88,12 @@ export const PHLIX_PLAYER_COMMANDS = {
   setMuted: 'setMuted',
   // S-mobile-once-12 (finding mobile-once-012): the playback-rate arm —
   // a number in 0.5..3.0 on BOTH bridges (AVPlayer.rate / Media3
-  // PlaybackParameters), so the cross-platform set is six commands now.
+  // PlaybackParameters).
   setPlaybackRate: 'setPlaybackRate',
+  // S-mobile-once-13 (finding mobile-once-031): the PiP pair joined the
+  // shared set — Android grew receiveCommand arms + the
+  // MainActivity.enterPhlixPictureInPicture entry + the manifest
+  // supportsPictureInPicture declaration; args stay empty on both bridges.
   startPiP: 'startPiP',
   stopPiP: 'stopPiP',
 } as const;
@@ -103,12 +110,17 @@ export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandNa
   'setVolume',
   'setMuted',
   'setPlaybackRate',
+  'startPiP',
+  'stopPiP',
 ];
 
 /** Commands iOS exports but Android's receiveCommand has no branch for. */
 export const PHLIX_PLAYER_IOS_ONLY_COMMANDS: readonly PhlixPlayerCommandName[] = [
-  'startPiP',
-  'stopPiP',
+  // Honestly EMPTY since S-mobile-once-13 (finding mobile-once-031): the last
+  // pair (startPiP/stopPiP) landed its Android arms. The mechanism stays so a
+  // future iOS-only command is labeled, never silently shipped —
+  // NativeAudioSelectionBoundary.test.ts derives this set from the real
+  // managers, so any drift reddens the suite.
 ];
 
 /**

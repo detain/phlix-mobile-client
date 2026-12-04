@@ -33,13 +33,14 @@
 // every RCT_EXTERN_METHOD must take `reactTag:` first (without it Paper and
 // the Fabric interop layer can never route the command to the view), and the
 // iOS/Android shared command names must be unified (setVolume/setMuted/
-// setPlaybackRate — the rate arm joins the shared set at S-mobile-once-12).
+// setPlaybackRate — the rate arm joins the shared set at S-mobile-once-12,
+// the startPiP/stopPiP pair at S-mobile-once-13).
 //
-// Bridge evidence (re-verified at S-mobile-once-12):
+// Bridge evidence (re-verified at S-mobile-once-13):
 //   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — 9 RCT props,
 //     8 RCT commands (each reactTag:-routed on the manager, names unified with
-//     Android; startPiP/stopPiP iOS-only); NO selectMediaOption/
-//     AVAudioMediaSelectionOption anywhere in the pod.
+//     Android — the PiP pair gained its Android arms at S-mobile-once-13);
+//     NO selectMediaOption/AVAudioMediaSelectionOption anywhere in the pod.
 //   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
 //     — @ReactProp set + receiveCommand handles ONLY the pinned names.
 
@@ -90,6 +91,17 @@ const ANDROID_VIEW = path.join(
   'phlixmobile',
   'player',
   'PhlixPlayerView.kt',
+);
+const ANDROID_MANIFEST = path.join(
+  __dirname,
+  '..',
+  '..',
+  '..',
+  'android',
+  'app',
+  'src',
+  'main',
+  'AndroidManifest.xml',
 );
 const IOS_SWIFT_VIEW = path.join(
   __dirname,
@@ -207,7 +219,11 @@ describe('S407 native bridge surface — the audio refusal is the TRUTH, not an 
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|startPiP|stopPiP', () => {
+    // S-mobile-once-13 (finding mobile-once-031): the PiP pair gained real
+    // Android arms (view.startPiP/stopPiP -> MainActivity PiP entry + the
+    // manifest supportsPictureInPicture pin below). No audio-selection
+    // surface still exists — the refusal tripwire below stays intact.
     const android = androidCommandNames();
     expect(android).toEqual([
       'pause',
@@ -216,11 +232,13 @@ describe('S407 native bridge surface — the audio refusal is the TRUTH, not an 
       'setMuted',
       'setPlaybackRate',
       'setVolume',
+      'startPiP',
+      'stopPiP',
     ]);
     expect(android.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual([]);
   });
 
-  it('iOS and Android command names are UNIFIED on the shared set (S-native-01)', () => {
+  it('iOS and Android command names are UNIFIED — the sets fully coincide (S-native-01, S-mobile-once-13)', () => {
     const ios = iosCommandNames();
     const android = androidCommandNames();
     // Every Android command exists on iOS under the SAME name — the old
@@ -228,8 +246,22 @@ describe('S407 native bridge surface — the audio refusal is the TRUTH, not an 
     for (const command of android) {
       expect(ios).toContain(command);
     }
-    // The only iOS extras are the PiP pair (Android has no PiP branch).
-    expect(ios.filter((c) => !android.includes(c)).sort()).toEqual(['startPiP', 'stopPiP']);
+    // S-mobile-once-13 landed the last iOS extras (startPiP/stopPiP), so the
+    // reverse direction is now closed too: no command exists on iOS that
+    // Android cannot receive.
+    expect(ios.filter((c) => !android.includes(c)).sort()).toEqual([]);
+  });
+
+  // S-mobile-once-13 (finding mobile-once-031) shape leg: the Android PiP arms
+  // are not dead-on-arrival — the activity must declare PiP support for
+  // enterPictureInPictureMode() to ever take effect. fs-pin (no device here).
+  it('AndroidManifest declares supportsPictureInPicture on the main activity', () => {
+    const src = read(ANDROID_MANIFEST);
+    expect(src).toMatch(/android:supportsPictureInPicture="true"/);
+    // The PiP resize must not recreate the activity: the declaration stands
+    // with the screen-config configChanges Android requires.
+    expect(src).toMatch(/android:configChanges="[^"]*screenSize[^"]*"/);
+    expect(src).toMatch(/android:configChanges="[^"]*smallestScreenSize[^"]*"/);
   });
 
   it('src/native/types.ts declares ONLY commands that exist on the bridges (runtime surface)', () => {

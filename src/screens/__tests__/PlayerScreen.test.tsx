@@ -1983,16 +1983,20 @@ describe('PlayerScreen — M-MOBILE-44 title + control labels', () => {
   });
 });
 
-// ── M-MOBILE-02 (review mobile__casualgamer): the 📺 PiP control is not
-// decorative on Android any more ───────────────────────────────────────────
-// Android's native receiveCommand handles ONLY play|pause|seekTo|setVolume|
-// setMuted (PhlixPlayerViewManager.kt:56-75 — `startPiP` matches no branch),
-// so before this cure the button existed on Android to silently do nothing
-// (finding: "renders unconditionally … on Android it's decorative"). The
-// button is now an iOS-only affordance: the iOS PiP surface genuinely exists
-// (PhlixPlayerView.swift). The full Android background story (MediaSession /
+// ── S-mobile-once-13 (finding mobile-once-031): the 📺 PiP control is live on
+// ANDROID too — completing the M-MOBILE-02 arc ───────────────────────────────
+// M-MOBILE-02 hid the control on Android because its native receiveCommand had
+// no PiP branch — the button "renders unconditionally … on Android it's
+// decorative" (finding). S-mobile-once-13 shipped the real Android arms
+// (PhlixPlayerViewManager.kt startPiP/stopPiP -> PhlixPlayerView.startPiP/
+// stopPiP -> MainActivity.enterPhlixPictureInPicture + the manifest
+// supportsPictureInPicture declaration — bridge surface pinned by
+// NativeAudioSelectionBoundary.test.ts), so the gate is now BOTH platforms.
+// E3-native: floating-window behavior stays device-gated (Build Android
+// compiles it; no emulator in this venue) — the JS affordance itself is what
+// these tests observe. The full Android background story (MediaSession /
 // foreground service) stays feature-scale and is disclosed in the README.
-describe('PlayerScreen — M-MOBILE-02 PiP affordance is iOS-only', () => {
+describe('PlayerScreen — S-mobile-once-13 PiP affordance renders on both platforms', () => {
   afterEach(() => {
     mountedHost?.unmount();
     mountedHost = null;
@@ -2007,10 +2011,10 @@ describe('PlayerScreen — M-MOBILE-02 PiP affordance is iOS-only', () => {
     expect(pipEl(h.host.tree)).not.toBeNull();
   });
 
-  it('Android boot renders NO PiP control — the decorative affordance is gone', async () => {
+  it('Android boot renders the PiP control too — the native arms now exist', async () => {
     (RNPlatform as unknown as { OS: 'ios' | 'android' }).OS = 'android';
     const h = await bootDirectPlay();
-    expect(pipEl(h.host.tree)).toBeNull();
+    expect(pipEl(h.host.tree)).not.toBeNull();
     // The rest of the top cluster still renders (this is a gate, not a wipe).
     expect(findEl(h.host.tree, (el) => el.props.accessibilityLabel === 'Close player')).not.toBeNull();
   });

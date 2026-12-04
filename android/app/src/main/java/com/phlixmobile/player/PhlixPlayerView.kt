@@ -3,6 +3,7 @@ package com.phlixmobile.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Rational
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 // M-MOBILE-14 (review mobile__crossfe): migrated from the ARCHIVED
@@ -26,6 +27,8 @@ import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.uimanager.events.RCTEventEmitter
+import com.phlixmobile.MainActivity
+import kotlin.math.roundToInt
 
 // S-native-20 (finding mobile-native-037): Media3 error messages can embed the
 // failing media URI — and Phlix stream URLs are signed, so the `?exp=…&sig=…`
@@ -130,6 +133,16 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         }
 
         override fun onHostPause() {
+            // S-mobile-once-13 (finding mobile-once-031): entering PiP pauses
+            // the ACTIVITY (the floating window shows the same surface), and
+            // RN delivers onHostPause for it — the raw M14 pause would silence
+            // the window the moment it appeared. While the PiP window is up
+            // the pause is deferred; BOTH exit edges pause explicitly instead
+            // (stopPiP below, and the user-✕ path via
+            // MainActivity.onPictureInPictureModeChanged), so the M14 posture
+            // — no audio bed behind a closed app — still holds.
+            val activity = (context as? ReactContext)?.currentActivity
+            if (activity is MainActivity && activity.isPhlixPictureInPictureActive) return
             player?.pause()
         }
 
@@ -395,6 +408,59 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     }
 
     fun pause() {
+        player?.pause()
+    }
+
+    /**
+     * S-mobile-once-13 (finding mobile-once-031): Android PiP entry — mirror
+     * of iOS startPiP (PhlixPlayerView.swift, which guards
+     * isPictureInPictureSupported). The aspect ratio follows the video size
+     * (pixelWidthHeightRatio corrects anamorphic sources); 16:9 is the honest
+     * fallback while no video size is known yet. The JS side never throws on
+     * unsupported devices — MainActivity.enterPhlixPictureInPicture declines
+     * with false (pre-API 26 / no PiP feature), same posture as iOS.
+     * E3-native UNTESTED: floating-window behavior has not run on a device in
+     * this venue; Kotlin compile is CI-gated (Build Android). The dispatch
+     * grammar and bridge surface are pinned by
+     * src/screens/__tests__/NativeAudioSelectionBoundary.test.ts.
+     */
+    fun startPiP() {
+        val activity = (context as? ReactContext)?.currentActivity as? MainActivity ?: return
+        val videoSize = player?.videoSize
+        val aspect = if (videoSize != null && videoSize.width > 0 && videoSize.height > 0) {
+            Rational(
+                (videoSize.width * videoSize.pixelWidthHeightRatio).roundToInt(),
+                videoSize.height,
+            )
+        } else {
+            Rational(16, 9)
+        }
+        activity.enterPhlixPictureInPicture(aspect, this)
+    }
+
+    /**
+     * S-mobile-once-13: iOS stopPiP parity (PhlixPlayerView.swift:354-363
+     * closes the floating window). moveTaskToBack dismisses the PiP window on
+     * every supported API level; playback pauses HERE because a backgrounded
+     * PiP host gets no fresh onHostPause (the activity was already paused when
+     * it started floating — see MainActivity.onPictureInPictureModeChanged for
+     * the user-✕ edge). The real stop surfaces 'pause' through
+     * onIsPlayingChanged, so the JS UI and notification mirror stay in sync
+     * (M14 grammar, native-026 law).
+     */
+    fun stopPiP() {
+        val activity = (context as? ReactContext)?.currentActivity as? MainActivity ?: return
+        activity.exitPhlixPictureInPicture()
+        player?.pause()
+    }
+
+    /**
+     * S-mobile-once-13: called by MainActivity when the user dismisses the
+     * floating window (onPictureInPictureModeChanged false — no RN lifecycle
+     * event accompanies that edge). Same posture as stopPiP(): pause loudly
+     * synced via the player listener.
+     */
+    fun onPhlixPictureInPictureDismissed() {
         player?.pause()
     }
 

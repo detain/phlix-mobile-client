@@ -230,10 +230,10 @@ const SpeedMenu: React.FC<{
  *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 8 reactTag:-routed
  *    commands (play/pause/seekTo/setVolume/setMuted/setPlaybackRate/
  *    startPiP/stopPiP — names unified with Android; setPlaybackRate joins
- *    the shared set at S-mobile-once-12; startPiP/stopPiP iOS-only) —
+ *    the shared set at S-mobile-once-12 and the PiP pair at S-mobile-once-13) —
  *    `ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m`, no
  *    `selectMediaOption`/`AVAudioMediaSelectionOption` anywhere in the pod.
- *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate
+ *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|startPiP|stopPiP
  *    — `android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt`.
  * Inventing a native method is out of bounds; the refusal is stated visibly at
  * the picker instead. `src/screens/__tests__/NativeAudioSelectionBoundary.test.ts`
@@ -1844,14 +1844,18 @@ const PlayerScreen: React.FC = () => {
               )}
 
               {/* P3-S4: Picture-in-Picture button. M-MOBILE-02 (review
-                  mobile__casualgamer): Android's native receiveCommand
-                  implements only play|pause|seekTo|setVolume|setMuted|setPlaybackRate
-                  (PhlixPlayerViewManager.kt) — a tap here dispatched a
-                  command no branch matched, so the control was decorative
-                  there. It is now iOS-only, where PiP genuinely exists
-                  (PhlixPlayerView.swift); the README discloses the Android
-                  background/MediaSession gap as feature-scale. */}
-              {Platform.OS === 'ios' && (
+                  mobile__casualgamer) once hid this on Android because its
+                  native receiveCommand had no PiP branch — a tap there
+                  dispatched a command nothing matched, making the control
+                  decorative. S-mobile-once-13 (finding mobile-once-031)
+                  shipped the real Android arms (receiveCommand startPiP/
+                  stopPiP -> PhlixPlayerView -> MainActivity.
+                  enterPhlixPictureInPicture + the manifest
+                  supportsPictureInPicture declaration), so the control now
+                  renders on BOTH platforms where PiP genuinely exists. The
+                  Android background/MediaSession story stays feature-scale
+                  and is disclosed in the README. */}
+              {(Platform.OS === 'ios' || Platform.OS === 'android') && (
                 <TouchableOpacity
                   style={styles.syncPlayButton}
                   onPress={handleStartPiP}

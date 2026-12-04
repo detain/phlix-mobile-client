@@ -95,6 +95,12 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setPlaybackRate(args.getDouble(0))
                 }
             }
+            // S-mobile-once-13 (finding mobile-once-031): PiP arms — iOS
+            // PhlixPlayerViewManager.m startPiP/stopPiP parity (no args cross
+            // the bridge; the view resolves the activity itself). Declared
+            // side: MainActivity + the manifest supportsPictureInPicture pin.
+            "startPiP" -> view.startPiP()
+            "stopPiP" -> view.stopPiP()
         }
     }
 
