@@ -16,6 +16,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { useAuthStore } from './stores/useAuthStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useHubStore } from './store/hubStore';
+import { useStatusBarBarStyle } from './theme/useTheme';
 import { initDeviceIdentity } from './api/deviceIdentity';
 import { startHubRelayConsumer, stopHubRelayConsumer } from './syncplay/HubRelayConsumer';
 import { syncPlayService } from './syncplay/SyncPlayService';
@@ -35,6 +36,11 @@ if (__DEV__) {
 const App: React.FC = () => {
   const checkAuth = useAuthStore((state) => state.checkAuth);
   const loadSettings = useSettingsStore((state) => state.loadSettings);
+  // S-mobile-once-38b: the root chrome door follows the live theme's contrast
+  // rule; the boot slot resolves to the old static 'light-content' posture
+  // byte-for-byte. (RN 0.88 StatusBar tracks only barStyle/hidden — the
+  // themed shell itself reaches pixels through each screen's View.)
+  const statusBarStyle = useStatusBarBarStyle();
 
   useEffect(() => {
     // Initialize app
@@ -140,7 +146,7 @@ const App: React.FC = () => {
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
-        <StatusBar barStyle="light-content" />
+        <StatusBar barStyle={statusBarStyle} />
         {/* M-MOBILE-71 (review mobile__devops Major 19): render-phase crashes
             report to the device log and show a recoverable card instead of
             the white screen / silent exit the release build used to have. */}

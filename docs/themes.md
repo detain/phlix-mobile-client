@@ -57,10 +57,29 @@ The mapping lives in `src/theme/serverTheme.ts` (the law, with its pins in
   next account's effective-theme read replaces it.
 - The `dark` flag follows the server gallery field when it is a real boolean,
   otherwise built-ins (`daylight` is the only light one), otherwise dark.
-  It is exposed for chrome consumers (e.g. a future dynamic `StatusBar`); the
-  status-bar wiring itself is the S-mobile-once-38b follow-up step.
 - Wire ids only: the picker always sends the theme `id`, never the display
   `name` (the console client's proven id-vs-name law).
-- Palette consumers currently on the static `colors` token object are
-  untouched by design — the mapped palette is exposed through the store for
-  incremental adoption.
+
+## Chrome wiring (S-mobile-once-38b)
+
+- React Native 0.88's `StatusBar` keeps a DECLARATIVE props stack (each
+  mounted `<StatusBar>` pushes on mount, pops on unmount) and tracks only
+  `barStyle`/`hidden` — the legacy Android `backgroundColor`/`translucent`
+  props were removed from the component and its stack entirely, and the
+  imperative `set*` methods are documented as overridden by any later
+  mount/unmount. There is therefore no single-site imperative trick: the
+  theme must flow through the app's two declared doors.
+- Those doors now consume `src/theme/useTheme.ts`: `App.tsx` (root) and
+  `SafeContainer.tsx` (per-screen, 228 call sites) declare
+  `barStyle = barStyleForShell(serverThemeDark)` live — dark shells
+  (Nocturne/Midnight/every plugin by default) keep `light-content` icons,
+  Daylight flips to `dark-content`. At boot the store defaults reproduce the
+  pre-38b static `barStyle="light-content"` posture byte-for-byte (pinned).
+- The themed shell itself reaches pixels through the mounted View:
+  SafeContainer's default `backgroundColor` is now the live palette's
+  `appBackground` (boot `#0f0f1a`, identical to the old literal; an explicit
+  caller color still wins). `PlayerScreen`'s own `<StatusBar hidden />` is
+  fullscreen intent, not chrome theming, and stays untouched.
+- Palette consumers still on the static `colors` token object are untouched
+  by design — new doors read `useThemePalette()` and app surfaces adopt it
+  incrementally file-by-file (the MW-123 hex ratchet drives conversion).

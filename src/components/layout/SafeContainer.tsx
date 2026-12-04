@@ -9,6 +9,7 @@
 import React from 'react';
 import { View, StyleSheet, StatusBar, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useStatusBarBarStyle, useThemeShellColor } from '../../theme/useTheme';
 
 interface SafeContainerProps {
   children: React.ReactNode;
@@ -28,11 +29,20 @@ export const STACK_EDGES: ('top' | 'bottom')[] = ['top', 'bottom'];
 
 export const SafeContainer: React.FC<SafeContainerProps> = ({
   children,
-  backgroundColor = '#0f0f1a',
+  backgroundColor,
   edges = ['top'],
 }) => {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
+  // S-mobile-once-38b: the unpass-through shell now comes from the live
+  // theme palette (the boot value is byte-identical to the old '#0f0f1a'
+  // default) and this per-screen StatusBar door declares the theme's contrast
+  // rule (RN 0.88 removed the StatusBar backgroundColor prop entirely — the
+  // shell paints through this View, the bar keeps the platform background).
+  // A caller that passes an explicit background still wins the shell.
+  const barStyle = useStatusBarBarStyle();
+  const paletteShell = useThemeShellColor();
+  const shellColor = backgroundColor ?? paletteShell;
   // MOB-54: in landscape the notch/cutout moves to a horizontal edge, so
   // left/right insets apply even when the caller did not list those edges.
   const isLandscape = width > height;
@@ -45,8 +55,8 @@ export const SafeContainer: React.FC<SafeContainerProps> = ({
   };
 
   return (
-    <View style={[styles.container, { backgroundColor }, paddingStyle]}>
-      <StatusBar barStyle="light-content" />
+    <View style={[styles.container, { backgroundColor: shellColor }, paddingStyle]}>
+      <StatusBar barStyle={barStyle} />
       {children}
     </View>
   );
