@@ -1,0 +1,8 @@
+{
+  "syncplay.notice.joined": "{member} joined",
+  "syncplay.notice.left": "{member} left",
+  "syncplay.notice.host_changed": "{host} is now the host",
+  "syncplay.notice.host_changed_unknown": "Host changed",
+  "syncplay.notice.queue_updated": "Queue updated — {queue_summary} — next: {next_title}",
+  "errors.server_unreachable_stem": "Can't reach your Phlix server. Check that it's running and that this device is on the same network."
+}

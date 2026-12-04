@@ -1,0 +1,8 @@
+[
+  "errors.server_unreachable_stem",
+  "syncplay.notice.host_changed",
+  "syncplay.notice.host_changed_unknown",
+  "syncplay.notice.joined",
+  "syncplay.notice.left",
+  "syncplay.notice.queue_updated"
+]

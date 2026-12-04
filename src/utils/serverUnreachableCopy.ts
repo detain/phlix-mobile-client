@@ -6,6 +6,7 @@
  */
 
 // src/utils/serverUnreachableCopy.ts
+import { t } from '../i18n';
 //
 // MOB-35: the "can't reach your server" checklist used to be typed twice —
 // once in `api/client.ts` (transport-error lane) and once in
@@ -24,6 +25,11 @@
 //     Settings server card is display-only, so the honest recovery for a
 //     changed address is sign out → sign in at the new address.
 
-/** Shared first two sentences of every server-unreachable message. */
-export const SERVER_UNREACHABLE_STEM =
-  "Can't reach your Phlix server. Check that it's running and that this device is on the same network.";
+/**
+ * Shared first two sentences of every server-unreachable message. The bytes
+ * live in the i18n catalog (src/i18n/lang/en.json) behind the single `t`
+ * resolver — [S-ui-04] put this file on the grow-only pinned list, so raw
+ * display prose may never return here. Rendered bytes are unchanged; the MOB-35
+ * drift-guard test pins them.
+ */
+export const SERVER_UNREACHABLE_STEM: string = t('errors.server_unreachable_stem');

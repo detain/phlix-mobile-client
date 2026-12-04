@@ -7,6 +7,7 @@
 
 // src/screens/syncplayNoticeCopy.ts
 import { pluralize } from '../utils/formatters';
+import { t } from '../i18n';
 
 /**
  * S-ui-26 (phlix-mobile-ui-009): the SyncPlay notice rail's copy is ONE full
@@ -15,13 +16,18 @@ import { pluralize } from '../utils/formatters';
  * one-item queue as '1 items'. The visible sentences stay byte-identical
  * except where the naive rule was demonstrably wrong (the '1 items' fix rides
  * pluralize).
+ *
+ * S-ui-04: the sentences now live in the i18n catalog
+ * (src/i18n/lang/en.json) behind the single `t` resolver — this file is on the
+ * grow-only pinned list, so no raw display prose may return to it. The
+ * rendered bytes are unchanged; syncplayNoticeCopy.test.ts pins them.
  */
-export const memberJoinedNotice = (name: string): string => `${name} joined`;
+export const memberJoinedNotice = (name: string): string => t('syncplay.notice.joined', { member: name });
 
-export const memberLeftNotice = (name: string): string => `${name} left`;
+export const memberLeftNotice = (name: string): string => t('syncplay.notice.left', { member: name });
 
 export const hostChangedNotice = (hostName: string | null): string =>
-  hostName ? `${hostName} is now the host` : 'Host changed';
+  hostName ? t('syncplay.notice.host_changed', { host: hostName }) : t('syncplay.notice.host_changed_unknown');
 
 export const queueUpdatedNotice = (size: number, nextLabel: string): string =>
-  `Queue updated — ${pluralize(size, 'item')} — next: ${nextLabel}`;
+  t('syncplay.notice.queue_updated', { queue_summary: pluralize(size, 'item'), next_title: nextLabel });
