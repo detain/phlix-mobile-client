@@ -76,12 +76,18 @@ describe('i18n foundation (S-ui-04)', () => {
     );
   });
 
-  it('the pinned list stays grow-only: every entry exists and routes through t()', () => {
+  it('the pinned list is pinned to its artifact by exact set equality — grow-only is machine-enforced', () => {
     const src = fs.readFileSync(checker, 'utf8');
     const match = /const PINNED_FILES = \[([\s\S]*?)\];/.exec(src);
     expect(match).not.toBeNull();
     const files = [...match![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-    expect(files.length).toBeGreaterThanOrEqual(2);
+    const artifact = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'src', 'i18n', 'pinned-files.json'), 'utf8'),
+    ) as string[];
+    // Dropping an entry from the checker list reddens this test (and the
+    // spawned checker above) — the pin is an exact set, not a floor, so
+    // de-protecting a converted module is a deliberate act, never an accident.
+    expect(artifact).toEqual([...files].sort());
     for (const rel of files) {
       const abs = path.join(repoRoot, rel);
       expect(fs.existsSync(abs)).toBe(true);

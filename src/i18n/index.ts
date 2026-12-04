@@ -18,7 +18,7 @@
 //
 // WHAT THIS LAYER IS: one keyed message table (`src/i18n/lang/<locale>.json`,
 // `en` is the source of truth) behind ONE resolver (`t`), plus a grow-only
-// pinned-file list that scripts/check-i18n-catalogs.php enforces. Call sites
+// pinned-file list that scripts/check-i18n-catalogs.mjs enforces. Call sites
 // address sentences by key; the catalog owns the bytes. The ratchet law is the
 // console's: converted files join the pinned list and can never re-acquire raw
 // display prose — new files join by converting, never by being born raw (same

@@ -21,16 +21,23 @@
  *     (sorted). Re-growing it is a deliberate act:
  *     `node scripts/check-i18n-catalogs.mjs --write-keys`.
  *  4. The pinned-file list below is the pin (grow-only, console doctrine:
- *     files join by converting, never by being born raw). Pinned files may
+ *     files join by converting, never by being born raw) and must match its
+ *     checked-in artifact src/i18n/pinned-files.json exactly — the same law
+ *     rule 3 enforces for the key list, so monotone growth is machine-
+ *     enforced: dropping an entry reddens CI until the artifact is re-grown
+ *     by a deliberate act (`--write-pinned`) instead of silently
+ *     de-protecting a converted module.
+ *     Pinned files may
  *     not contain raw display prose — string literals, template spans, or
  *     JSX text with letters and a space — except: t() call keys, module
  *     specifiers (imports/exports/require), and known-technical values.
  *     Every t('key') used anywhere under src/ must exist in the en catalog.
  *
  * Usage:
- *   node scripts/check-i18n-catalogs.mjs               # check everything
- *   node scripts/check-i18n-catalogs.mjs --write-keys  # rewrite the pin
- *   node scripts/check-i18n-catalogs.mjs --self-test   # prove the teeth
+ *   node scripts/check-i18n-catalogs.mjs                 # check everything
+ *   node scripts/check-i18n-catalogs.mjs --write-keys    # rewrite the key pin
+ *   node scripts/check-i18n-catalogs.mjs --write-pinned  # rewrite the file pin
+ *   node scripts/check-i18n-catalogs.mjs --self-test     # prove the teeth
  *
  * Exits 0 when clean, 1 on any drift or hardcoded prose.
  *
@@ -50,10 +57,14 @@ const ts = require('typescript');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LANG_DIR = path.join(ROOT, 'src', 'i18n', 'lang');
 const KEYS_PIN = path.join(ROOT, 'src', 'i18n', 'keys.json');
+const PINNED_PIN = path.join(ROOT, 'src', 'i18n', 'pinned-files.json');
 const CATALOG_FILE_RE = /^([a-z0-9-]+)\.json$/;
 
 // The pinned files (fully catalog-backed modules). Console precedent: this
-// list IS the pin — new files join by converting, never by being born raw.
+// list IS the pin — new files join by converting, never by being born raw —
+// and, like keys.json for the catalog, it is machine-checked against its
+// checked-in artifact src/i18n/pinned-files.json so a dropped entry reddens
+// CI instead of silently de-protecting a converted module.
 // [S-ui-04] seeded the list with the two sentence-template modules that
 // S-ui-05/S-ui-26 settled into whole-sentence copy first.
 const PINNED_FILES = [
@@ -250,6 +261,21 @@ const runChecks = () => {
     }
   }
 
+  const expectedPinned = [...PINNED_FILES].sort();
+  if (!fs.existsSync(PINNED_PIN)) {
+    errors.push('src/i18n/pinned-files.json pin missing — run: node scripts/check-i18n-catalogs.mjs --write-pinned');
+  } else {
+    let pinnedList = null;
+    try {
+      pinnedList = JSON.parse(fs.readFileSync(PINNED_PIN, 'utf8'));
+    } catch (error) {
+      errors.push(`src/i18n/pinned-files.json unreadable: ${error.message}`);
+    }
+    if (Array.isArray(pinnedList) && [...pinnedList].sort().join('\n') !== expectedPinned.join('\n')) {
+      errors.push('src/i18n/pinned-files.json does not match the checker PINNED_FILES list — grow the list deliberately (edit the script, then --write-pinned and review the diff)');
+    }
+  }
+
   const usedKeys = new Set();
   for (const rel of PINNED_FILES) {
     const abs = path.join(ROOT, rel);
@@ -298,6 +324,13 @@ const writeKeys = () => {
   process.stdout.write(`wrote src/i18n/keys.json (${keys.length} keys)\n`);
 };
 
+/** Deliberate regrow of the pinned-file artifact after growing PINNED_FILES above. */
+const writePinned = () => {
+  const files = [...PINNED_FILES].sort();
+  fs.writeFileSync(PINNED_PIN, `${JSON.stringify(files, null, 2)}\n`, 'utf8');
+  process.stdout.write(`wrote src/i18n/pinned-files.json (${files.length} files)\n`);
+};
+
 /**
  * Convict planted raw prose and pass planted clean code through the same
  * scan path CI runs. A detector that only ever sees clean fixtures proves
@@ -341,6 +374,8 @@ const selfTest = () => {
 const args = process.argv.slice(2);
 if (args.includes('--write-keys')) {
   writeKeys();
+} else if (args.includes('--write-pinned')) {
+  writePinned();
 } else if (args.includes('--self-test')) {
   selfTest();
 } else {
