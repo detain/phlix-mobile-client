@@ -32,6 +32,12 @@ import { secureStorage } from '../services/SecureStorage';
 import { notificationService } from '../services/NotificationService';
 import { adminManager } from '../api/AdminManager';
 import { userManager } from '../api/UserManager';
+import { themeManager, type ServerTheme } from '../api/ThemeManager';
+import {
+  resolveMobileTheme,
+  themeDisplayName,
+  themePickerOptions,
+} from '../theme/serverTheme';
 import type { AuthSession } from '../types/media';
 import { serverCardLabel, DEFAULT_SERVER_HOST, isLiveTvEnabled, RELAY_MODE_LABEL } from '../utils/serverLabel';
 
@@ -98,6 +104,9 @@ const SettingsScreen: React.FC = () => {
     setDefaultAudioLanguage,
     defaultSubtitleLanguage,
     setDefaultSubtitleLanguage,
+    serverTheme,
+    serverThemeNote,
+    setServerThemeState,
   } = useSettingsStore(
     useShallow((state) => ({
       autoplay: state.autoplay,
@@ -118,6 +127,9 @@ const SettingsScreen: React.FC = () => {
       setDefaultAudioLanguage: state.setDefaultAudioLanguage,
       defaultSubtitleLanguage: state.defaultSubtitleLanguage,
       setDefaultSubtitleLanguage: state.setDefaultSubtitleLanguage,
+      serverTheme: state.serverTheme,
+      serverThemeNote: state.serverThemeNote,
+      setServerThemeState: state.setServerThemeState,
     }))
   );
 
@@ -179,6 +191,10 @@ const SettingsScreen: React.FC = () => {
   const [showAudioLanguagePicker, setShowAudioLanguagePicker] = useState(false);
   const [showSubtitleLanguagePicker, setShowSubtitleLanguagePicker] =
     useState(false);
+  // S-mobile-once-38: theme picker sheet + the theme gallery backing its
+  // labels and plugin options.
+  const [showThemePicker, setShowThemePicker] = useState(false);
+  const [themeGallery, setThemeGallery] = useState<ServerTheme[]>([]);
   // S-mobile-once-36 priority 4: /auth/sessions list + revoke sheet.
   const [showSessions, setShowSessions] = useState(false);
   const [sessions, setSessions] = useState<AuthSession[]>([]);
@@ -213,6 +229,29 @@ const SettingsScreen: React.FC = () => {
     };
   }, [user, setDefaultAudioLanguage, setDefaultSubtitleLanguage]);
 
+  // S-mobile-once-38: the theme gallery is the same authenticated door as the
+  // language settings (GET /themes lives server-side in the AuthMiddleware
+  // group), so its fetch is gated on `user` like the reads above. Best-effort
+  // by the same law: a hub deployment answers 404 and the picker degrades to
+  // the built-in options (which-render law: src/theme/serverTheme.ts).
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+    let alive = true;
+    themeManager
+      .listThemes()
+      .then((gallery) => {
+        if (alive) {
+          setThemeGallery(gallery);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [user]);
+
   // S-mobile-once-36 priority 5: writing a language optimistically mirrors
   // it locally, then PUTs the single whitelisted key. A rejected write
   // reverts the mirror — the UI never lies about what the server holds.
@@ -236,6 +275,38 @@ const SettingsScreen: React.FC = () => {
       Alert.alert(
         'Settings Failed',
         apiErrorMessage(err, 'Could not save the language preference.')
+      );
+    });
+  };
+
+  // S-mobile-once-38: the theme row writes through the SAME door as the
+  // language rows (optimistic mirror, single-key PUT of the whitelisted
+  // `theme` key, revert + Alert on rejection) — plus the one difference the
+  // feature demands: the mirror is the whole resolved bundle (id + palette +
+  // note + dark) in ONE store update, so a torn half-applied repaint is
+  // impossible.
+  const applyThemeChoice = (themeId: string) => {
+    if (themeId === serverTheme) {
+      return;
+    }
+    const previous = resolveMobileTheme(serverTheme, themeGallery);
+    const next = resolveMobileTheme(themeId, themeGallery);
+    setServerThemeState({
+      serverTheme: themeId,
+      themePalette: next.palette,
+      serverThemeNote: next.note,
+      serverThemeDark: next.dark,
+    });
+    userManager.updateSettings({ theme: themeId }).catch((err) => {
+      setServerThemeState({
+        serverTheme,
+        themePalette: previous.palette,
+        serverThemeNote: previous.note,
+        serverThemeDark: previous.dark,
+      });
+      Alert.alert(
+        'Settings Failed',
+        apiErrorMessage(err, 'Could not save the theme preference.')
       );
     });
   };
@@ -538,6 +609,67 @@ const SettingsScreen: React.FC = () => {
       </Modal>
     );
   };
+
+  // S-mobile-once-38: the theme sheet reuses the language sheets' shape
+  // verbatim (guarded children, check-mark on the current id, one write door
+  // through applyThemeChoice). Options = built-ins ∪ gallery (deduped).
+  const themeRowValue = themeDisplayName(serverTheme, themeGallery);
+
+  const renderThemePicker = (visible: boolean, hide: () => void) => (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={hide}
+    >
+      {visible && (
+        <TouchableOpacity
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={hide}
+        >
+          <ModalSheet>
+            <View
+              style={styles.hubSignInModal}
+              onStartShouldSetResponder={() => true}
+            >
+              <Text style={styles.hubSignInTitle}>Theme</Text>
+              {themePickerOptions(themeGallery).map((option) => (
+                <TouchableOpacity
+                  key={option.id}
+                  style={styles.qualityOptionRow}
+                  accessibilityLabel={`theme-${option.id}`}
+                  onPress={() => {
+                    applyThemeChoice(option.id);
+                    hide();
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.qualityOptionText,
+                      option.id === serverTheme && styles.qualityOptionActive,
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                  {option.id === serverTheme && (
+                    <Text style={styles.qualityOptionActive}>✓</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity
+                style={styles.hubCancelButton}
+                accessibilityLabel="theme-cancel"
+                onPress={hide}
+              >
+                <Text style={styles.hubCancelButtonText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </ModalSheet>
+        </TouchableOpacity>
+      )}
+    </Modal>
+  );
 
   return (
     <SafeContainer>
@@ -928,6 +1060,33 @@ const SettingsScreen: React.FC = () => {
           </View>
         </View>
 
+        {/* Appearance Section — S-mobile-once-38 (finding phlix-mobile-once-038):
+            first real theme surface on mobile. Gated on `user`: the server
+            reads/writes are authenticated doors (GET /themes AuthMiddleware,
+            PUT /users/me/settings likewise) — guests see no theme row, same
+            law as the language rows above. The disclosure note renders when
+            the persisted id names a theme this server no longer has. */}
+        {user && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Appearance</Text>
+            <View style={styles.card}>
+              {renderSettingRow(
+                'Theme',
+                <View style={styles.activeServerInfo}>
+                  <Text style={styles.activeServerName}>{themeRowValue}</Text>
+                  <Text style={styles.chevron}>›</Text>
+                </View>,
+                () => setShowThemePicker(true)
+              )}
+              {serverThemeNote !== null && (
+                <Text style={styles.hubSignInHint} accessibilityLabel="theme-fallback-note">
+                  {serverThemeNote}
+                </Text>
+              )}
+            </View>
+          </View>
+        )}
+
         {/* Downloads Section — M3 (deferred lane). The ORIGINAL era of this
             row was theater (M-MOBILE-01: no network API existed to read);
             with netinfo in the lock the gate is real — DownloadService holds
@@ -1209,6 +1368,10 @@ const SettingsScreen: React.FC = () => {
         showSubtitleLanguagePicker,
         () => setShowSubtitleLanguagePicker(false)
       )}
+
+      {/* S-mobile-once-38: theme picker sheet — same shape as the language
+          sheets above; options = built-ins ∪ gallery. */}
+      {renderThemePicker(showThemePicker, () => setShowThemePicker(false))}
 
       {/* S-mobile-once-36 (priority 4): token-session list + revoke. Revoke is
           never offered for the CURRENT session — killing your own session from

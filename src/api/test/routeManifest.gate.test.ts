@@ -194,6 +194,11 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // POST /syncplay/groups/{id}/leave, NOT DELETE (an old mobile revision
   // called DELETE and failed).
   'src/api/SyncPlayManager.ts': 3,
+  // +1 2026-12-05 S-mobile-once-38: the theme gallery leg — GET /themes from
+  // ThemeManager.listThemes(), tuple-exact against the vendored manifest
+  // (server AuthMiddleware group); rotated from the gate's own measured red,
+  // per this file's rotation ritual.
+  'src/api/ThemeManager.ts': 1,
   'src/api/TranscodeManager.ts': 2,
   'src/api/UserManager.ts': 12,
   'src/api/WebAuthnManager.ts': 6,

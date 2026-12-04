@@ -18,6 +18,7 @@ import { syncPlayService } from '../syncplay/SyncPlayService';
 // same idiom SyncPlayService.ts uses for the reverse (store) edge.
 import { secureStorage } from '../services/SecureStorage';
 import { useSettingsStore } from './useSettingsStore';
+import { themeManager } from '../api/ThemeManager';
 import { useConnectionSecurityStore } from './useConnectionSecurityStore';
 import { hostOf } from '../utils/serverHost';
 import { resetServerScopedState } from '../store/serverScope';
@@ -116,6 +117,10 @@ function runSignOutTeardown(): void {
   }
   useConnectionSecurityStore.getState().resetLanes();
   resetServerScopedState();
+  // S-mobile-once-38: an account swap also drops the previous account's
+  // LIVE theme paint (the serverTheme id mirror stays — device-global like
+  // serverUrl; the next verified boot/login re-applies the new authority).
+  useSettingsStore.getState().resetServerThemeLive();
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -145,6 +150,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         isAuthenticated: true,
         isLoading: false,
       });
+      // S-mobile-once-38 (finding phlix-mobile-once-038): the effective theme
+      // is applied AT LOGIN — fire-and-forget by the same law as the vault
+      // wipe in checkAuth's catch: a slow or unreachable /users/me/settings
+      // read must never gate post-sign-in navigation, and applyEffectiveTheme
+      // owns its failures (never rejects, degrades to the boot palette).
+      // eslint-disable-next-line no-void -- intentional fire-and-forget (theme door)
+      void themeManager.applyEffectiveTheme();
     } catch (error) {
       // Surface the server's contract error (`{ error, code }` body), not the
       // axios transport string (audit M2).
@@ -253,6 +265,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         });
         // Non-fatal: on failure the user stays non-admin until a verified read.
         await get().refreshMe();
+        // S-mobile-once-38: the restored-session arm of "effective theme
+        // applied at login" — a cold boot that finds a live vault lands here,
+        // and this is the ONLY door that repaints it. Same never-gates-boot
+        // law as the login arm above.
+        // eslint-disable-next-line no-void -- intentional fire-and-forget (theme door)
+        void themeManager.applyEffectiveTheme();
       } else {
         set({ isAuthenticated: false, isLoading: false });
       }

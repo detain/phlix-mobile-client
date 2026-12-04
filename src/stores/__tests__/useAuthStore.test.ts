@@ -106,6 +106,8 @@ describe('useAuthStore', () => {
     });
     mockedSettingsStore.getState = jest.fn(() => ({
       setServerUrl: jest.fn(),
+      // S-mobile-once-38: logout teardown now drops the live theme paint too.
+      resetServerThemeLive: jest.fn(),
     })) as any;
   });
 
