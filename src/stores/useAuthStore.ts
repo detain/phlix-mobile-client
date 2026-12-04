@@ -10,7 +10,12 @@ import { create } from 'zustand';
 import { authManager, User, LoginResponse } from '../api/AuthManager';
 import { apiErrorMessage, onAuthInvalidated } from '../api/client';
 import { syncPlayService } from '../syncplay/SyncPlayService';
-import { notificationService } from '../services/NotificationService';
+// S-native-22 (finding phlix-mobile-native-024): the top-level
+// `notificationService` import lived here and pulled the notification module
+// (and, under the old eager constructor, its notifee bridge work) into this
+// store's boot graph. The teardown body below needs the singleton only at the
+// moment a sign-out actually runs, so it is an inline require there now — the
+// same idiom SyncPlayService.ts uses for the reverse (store) edge.
 import { secureStorage } from '../services/SecureStorage';
 import { useSettingsStore } from './useSettingsStore';
 import { useConnectionSecurityStore } from './useConnectionSecurityStore';
@@ -96,6 +101,15 @@ function runSignOutTeardown(): void {
     // A dead socket tearing down twice is fine; never block sign-out.
   }
   try {
+    // S-native-22 (finding phlix-mobile-native-024): required HERE, at the
+    // first moment sign-out actually wants it, instead of via a top-level
+    // import that pulled the notification module into the store's boot
+    // graph. Synchronous require preserves the leg's original position in
+    // the teardown order (M-MOBILE-53b/c law: both dismissal legs precede
+    // the async wipe and are best-effort) — a module that cannot even
+    // evaluate lands in the same catch the old code already had.
+    const { notificationService } =
+      require('../services/NotificationService') as typeof import('../services/NotificationService');
     notificationService.cancelAll();
   } catch {
     // Notification platform may be unavailable (e.g. tests) — best-effort.

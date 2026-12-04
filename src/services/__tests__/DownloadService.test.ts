@@ -374,7 +374,12 @@ describe('DownloadService', () => {
 
   describe('native event-emitter subscription', () => {
     it('subscribes to all 4 event names when the module is present', () => {
-      const { emitter } = loadService({ withNative: true });
+      // S-native-22 (finding phlix-mobile-native-024): subscription moved from
+      // import time to ensureStarted() — arm the service, then read the
+      // registrations. The lazy half of this law is pinned separately in the
+      // 'lazy boot law' block below.
+      const { service, emitter } = loadService({ withNative: true });
+      service.ensureStarted();
       const names = emitter.addListener.mock.calls.map((c) => c[0]);
       expect(names).toEqual(
         expect.arrayContaining([
@@ -402,7 +407,11 @@ describe('DownloadService', () => {
     });
 
     it('does not subscribe (no crash) when the module is absent', () => {
-      const { emitter } = loadService({ withNative: false });
+      // S-native-22: ensureStarted() is now the arm point — exercised here so
+      // the pin tests the GUARD in initNativeEvents (absent module), not just
+      // the absence of any call at all.
+      const { service, emitter } = loadService({ withNative: false });
+      service.ensureStarted();
       expect(emitter.addListener).not.toHaveBeenCalled();
     });
 
@@ -447,6 +456,61 @@ describe('DownloadService', () => {
       expect(swift).toContain('override func startObserving');
       expect(swift).toContain('override func stopObserving');
       expect(swift).toContain('guard hasListeners else { return }');
+    });
+  });
+
+  // S-native-22 (finding phlix-mobile-native-024): the IMPORT-TIME contract
+  // itself, under test. The service used to do all of its boot work in the
+  // constructor — requiring the module kicked the persisted-restore reads,
+  // registered the four native event listeners and armed the wifi-gate
+  // watchers before anyone ever USED the service. These pins hold the lazy
+  // law both ways: require = zero work; first public use = the full arm.
+  describe('lazy boot law (S-native-22)', () => {
+    // jest.spyOn is unusable on a zustand state fn here: setState merges copy
+    // the wrapper forward into later state objects, and mockRestore then leaves
+    // a reset zombie on the LIVE state (measured at gate run 1 — every later
+    // suite's boot kick read loadPersistedTasks() as undefined and crashed).
+    // The counter rides setState itself and is restored through that same
+    // channel, so nothing ever reaches the jest mock registry.
+    function armLoadCounter(): { count: () => number; restore: () => void } {
+      const original = useDownloadStore.getState().loadPersistedTasks;
+      let calls = 0;
+      useDownloadStore.setState({
+        loadPersistedTasks: (opts?: { requeueZombies?: boolean }) => {
+          calls += 1;
+          return original(opts);
+        },
+      });
+      return {
+        count: () => calls,
+        restore: () => useDownloadStore.setState({ loadPersistedTasks: original }),
+      };
+    }
+
+    it('importing the service registers no listeners and kicks no boot restore', () => {
+      const counter = armLoadCounter();
+      try {
+        const { emitter } = loadService({ withNative: true });
+        expect(emitter.addListener).not.toHaveBeenCalled();
+        expect(counter.count()).toBe(0);
+      } finally {
+        counter.restore();
+      }
+    });
+
+    it('the first public use arms the full boot (restore kick + subscriptions)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const counter = armLoadCounter();
+      try {
+        const { service, emitter } = loadService({ withNative: true });
+        await service.startDownload(makeItem({ id: 'lazy-1' }));
+        // Exactly one restore kick (ensureStarted's own guard, not the
+        // per-method backstop) and the full native event wiring, both now.
+        expect(counter.count()).toBe(1);
+        expect(emitter.addListener).toHaveBeenCalledTimes(4);
+      } finally {
+        counter.restore();
+      }
     });
   });
 
@@ -923,6 +987,10 @@ describe('DownloadService', () => {
       );
 
       const { service, native } = loadService({ withNative: true });
+      // S-native-22: importing the service no longer kicks the boot restore —
+      // the deliberate arm does. The swept-zombie law pinned here is the same;
+      // only the trigger moves to the lazy-boot entry point.
+      service.ensureStarted();
       await flush();
 
       // The two zombies fill the cap of 2 and BOTH resume now; before this

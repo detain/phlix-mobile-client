@@ -45,7 +45,21 @@ class NotificationService {
   private newArrivalsBaselineEstablished = false;
   private newArrivalsHighWaterId: string | null = null;
 
-  constructor() {
+  /**
+   * S-native-22 (finding phlix-mobile-native-024): this used to be the
+   * CONSTRUCTOR (`void this.configure()`), so merely IMPORTING the module
+   * fired notifee bridge work — the Android channel round-trips and the
+   * foreground-event registration — at module-eval time, before first paint,
+   * on every cold start (the boot graph reaches this file through App →
+   * screens and through useAuthStore). The service now boots LAZILY: the
+   * mount effect in src/App.tsx starts it deliberately after render, and
+   * every public bridge method below calls ensureStarted() as a first-use
+   * backstop. configure() keeps its own idempotency guard, so repeated
+   * ensures are free. Teardown-only arms (cancelAll,
+   * cancelPlaybackNotification) and the pure resetNewArrivalsBaseline stay
+   * ungated: cancelling must never BOOT the subsystem it is tearing down.
+   */
+  ensureStarted(): void {
     void this.configure();
   }
 
@@ -119,6 +133,7 @@ class NotificationService {
 
   // Request notification permissions
   async requestPermissions(): Promise<boolean> {
+    this.ensureStarted();
     try {
       const settings = await notifee.requestPermission();
       // authorizationStatus >= 1 (AUTHORIZED / PROVISIONAL) means granted.
@@ -131,6 +146,7 @@ class NotificationService {
 
   // Local notification
   showLocalNotification(notification: LocalNotificationInput): void {
+    this.ensureStarted();
     void notifee.displayNotification({
       title: notification.title,
       body: notification.message,
@@ -160,6 +176,7 @@ class NotificationService {
   notifyRecentlyAdded(
     items: ReadonlyArray<{ id: string; name: string }>
   ): void {
+    this.ensureStarted();
     const newestId = items.length > 0 ? items[0].id : null;
 
     if (!this.newArrivalsBaselineEstablished) {
@@ -210,6 +227,9 @@ class NotificationService {
    * notifyRecentlyAdded above: rows that landed while notifications were OFF
    * are treated as history, never announced as a backlog summary — which is
    * exactly the documented "re-enabling RE-BASELINES silently" contract.
+   * Pure state: it touches no bridge, so — deliberately — it is NOT an
+   * ensureStarted() trigger (a Notifications-switch toggle must never boot
+   * the notification subsystem it is turning off).
    */
   resetNewArrivalsBaseline(): void {
     this.newArrivalsBaselineEstablished = false;
@@ -218,6 +238,7 @@ class NotificationService {
 
   // Playback notification (Android)
   showPlaybackNotification(title: string, isPlaying: boolean): void {
+    this.ensureStarted();
     void notifee.displayNotification({
       id: PLAYBACK_NOTIFICATION_ID,
       title,
@@ -267,14 +288,21 @@ class NotificationService {
 
   // Badges
   setBadgeCount(count: number): void {
+    this.ensureStarted();
     void notifee.setBadgeCount(count);
   }
 
-  // Cancel all notifications
+  // Cancel all notifications. Teardown arm — intentionally NOT an
+  // ensureStarted() trigger (see the lazy-boot note on ensureStarted;
+  // S-native-22 / finding phlix-mobile-native-024).
   cancelAll(): void {
     void notifee.cancelAllNotifications();
   }
 }
 
+// The tail instantiation is now CHEAP: with the constructor gone, `new
+// NotificationService()` performs zero bridge work — boot stays behind
+// ensureStarted() until App's mount effect or a first public use (S-native-22
+// / finding phlix-mobile-native-024).
 export const notificationService = new NotificationService();
 export default notificationService;

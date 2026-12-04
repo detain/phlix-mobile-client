@@ -180,10 +180,30 @@ class DownloadService {
   private queuePumpRunning = false;
   private queuePumpRerun = false;
   // S-data-01 (phlix-mobile-data-001 second leg) — pump kicks are inert
-  // until the constructor's cold-boot restore settles; see processQueue.
+  // until the boot restore settles; see ensureStarted/processQueue.
   private bootRestoreSettled = false;
+  // S-native-22 (finding phlix-mobile-native-024): boot legs used to run in
+  // the CONSTRUCTOR — importing this module kicked the persisted-restore
+  // AsyncStorage reads, the native event subscriptions and the wifi-gate
+  // watchers before first paint, on every cold start (the boot graph reaches
+  // this file through App → RootNavigator/screens). All of that now lives
+  // behind ensureStarted(); the singleton instantiation at the module tail is
+  // inert field-defaults only.
+  private started = false;
 
-  constructor() {
+  /**
+   * S-native-22 (finding phlix-mobile-native-024): start the service. The
+   * app's mount effect (src/App.tsx) calls this deliberately after render,
+   * and every public entry point calls it as a first-use backstop, so no
+   * caller can ever observe an inert service. Idempotent (own guard; the
+   * settle-latch and watcher arms below each run at most once).
+   */
+  ensureStarted(): void {
+    if (this.started) {
+      return;
+    }
+    this.started = true;
+
     // S-native-12 (finding mobile-native-011): loadPersistedTasks now sweeps
     // zombie 'downloading' rows to 'queued' at the restore boundary; pump once
     // the load settles so the revived rows re-issue without waiting for the
@@ -293,6 +313,7 @@ class DownloadService {
    * behavior); the string is shorthand for `{ quality }`.
    */
   async startDownload(item: MediaItem, options: DownloadOptions | string = {}): Promise<string> {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     const existingTask = Object.values(store.tasks).find(
       (t) => t.itemId === item.id && t.status !== 'completed' && t.status !== 'cancelled' && t.status !== 'failed'
@@ -307,6 +328,7 @@ class DownloadService {
   }
 
   pauseDownload(taskId: string): void {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     const task = store.tasks[taskId];
     if (!task || task.status !== 'downloading') {
@@ -324,6 +346,7 @@ class DownloadService {
   }
 
   resumeDownload(taskId: string): void {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     const task = store.tasks[taskId];
     if (!task || task.status !== 'paused') {
@@ -334,6 +357,7 @@ class DownloadService {
   }
 
   async cancelDownload(taskId: string): Promise<void> {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     const task = store.tasks[taskId];
     // S-data-01 (phlix-mobile-data-011) — cancel is not a delete path: a
@@ -370,36 +394,44 @@ class DownloadService {
   }
 
   retryDownload(taskId: string): void {
+    this.ensureStarted();
     useDownloadStore.getState().retryDownload(taskId);
     this.processQueue();
   }
 
   subscribe(callback: (task: DownloadTask) => void): () => void {
+    this.ensureStarted();
     this.listeners.add(callback);
     return () => this.listeners.delete(callback);
   }
 
   getAllDownloads(): DownloadTask[] {
+    this.ensureStarted();
     return Object.values(useDownloadStore.getState().tasks);
   }
 
   getCompletedDownloads(): DownloadTask[] {
+    this.ensureStarted();
     return useDownloadStore.getState().getCompletedDownloads();
   }
 
   getDownloadForItem(itemId: string): DownloadTask | undefined {
+    this.ensureStarted();
     return useDownloadStore.getState().getDownloadForItem(itemId);
   }
 
   isItemDownloaded(itemId: string): boolean {
+    this.ensureStarted();
     return useDownloadStore.getState().isItemDownloaded(itemId);
   }
 
   getItemLocalPath(itemId: string): string | null {
+    this.ensureStarted();
     return useDownloadStore.getState().getItemLocalPath(itemId);
   }
 
   async deleteDownload(taskId: string): Promise<void> {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     const task = store.tasks[taskId];
     // S-native-08 (phlix-mobile-native-013): the delete lane used to be
@@ -434,12 +466,16 @@ class DownloadService {
    * a state change during the network probe can never be swallowed.
    */
   processQueue(): void {
+    // S-native-22: public pump entry backstops the boot (already started via
+    // ensureStarted's settle-pump when that is what called here).
+    this.ensureStarted();
     // S-data-01 (phlix-mobile-data-001): a kick that arrived while the boot
     // restore was still in flight ran store-blind against the pre-reconciled
     // map (NetInfo fires once with the current state on subscribe, and the
     // unawaited load had not swept/restored yet). Kicks before settle are
-    // dropped because the constructor's own finally-pump re-runs the queue on
-    // the settled, zombie-downgraded, merge-safe store — nothing is stranded.
+    // dropped because the boot kick's own finally-pump (ensureStarted) re-runs
+    // the queue on the settled, zombie-downgraded, merge-safe store — nothing
+    // is stranded.
     if (!this.bootRestoreSettled) {
       return;
     }
@@ -619,6 +655,7 @@ class DownloadService {
   }
 
   handleNativeProgress(taskId: string, downloadedBytes: number, totalBytes: number): void {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     store.updateTaskProgress(taskId, downloadedBytes, totalBytes);
     this.resumeData.set(taskId, { downloadedBytes });
@@ -629,6 +666,7 @@ class DownloadService {
   }
 
   handleNativeComplete(taskId: string, localPath: string): void {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     store.updateTaskLocalPath(taskId, localPath);
     store.updateTaskStatus(taskId, 'completed');
@@ -664,6 +702,7 @@ class DownloadService {
   }
 
   handleNativeError(taskId: string, error: string): void {
+    this.ensureStarted();
     // MW-045: the user gets the mapped prose; the native/OS string stays
     // in the console for field diagnosis (it is never user-facing copy).
     // S-native-20 (finding mobile-native-037): "stays" means the URL-query
@@ -680,6 +719,7 @@ class DownloadService {
   }
 
   handleNativePaused(taskId: string, downloadedBytes: number): void {
+    this.ensureStarted();
     const store = useDownloadStore.getState();
     this.resumeData.set(taskId, { downloadedBytes });
     store.updateTaskStatus(taskId, 'paused');
@@ -692,5 +732,10 @@ class DownloadService {
   }
 }
 
+// The tail instantiation is now CHEAP: with the constructor gone, `new
+// DownloadService()` sets field defaults only — the restore read, the native
+// event subscriptions and the wifi-gate watchers all wait for ensureStarted()
+// (App's mount effect or first public use). S-native-22 / finding
+// phlix-mobile-native-024.
 export const downloadService = new DownloadService();
 export default downloadService;

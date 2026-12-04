@@ -361,3 +361,49 @@ describe('NotificationService — S-mobile-once-56 notifyRecentlyAdded high-wate
     );
   });
 });
+
+// ── S-native-22 (finding phlix-mobile-native-024): the import-time contract,
+// pinned. The constructor used to run `void configure()` — so merely
+// REQUIRING this module (the boot graph did: App, screens, and until this
+// step useAuthStore's top-level import) created the Android channels and
+// registered the foreground handler before first paint. Import must now be
+// inert; ensureStarted() is the arm point; configure()'s own guard must make
+// repeat ensures free. Fresh-isolate pattern per the sibling DownloadService
+// harness (doMock is not hoisted — referencing the closure's fns is legal).
+describe('NotificationService — S-native-22 lazy boot law', () => {
+  it('module import performs no bridge work; ensureStarted configures exactly once', async () => {
+    // The isolate re-runs the jest.setup notifee factory, so the service binds
+    // a FRESH mock record — capture THAT exact record (same-isolate require)
+    // instead of fighting the setup-level mock with doMock. The counts below
+    // are immune to every earlier test's calls on the file-level singleton.
+    let service!: { ensureStarted: () => void };
+    let createChannel!: jest.Mock;
+    let onForegroundEvent!: jest.Mock;
+    jest.isolateModules(() => {
+      service = require('../NotificationService').notificationService;
+      const notifeeModule = require('@notifee/react-native');
+      const bound = notifeeModule.default ?? notifeeModule;
+      createChannel = bound.createChannel;
+      onForegroundEvent = bound.onForegroundEvent;
+    });
+
+    // (1) Requiring the module touched the bridge ZERO times — red under the
+    // old constructor law, which configured during evaluation.
+    expect(createChannel).not.toHaveBeenCalled();
+    expect(onForegroundEvent).not.toHaveBeenCalled();
+
+    // (2) The deliberate arm configures exactly once. onForegroundEvent is
+    // registered branch-independently in configure(), so it is the platform-
+    // stable leg; the Android channel creations behind it are env-branch
+    // determined and not count-pinned here.
+    service.ensureStarted();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(onForegroundEvent).toHaveBeenCalledTimes(1);
+
+    // (3) Repeat arms are free — ensureStarted rides configure()'s guard, so
+    // the public-method backstops can never re-register the handler.
+    service.ensureStarted();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(onForegroundEvent).toHaveBeenCalledTimes(1);
+  });
+});
