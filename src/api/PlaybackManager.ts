@@ -116,7 +116,11 @@ class PlaybackManager {
   /**
    * Manually mark an item UNWATCHED → POST /api/v1/media/{id}/unwatched
    * (empty body) → { message: 'Item marked as unwatched.' }. Clears the
-   * watched flag server-side so the item re-enters unwatched rails.
+   * account-level watched flag (the badge goes away) — and that is ALL it
+   * does: per the server's S438 ruling the resume rails signal off
+   * playback_state only, never the watched flag, so un-marking does not
+   * converge the item back into Continue Watching / Next Up, and consumed
+   * finalize positions are not resurrected.
    */
   async markUnwatched(itemId: string): Promise<void> {
     await apiClient.post<{ message: string }>(`/media/${encodeURIComponent(itemId)}/unwatched`);
