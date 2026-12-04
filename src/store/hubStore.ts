@@ -888,10 +888,16 @@ const hubRestAuthority: RestBaseAuthority = {
     try {
       await s.refreshHubSession();
       return useHubStore.getState().session?.accessToken ?? null;
-    } catch {
-      // refreshHubSession signs out on failure — null means 'no hub session
-      // anymore'; the caller rejects the replay honestly.
-      return null;
+    } catch (err) {
+      // S-data-08 taxonomy: a proven session death (or the sign-out that
+      // follows it) means there is no hub bearer anymore — null, and the
+      // caller rejects the replay honestly. A TRANSIENT refusal (429/5xx/
+      // transport) leaves the session intact, so THROW: the caller's replay
+      // is rejected with the truth instead of a false 'session lapsed'.
+      if (hubRefreshProvesDeath(err)) {
+        return null;
+      }
+      throw err;
     }
   },
   async vaultMatchesActiveHost(): Promise<boolean> {

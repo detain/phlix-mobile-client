@@ -96,7 +96,7 @@ describe('S-data-23 — relay arm: REST dials the hub relay-proxy', () => {
 
   it('a path call re-resolves baseURL to the hub proxy and carries the HUB bearer, not the vault', async () => {
     setRestBaseAuthority(relayAuthority());
-    const config = { url: '/playback/sessions', method: 'post', ...makeHeaders() };
+    const config: any = { url: '/playback/sessions', method: 'post', ...makeHeaders() };
 
     await requestInterceptor(config);
 
@@ -194,7 +194,7 @@ describe('S-data-23 — direct arm: roster URL only when it IS the vault host', 
     // another URL — a legit re-address, not a credential ride.
     await secureStorage.storeTokens('vault-tok', 'vault-ref', 'https://roster.example:8096');
     setRestBaseAuthority(legacyAuthority('https://roster.example:8096', true));
-    const config = { url: '/media/1', method: 'get', ...makeHeaders() };
+    const config: any = { url: '/media/1', method: 'get', ...makeHeaders() };
 
     await requestInterceptor(config);
 
@@ -206,7 +206,7 @@ describe('S-data-23 — direct arm: roster URL only when it IS the vault host', 
     await useSettingsStore.getState().setServerUrl('https://login.example');
     await secureStorage.storeTokens('vault-tok', 'vault-ref', 'https://login.example');
     setRestBaseAuthority(legacyAuthority('https://other.example', false));
-    const config = { url: '/libraries', method: 'get', ...makeHeaders() };
+    const config: any = { url: '/libraries', method: 'get', ...makeHeaders() };
 
     await requestInterceptor(config);
 
@@ -228,7 +228,7 @@ describe('S-data-23 — back-compat: no authority installed = pure legacy base',
   });
 
   it('interceptor output is the old login base + vault pin, byte for byte', async () => {
-    const config = { url: '/playback/sessions', method: 'post', ...makeHeaders() };
+    const config: any = { url: '/playback/sessions', method: 'post', ...makeHeaders() };
 
     await requestInterceptor(config);
 
