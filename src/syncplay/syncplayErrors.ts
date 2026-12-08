@@ -38,10 +38,11 @@
 // `common.not_found`; the v0.5.6→v0.5.7 delta is the docs-currency + wire-truth
 // DTO rewrite — the emitted error-codes.json is BYTE-IDENTICAL across the tag
 // pair (measured at this re-pin), so the twin set stands at 8) — RE-STAMPED at
-// the current pin #v0.5.8: the registry is BYTE-HELD across the v0.5.7→v0.5.8 tag
+// the current pin #v0.5.9: the registry is BYTE-HELD across the v0.5.8→v0.5.9 tag
 // pair (same 205 codes, same md5 5d1783a71a3c4e128b2021327cad3717, MEASURED at
-// this re-pin on both tag trees): the delta is the routeManifest literal-typing
-// restore (CTR-S6) plus a docs wave — a type/docs surface, not the registry —
+// this re-pin on the installed v0.5.9 tree): the delta is the NodeNext d.ts
+// specifier rewrite + SERVER_ROUTE_MANIFEST un-annotated-literal restore +
+// media wire-parity typing — type/build surfaces, not the registry —
 // so the union stands UNMOVED at 12 legacy + 8 twins = 20 (zero catalog rows
 // rotated, zero TS2741) — all 8 LIVE on the
 // current server (srv #798 flipped the
