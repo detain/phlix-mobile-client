@@ -61,6 +61,16 @@ class PhlixPlayerView: RCTViewManager {
     @objc func stopPiP(_ reactTag: NSNumber) {
         withPlayerView(reactTag) { $0.stopPiP() }
     }
+
+    // S-native-04 (findings mobile-native-027/028): there is deliberately NO
+    // dispose:/teardown: command here. Release is native-lifecycle-driven, on
+    // both platforms: Android RN calls the manager's onDropViewInstance
+    // (PhlixPlayerViewManager.kt -> PhlixPlayerView.onDropViewInstance), and
+    // the iOS interop layer signals the same drop by removing the manager's
+    // paper view from its superview — see PhlixPlayerViewWrapper.removeFrom-
+    //Superview() / teardown() below. A JS-dispatched dispose command that
+    // nothing dispatches would be another mobile-native-001-class fiction;
+    // the command surface stays pinned 1:1 with PHLIX_PLAYER_COMMANDS.
 }
 
 class PhlixPlayerViewWrapper: UIView {
@@ -278,6 +288,31 @@ class PhlixPlayerViewWrapper: UIView {
             name: .AVPlayerItemDidPlayToEndTime,
             object: playerItem
         )
+
+        // S-native-04 (finding mobile-native-028): audio-focus and route-change
+        // signals for THIS load. The system's interruption (call/Siri/another
+        // app taking focus) and route-change (headphones or a Bluetooth sink
+        // pulled) notifications are the only OS-level cues that playback died
+        // outside our own pause(); without observers the JS side kept a stale
+        // "playing" flag while nothing could be heard. Registered per load —
+        // cleanup() at the head of loadVideo strips every NotificationCenter
+        // observer, so a mid-session src change must re-arm them.
+        #if os(iOS)
+        // ObjC names: AVAudioSessionInterruptionNotification /
+        // AVAudioSessionRouteChangeNotification.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioSessionInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioSessionRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        #endif
     }
 
     override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
@@ -305,6 +340,48 @@ class PhlixPlayerViewWrapper: UIView {
         onPlaybackEvent?(["event": "ended"])
     }
 
+    #if os(iOS)
+    // S-native-04 (finding mobile-native-028). Interruption .began (call, Siri,
+    // another app taking focus): AVPlayer stops consuming the route, but its
+    // timeControlStatus can linger non-paused while the interruption settles,
+    // so the began edge is treated as a stop — pause() then emits the honest
+    // 'pause' exactly once, and only when something was actually running
+    // (same event grammar law as the autoPlay arm: no fabricated pauses).
+    // .ended: stay paused. Auto-resuming would fire a 'play' the JS side never
+    // asked for and would race the user's intent; the host screen decides.
+    @objc private func handleAudioSessionInterruption(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            if let player, player.timeControlStatus != .paused {
+                pause()
+            }
+        case .ended:
+            // Deliberate no-op — see docblock.
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    // S-native-04 (finding mobile-native-028). Route change: only the
+    // old-device-unavailable reason stops playback here — headphones or a
+    // Bluetooth sink pulled away. A new device CONNECTING is progress
+    // (speaker → headphones), not an interruption, and must not pause.
+    // This arm is iOS-only by mandate: findings mobile-native-027/028 are
+    // AVAudioSession-specific, and the Android player carries no
+    // AudioManager/noisy receiver to mirror (checked at this commit — its
+    // release story is the onDropViewInstance/detach pair cited above).
+    @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        if reason == .oldDeviceUnavailable, let player, player.timeControlStatus != .paused {
+            pause()
+        }
+    }
+    #endif
+
     // M-MOBILE-02 (review mobile__casualgamer): a .playback-category audio
     // session is what actually buys background/lockscreen playback (paired
     // with UIBackgroundModes=[audio] in Info.plist). Without it AVPlayer
@@ -319,6 +396,28 @@ class PhlixPlayerViewWrapper: UIView {
             try session.setActive(true)
         } catch {
             // Foreground playback continues; nothing else to do.
+        }
+        #endif
+    }
+
+    // S-native-04 (finding mobile-native-028): the symmetric counterpart of
+    // ensureAudioSession on the release path. Without a deactivation the
+    // .playback session stays ACTIVE after the player view is gone — audio
+    // hardware focus held by a dead view: other apps' audio (and our own
+    // next-session bookkeeping) stay suppressed for the rest of the process.
+    // .notifyOthersOnDeactivation lets whatever ducked for us resume. The
+    // session is app-global while this class is per-view; the app runs one
+    // mounted player at a time (PlayerScreen owns the single PhlixPlayer), so
+    // releasing it on drop is correct here and the assumption is stated rather
+    // than silently true. Fail-soft: deactivating while another holder is
+    // mid-claim can transiently refuse — the next ensureAudioSession re-claims
+    // at the next play(), so nothing actionable is lost.
+    private func deactivateAudioSession() {
+        #if os(iOS)
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            // Best effort; the session is shared and may legitimately refuse.
         }
         #endif
     }
@@ -364,6 +463,51 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
+    // S-native-04 (findings mobile-native-027/028): the single full-release
+    // entry point, iOS mirror of Android's onDropViewInstance()/releasePlayer()
+    // (PhlixPlayerView.kt:499/:486). It unwinds EVERYTHING this view holds on
+    // the app-global audio stack: player pipeline and observers (cleanup()),
+    // Picture-in-Picture, the playerLayer→player retain edge, and the active
+    // .playback audio session. cleanup() alone is the per-load partial release
+    // (src switch re-activates right after); teardown() is the terminal one.
+    // Idempotent by construction — every leg is nil-guarded and the session
+    // deactivation is fail-soft — so the drop-hook-then-deinit double call
+    // (both fire on real unmount) is safe.
+    func teardown() {
+        cleanup()
+        // Stop PiP BEFORE releasing: an active floating layer keeps the player
+        // on life support after the surface is gone — that is the zombie-
+        // playback half of finding 028 (Android's releasePlayer tears the
+        // ExoPlayer off its surface the same way). Then drop our reference so
+        // the controller's own player retention dies with the view.
+        if #available(iOS 14.0, *) {
+            pipController?.stopPictureInPicture()
+        }
+        pipController = nil
+        // AVPlayerLayer retains its player; a recycled-but-still-parented
+        // wrapper (finding 027's registry-pinned case) must not keep the whole
+        // pipeline alive through the layer alone.
+        playerLayer?.player = nil
+        deactivateAudioSession()
+    }
+
+    // S-native-04 (finding mobile-native-027): the RN drop hook on this
+    // architecture. RN 0.88 mounts this legacy view manager through the
+    // Fabric interop layer, and the interop layer gives the manager NO
+    // per-view drop callback — the adapter that owns the paper view releases
+    // it with removeFromSuperview on unmount/recycle. That call is therefore
+    // the honest drop signal (the JS-visible surface can only reach the
+    // exported command set), and deinit is NOT sufficient: the UI manager tag
+    // registry that S-native-01 reads for command routing can keep a recycled
+    // wrapper alive indefinitely, so the audio session and observers would
+    // stay pinned with no deinit ever running (exactly finding 027). Re-attach
+    // without a new src stays released — same posture as Android, which also
+    // never re-initializes in onAttachedToWindow.
+    override func removeFromSuperview() {
+        teardown()
+        super.removeFromSuperview()
+    }
+
     private func cleanup() {
         if let observer = timeObserver {
             player?.removeTimeObserver(observer)
@@ -381,6 +525,9 @@ class PhlixPlayerViewWrapper: UIView {
     }
 
     deinit {
-        cleanup()
+        // S-native-04: full terminal release, not just the pipeline unwind —
+        // the audio session must not outlive the view even when the view is
+        // deallocated without ever hitting the drop hook.
+        teardown()
     }
 }

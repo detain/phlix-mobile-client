@@ -44,7 +44,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   ±15-second jump buttons, subtitle and audio track selection, quality
   pinning (see Quality Selection below), a sleep timer, and offline playback
   of downloaded items. Volume follows the **system hardware volume** (there
-  is no in-app slider), and there is **no playback-speed control** yet.
+  is no in-app slider), and a playback-speed sheet sets the rate from **0.5×** to **3×**.
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
 > **Background/lock-screen audio playback is iOS-only today — Picture in
@@ -117,7 +117,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   until completion. The Downloads tab lists active tasks first under a
   **Storage Used** capacity bar, and deleting a finished download names the
   bytes it frees. Tasks persist across app restarts, and the *Download over
-  Wi-Fi only* setting holds queued work until you're back on Wi-Fi.<!-- S-mobile-once-32 -->
+  Wi-Fi only* setting holds queued work until you're back on Wi-Fi. A creation-time options sheet lets you pick a quality and subtitle track for each download; those picks are stored on the download, but the native download still fetches the original file for now.<!-- S-mobile-once-32 -->
 - **Multi-user Profiles**: Manage per-user profiles (name, max content rating, optional PIN gate) and switch the active profile from Settings → Profiles
 - **Parental Controls**: **Settings → Parental controls → Schedules, Tags & Limits**
   opens a screen scoped to the **active profile** (with none selected it tells
@@ -624,7 +624,8 @@ Three GitHub Actions workflows — `test.yml`, `build-android.yml`,
   unsigned: once for the iOS Simulator and once for the arm64 **device**
   slice (`generic/platform=iOS`), so a device-only break (signing-adjacent
   build settings, an arm64-only pod) is caught in CI rather than first at
-  the manual archive step. It uploads the JS bundle and the dSYM. There is
+  the manual archive step. It uploads the JS bundle and both dSYMs (simulator
+  and device slices). There is
   still no device-signing or TestFlight/App Store automation and no `.ipa`;
   that remains the manual archive described in §Deployment.
 

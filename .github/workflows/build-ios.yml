@@ -197,8 +197,15 @@ jobs:
           # `PhlixMobile.app.dSYM.zip` path was archive-only fiction and this
           # step uploaded nothing while green (M-MOBILE-22). Glob covers the
           # dSYM wherever Products nests it.
+          #
+          # Both slices' dSYMs are captured: `ios/build` holds the simulator
+          # leg, `ios/build-device` the unsigned arm64-device leg (MOB-47).
+          # The device dSYM is the one that matters for crash symbolication of
+          # shipped arm64 binaries; it used to be globbed out and lost while
+          # only the simulator's was uploaded (review phlix-mobile-once-050).
           path: |
             ios/main.jsbundle.js
             ios/build/Build/Products/**/PhlixMobile.app.dSYM/**
+            ios/build-device/Build/Products/**/PhlixMobile.app.dSYM/**
           retention-days: 14
           if-no-files-found: error
