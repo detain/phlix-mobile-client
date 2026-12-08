@@ -157,6 +157,17 @@ jest.mock('react-native', () => ({
   Text: 'Text',
   StyleSheet: { create: (s: Record<string, unknown>) => s },
   useWindowDimensions: () => ({ width: 400, height: 800 }),
+  // CI-sweep-1208: HomeScreen's notification poll now mounts through
+  // useAppActiveInterval (:251-257), which reads AppState.currentState at
+  // arm-time and subscribes for 'change'. The file's react-native mock is a
+  // closed object literal, so the seam enters as the RN jest preset's shape:
+  // foreground state + a removable subscription.
+  AppState: {
+    currentState: 'active',
+    addEventListener: (_type: string, _handler: unknown) => ({
+      remove: jest.fn(),
+    }),
+  },
 }));
 
 // ── collaborator mocks ─────────────────────────────────────────────────────
@@ -195,6 +206,19 @@ const mockAuthState = { user: null };
 jest.mock('../../stores/useAuthStore', () => ({
   useAuthStore: (selector: (s: { user: unknown }) => unknown) =>
     selector(mockAuthState),
+}));
+// CI-sweep-1208: HomeScreen's notification poll grew the settings-store seam
+// (:215 `useSettingsStore((state) => state.enableNotifications)`, and the
+// flag gates useAppActiveInterval at :257). A REAL zustand hook cannot run
+// inside the HookHost — the host's jest.mock('react') provides no
+// useSyncExternalStore, so the real one dies on the null dispatcher. The
+// store enters as a selector-applied double per the useAuthStore idiom
+// above; `true` mirrors the store's default (useSettingsStore.ts:169), so
+// the interval-gated rails stay live exactly as under the real store.
+const mockSettingsState = { enableNotifications: true };
+jest.mock('../../stores/useSettingsStore', () => ({
+  useSettingsStore: (selector: (s: { enableNotifications: boolean }) => unknown) =>
+    selector(mockSettingsState),
 }));
 const mockMusicStoreState = {
   artists: [],

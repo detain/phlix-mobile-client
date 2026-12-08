@@ -1447,7 +1447,7 @@ const styles = StyleSheet.create({
   },
   similarMeta: {
     color: '#888',
-    fontSize: 11,
+    fontSize: 12, // CI-sweep-1208: M-MOBILE-45 floor (was 11)
     marginTop: 2,
   },
 });

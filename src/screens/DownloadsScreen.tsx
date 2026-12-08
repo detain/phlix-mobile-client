@@ -311,7 +311,7 @@ const styles = StyleSheet.create({
   storageValue: { color: '#fff', fontSize: 13, fontWeight: '600' },
   // S-data-02 (phlix-mobile-data-028): the fabricated-capacity bar styles
   // (storageBar/storageFill) went with the fiction they visualised.
-  storageCaption: { color: '#888', fontSize: 11, marginTop: 4 },
+  storageCaption: { color: '#888', fontSize: 12, marginTop: 4 }, // CI-sweep-1208: M-MOBILE-45 floor (was 11)
   downloadItem: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a1a2e', borderRadius: 12, padding: 12, marginBottom: 10 },
   thumbnail: { width: 48, height: 64, borderRadius: 6, backgroundColor: '#2d2d44', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   thumbnailText: { fontSize: 20 },

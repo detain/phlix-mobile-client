@@ -175,18 +175,28 @@ describe('S-ui-16 / ui-053 — section titles are exposed as headers', () => {
     // screen carrying the header role (unmapped arm stayed 0), so the
     // anti-rot count rotates 24 to 25 in the adding commit — measured-red
     // attribution, not a silent widening.
-    expect(seen).toBe(25);
+    // CI-sweep-1208: rotates 25 to 27 for the two swept-screen additions that
+    // landed carrying the role — 'Server tools' in AdminDashboardScreen
+    // (6648ad5 S-mobile-once-37b) and 'Appearance' in SettingsScreen
+    // (d76290c S-mobile-once-38). Per-file unmapped==0 arms pass unchanged:
+    // the anti-rot law held, only the census grew.
+    expect(seen).toBe(27);
   });
 
   it('the MusicScreen artist header and MediaDetailScreen chapter label expose the header role', () => {
     const music = read('screens', 'MusicScreen.tsx');
     const detail = read('screens', 'MediaDetailScreen.tsx');
-    for (const [src, style] of [
-      [music, /style=\{styles\.sectionHeader\}/],
-      [detail, /style=\{styles\.sectionLabel\}/],
+    // CI-sweep-1208: MediaDetailScreen's sectionLabel family grew 1 to 3 —
+    // 'Trailers' and 'Similar Titles' joined 'Chapters' in 8d58457
+    // (S-mobile-once-36), each landed WITH the header role (ok==total at
+    // every site). Per-file expectations rotate 1/3 with attribution; the
+    // role law itself is unchanged.
+    for (const [src, style, expected] of [
+      [music, /style=\{styles\.sectionHeader\}/, 1],
+      [detail, /style=\{styles\.sectionLabel\}/, 3],
     ] as const) {
       const { total, ok } = countTextTags(src, style, headerRole);
-      expect(total).toBe(1);
+      expect(total).toBe(expected);
       expect(ok).toBe(total);
     }
   });

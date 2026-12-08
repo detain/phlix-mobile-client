@@ -142,7 +142,9 @@ const styles = StyleSheet.create({
   },
   unsupportedBadgeText: {
     color: '#fff',
-    fontSize: 10,
+    // CI-sweep-1208: raised to the M-MOBILE-45 floor (was 10) — the law test
+    // scans all of src/ and admits no sub-12 text.
+    fontSize: 12,
     fontWeight: '600',
   },
   infoContainer: {

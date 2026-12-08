@@ -287,7 +287,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     /// process. The @objc exposure is required — Foundation dispatches this
     /// lifecycle callback through the ObjC runtime, and a bare Swift method
     /// would silently never run.
-    @objc(urlSessionDidFinishEventsForBackgroundURLSession:)
+    // CI-sweep-1208 build cure (Build iOS Debug+Release, red since 3adaf5d
+    // S-native-10): the selector must be the ObjC requirement name
+    // URLSessionDidFinishEventsForBackgroundURLSession: (capital U). The
+    // lowercase @objc(urlSessionDidFinish...) never matched
+    // URLSessionDelegate's optional method, so Foundation logged
+    // "does not implement" and the background completion handler could
+    // never fire — iOS kept re-suspending the process mid-drain.
+    @objc(URLSessionDidFinishEventsForBackgroundURLSession:)
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let identifier = session.configuration.identifier ?? ""
         PhlixDownloader.handlerLock.lock()
