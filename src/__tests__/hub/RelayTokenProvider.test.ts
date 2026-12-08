@@ -405,4 +405,190 @@ describe('createHubRelayTokenProvider', () => {
     expect(await provider()).toBe('relay-token-B');
     expect(calls).toHaveLength(2);
   });
+
+  // ── S-data-30: stalled mint → abort (MINT_TIMEOUT_MS anti-hang leg) ────────
+  //
+  // The mint is a raw fetch carrying the hub session JWT on a socket-lane
+  // consumer path; src/hub/RelayTokenProvider.ts arms an AbortController +
+  // setTimeout(MINT_TIMEOUT_MS = 15_000) AROUND the dial (registered only
+  // after the getIssuedHubHost pin resolves — flush microtasks before
+  // probing the timer). A hub that accepts the TCP connection and then never
+  // answers must burn the 15s ceiling and resolve NULL (every failure path in
+  // mint() resolves null — the never-hangs promise the relay socket relies
+  // on), and the released memo must let the next consumer re-mint. These
+  // pins drive the stall with fake timers + an abort-aware fetch that only
+  // ever rejects via the signal listener, i.e. a dial with no other outcome.
+  describe('mint stall → abort (MINT_TIMEOUT_MS)', () => {
+    // Microtask pump: the pin await (and the response .json chain) advance
+    // without faking time; the watchdog timer itself stays armed.
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('a stalled mint dial carries the watchdog signal and resolves null at the ceiling — never hangs, never throws', async () => {
+      jest.useFakeTimers();
+      const calls: Array<{ url: string }> = [];
+      let dialSignal: AbortSignal | null | undefined;
+      const stallFetch = ((url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          calls.push({ url: String(url) });
+          dialSignal = init?.signal;
+          if (dialSignal) {
+            if (dialSignal.aborted) {
+              reject(new Error('AbortError: relay token mint stalled'));
+              return;
+            }
+            dialSignal.addEventListener(
+              'abort',
+              () => reject(new Error('AbortError: relay token mint stalled')),
+              { once: true }
+            );
+          }
+          // No other settle path: the ONLY way out is the watchdog abort.
+        })) as typeof fetch;
+
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl: stallFetch,
+        now: () => 1_900_000_000,
+      });
+
+      let state: 'pending' | 'settled' = 'pending';
+      const mint = provider();
+      // Subscribe at creation (LiveTvManager.test.ts law): a settlement that
+      // lands during the timer pump must not surface as an unhandled rejection.
+      mint.then(() => {
+        state = 'settled';
+      });
+
+      await flush();
+      expect(calls).toHaveLength(1);
+      expect(dialSignal).toBeInstanceOf(AbortSignal);
+      expect(dialSignal!.aborted).toBe(false);
+      expect(jest.getTimerCount()).toBe(1); // the watchdog is armed around the dial
+      expect(state).toBe('pending'); // the hub is silent; nothing has settled
+
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(state).toBe('settled');
+      // The consumer contract: the stall resolves to null (caller degrades to
+      // 'no relay token'), the signal reads aborted, exactly one dial happened.
+      await expect(mint).resolves.toBeNull();
+      expect(dialSignal!.aborted).toBe(true);
+      expect(calls).toHaveLength(1);
+    });
+
+    it('the boundary holds: at 14_999ms the dial is still open, at 15_000ms it aborts', async () => {
+      jest.useFakeTimers();
+      let dialSignal: AbortSignal | null | undefined;
+      let dials = 0;
+      const stallFetch = ((_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          dials += 1;
+          dialSignal = init?.signal;
+          dialSignal?.addEventListener(
+            'abort',
+            () => reject(new Error('AbortError: relay token mint stalled')),
+            { once: true }
+          );
+        })) as typeof fetch;
+
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl: stallFetch,
+        now: () => 1_900_000_000,
+      });
+
+      let state: 'pending' | 'settled' = 'pending';
+      const mint = provider();
+      mint.then(() => {
+        state = 'settled';
+      });
+
+      await flush();
+      await jest.advanceTimersByTimeAsync(14_999);
+      expect(state).toBe('pending');
+      expect(dialSignal?.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(state).toBe('settled');
+      await expect(mint).resolves.toBeNull();
+      expect(dialSignal?.aborted).toBe(true);
+      expect(dials).toBe(1);
+    });
+
+    it('the released memo lets the NEXT consumer mint fresh after a stalled one', async () => {
+      jest.useFakeTimers();
+      const calls: Array<{ url: string }> = [];
+      let dials = 0;
+      let dialSignal: AbortSignal | null | undefined;
+      const mixedFetch = ((url: unknown, init?: RequestInit) => {
+        calls.push({ url: String(url) });
+        dials += 1;
+        if (dials === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            dialSignal = init?.signal;
+            dialSignal?.addEventListener(
+              'abort',
+              () => reject(new Error('AbortError: relay token mint stalled')),
+              { once: true }
+            );
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(mintResponse()),
+        } as Response);
+      }) as typeof fetch;
+
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl: mixedFetch,
+        now: () => 1_900_000_000,
+      });
+
+      const first = provider();
+      await flush();
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(await first).toBeNull();
+      expect(dialSignal?.aborted).toBe(true);
+
+      // S-data-13's finally-released memo means the stalled mint was NEVER
+      // cached — the retry reaches the hub again and the token lands.
+      expect(await provider()).toBe('relay-token-1');
+      expect(calls).toHaveLength(2);
+    });
+
+    it('a fast mint clears its watchdog timer — no 15s timer leaks past resolution', async () => {
+      jest.useFakeTimers();
+      const { fetchImpl, calls } = makeFetch([mintResponse()]);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => 1_900_000_000,
+      });
+
+      expect(await provider()).toBe('relay-token-1');
+      expect(calls).toHaveLength(1);
+      // The clearTimeout in mint()'s finally is load-bearing: a leaked armed
+      // timer here would fire into a settled provider.
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
 });

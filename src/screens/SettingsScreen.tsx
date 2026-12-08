@@ -31,6 +31,14 @@ import ServerSwitcher from '../components/ServerSwitcher';
 import { secureStorage } from '../services/SecureStorage';
 import { notificationService } from '../services/NotificationService';
 import { adminManager } from '../api/AdminManager';
+import { userManager } from '../api/UserManager';
+import { themeManager, type ServerTheme } from '../api/ThemeManager';
+import {
+  resolveMobileTheme,
+  themeDisplayName,
+  themePickerOptions,
+} from '../theme/serverTheme';
+import type { AuthSession } from '../types/media';
 import { serverCardLabel, DEFAULT_SERVER_HOST, isLiveTvEnabled, RELAY_MODE_LABEL } from '../utils/serverLabel';
 
 /**
@@ -47,6 +55,27 @@ const QUALITY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: '1080p', label: '1080p (Full HD)' },
   { value: '720p', label: '720p (HD)' },
   { value: '480p', label: '480p (SD)' },
+];
+
+/**
+ * S-mobile-once-36 priority 5: curated choices for the audio/subtitle
+ * language pickers. The server stores `preferred_audio_language` /
+ * `preferred_subtitle_language` as free strings (whitelisted keys, no enum
+ * validation — verified on WebPortalRouter users/me/settings), so the picker
+ * constrains what mobile WRITES while displaying whatever is stored, even a
+ * value outside this list (cross-device round-trip honesty). ISO 639-1 two-
+ * letter codes, the server's own default vocabulary ('en').
+ */
+const LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'en', label: 'English' },
+  { value: 'es', label: 'Español' },
+  { value: 'fr', label: 'Français' },
+  { value: 'de', label: 'Deutsch' },
+  { value: 'it', label: 'Italiano' },
+  { value: 'pt', label: 'Português' },
+  { value: 'ru', label: 'Русский' },
+  { value: 'ja', label: '日本語' },
+  { value: 'zh', label: '中文' },
 ];
 
 const SettingsScreen: React.FC = () => {
@@ -71,6 +100,13 @@ const SettingsScreen: React.FC = () => {
     serverName,
     defaultQuality,
     setDefaultQuality,
+    defaultAudioLanguage,
+    setDefaultAudioLanguage,
+    defaultSubtitleLanguage,
+    setDefaultSubtitleLanguage,
+    serverTheme,
+    serverThemeNote,
+    setServerThemeState,
   } = useSettingsStore(
     useShallow((state) => ({
       autoplay: state.autoplay,
@@ -87,6 +123,13 @@ const SettingsScreen: React.FC = () => {
       serverName: state.serverName,
       defaultQuality: state.defaultQuality,
       setDefaultQuality: state.setDefaultQuality,
+      defaultAudioLanguage: state.defaultAudioLanguage,
+      setDefaultAudioLanguage: state.setDefaultAudioLanguage,
+      defaultSubtitleLanguage: state.defaultSubtitleLanguage,
+      setDefaultSubtitleLanguage: state.setDefaultSubtitleLanguage,
+      serverTheme: state.serverTheme,
+      serverThemeNote: state.serverThemeNote,
+      setServerThemeState: state.setServerThemeState,
     }))
   );
 
@@ -144,6 +187,172 @@ const SettingsScreen: React.FC = () => {
   const [showServerSwitcher, setShowServerSwitcher] = useState(false);
   // S-mobile-once-57: the 'Default video quality' picker sheet (Playback card).
   const [showQualityPicker, setShowQualityPicker] = useState(false);
+  // S-mobile-once-36 priority 5: audio/subtitle language picker sheets.
+  const [showAudioLanguagePicker, setShowAudioLanguagePicker] = useState(false);
+  const [showSubtitleLanguagePicker, setShowSubtitleLanguagePicker] =
+    useState(false);
+  // S-mobile-once-38: theme picker sheet + the theme gallery backing its
+  // labels and plugin options.
+  const [showThemePicker, setShowThemePicker] = useState(false);
+  const [themeGallery, setThemeGallery] = useState<ServerTheme[]>([]);
+  // S-mobile-once-36 priority 4: /auth/sessions list + revoke sheet.
+  const [showSessions, setShowSessions] = useState(false);
+  const [sessions, setSessions] = useState<AuthSession[]>([]);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
+
+  // S-mobile-once-36 priority 5: cross-device preferences. The server row is
+  // the authority — on (re)login pull the two language keys into the local
+  // store mirrors. Best-effort by the same law as the Live TV read above:
+  // unreachable server or pre-settings build keeps local values. Keys absent
+  // from the response are left untouched (UserSettings fields are optional).
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+    let alive = true;
+    userManager
+      .getSettings()
+      .then((settings) => {
+        if (!alive) {
+          return;
+        }
+        if (typeof settings.preferred_audio_language === 'string') {
+          setDefaultAudioLanguage(settings.preferred_audio_language);
+        }
+        if (typeof settings.preferred_subtitle_language === 'string') {
+          setDefaultSubtitleLanguage(settings.preferred_subtitle_language);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [user, setDefaultAudioLanguage, setDefaultSubtitleLanguage]);
+
+  // S-mobile-once-38: the theme gallery is the same authenticated door as the
+  // language settings (GET /themes lives server-side in the AuthMiddleware
+  // group), so its fetch is gated on `user` like the reads above. Best-effort
+  // by the same law: a hub deployment answers 404 and the picker degrades to
+  // the built-in options (which-render law: src/theme/serverTheme.ts).
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+    let alive = true;
+    themeManager
+      .listThemes()
+      .then((gallery) => {
+        if (alive) {
+          setThemeGallery(gallery);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [user]);
+
+  // S-mobile-once-36 priority 5: writing a language optimistically mirrors
+  // it locally, then PUTs the single whitelisted key. A rejected write
+  // reverts the mirror — the UI never lies about what the server holds.
+  const applyLanguageSetting = (kind: 'audio' | 'subtitle', value: string) => {
+    const previous =
+      kind === 'audio' ? defaultAudioLanguage : defaultSubtitleLanguage;
+    if (value === previous) {
+      return;
+    }
+    const setLocal =
+      kind === 'audio'
+        ? setDefaultAudioLanguage
+        : setDefaultSubtitleLanguage;
+    setLocal(value);
+    const partial =
+      kind === 'audio'
+        ? { preferred_audio_language: value }
+        : { preferred_subtitle_language: value };
+    userManager.updateSettings(partial).catch((err) => {
+      setLocal(previous);
+      Alert.alert(
+        'Settings Failed',
+        apiErrorMessage(err, 'Could not save the language preference.')
+      );
+    });
+  };
+
+  // S-mobile-once-38: the theme row writes through the SAME door as the
+  // language rows (optimistic mirror, single-key PUT of the whitelisted
+  // `theme` key, revert + Alert on rejection) — plus the one difference the
+  // feature demands: the mirror is the whole resolved bundle (id + palette +
+  // note + dark) in ONE store update, so a torn half-applied repaint is
+  // impossible. The PUT itself goes through themeManager.persistTheme: the
+  // theme facade is the single door for the `theme` wire key (r1 review —
+  // make-it-real-or-remove-it resolved toward single-door, so the key
+  // literal lives in exactly one production place, symmetric to the
+  // applyEffectiveTheme read door).
+  const applyThemeChoice = (themeId: string) => {
+    if (themeId === serverTheme) {
+      return;
+    }
+    const previous = resolveMobileTheme(serverTheme, themeGallery);
+    const next = resolveMobileTheme(themeId, themeGallery);
+    setServerThemeState({
+      serverTheme: themeId,
+      themePalette: next.palette,
+      serverThemeNote: next.note,
+      serverThemeDark: next.dark,
+    });
+    themeManager.persistTheme(themeId).catch((err) => {
+      setServerThemeState({
+        serverTheme,
+        themePalette: previous.palette,
+        serverThemeNote: previous.note,
+        serverThemeDark: previous.dark,
+      });
+      Alert.alert(
+        'Settings Failed',
+        apiErrorMessage(err, 'Could not save the theme preference.')
+      );
+    });
+  };
+
+  // S-mobile-once-36 priority 4: the token-session list (login families, NOT
+  // the legacy device registry). Loads on sheet open; revoke refetches.
+  const refreshSessions = () => {
+    setSessionsBusy(true);
+    userManager
+      .listAuthSessions()
+      .then((rows) => {
+        setSessions(rows);
+        setSessionsBusy(false);
+      })
+      .catch((err) => {
+        setSessions([]);
+        setSessionsBusy(false);
+        Alert.alert(
+          'Sessions Failed',
+          apiErrorMessage(err, 'Could not load your active sessions.')
+        );
+      });
+  };
+
+  const openSessions = () => {
+    setShowSessions(true);
+    refreshSessions();
+  };
+
+  const handleRevokeSession = (sessionId: string) => {
+    setSessionsBusy(true);
+    userManager
+      .revokeAuthSession(sessionId)
+      .then(() => refreshSessions())
+      .catch((err) => {
+        setSessionsBusy(false);
+        Alert.alert(
+          'Revoke Failed',
+          apiErrorMessage(err, 'Could not revoke that session.')
+        );
+      });
+  };
 
   // Load persisted hub state on mount
   useEffect(() => {
@@ -330,6 +539,142 @@ const SettingsScreen: React.FC = () => {
   const qualityRowValue =
     QUALITY_OPTIONS.find((o) => o.value === defaultQuality)?.label ?? 'Auto';
 
+  // S-mobile-once-36 priority 5: a stored language outside LANGUAGE_OPTIONS
+  // displays its raw server value (cross-device honesty — the write door is
+  // the picker, the READ door never falsifies).
+  const languageRowValue = (value: string): string =>
+    LANGUAGE_OPTIONS.find((o) => o.value === value)?.label ?? value;
+
+  // S-mobile-once-36 priority 5: audio/subtitle pickers share the quality
+  // sheet's shape (S-mobile-once-57 precedent): guarded children, check-mark
+  // on the current value, single write door through applyLanguageSetting.
+  const renderLanguagePicker = (
+    kind: 'audio' | 'subtitle',
+    visible: boolean,
+    hide: () => void
+  ) => {
+    const current =
+      kind === 'audio' ? defaultAudioLanguage : defaultSubtitleLanguage;
+    return (
+      <Modal
+        visible={visible}
+        transparent
+        animationType="fade"
+        onRequestClose={hide}
+      >
+        {visible && (
+          <TouchableOpacity
+            style={styles.modalOverlay}
+            activeOpacity={1}
+            onPress={hide}
+          >
+            <ModalSheet>
+              <View
+                style={styles.hubSignInModal}
+                onStartShouldSetResponder={() => true}
+              >
+                <Text style={styles.hubSignInTitle}>
+                  {kind === 'audio' ? 'Audio language' : 'Subtitle language'}
+                </Text>
+                {LANGUAGE_OPTIONS.map((option) => (
+                  <TouchableOpacity
+                    key={option.value}
+                    style={styles.qualityOptionRow}
+                    accessibilityLabel={`language-${kind}-${option.value}`}
+                    onPress={() => {
+                      applyLanguageSetting(kind, option.value);
+                      hide();
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.qualityOptionText,
+                        option.value === current && styles.qualityOptionActive,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                    {option.value === current && (
+                      <Text style={styles.qualityOptionActive}>✓</Text>
+                    )}
+                  </TouchableOpacity>
+                ))}
+                <TouchableOpacity
+                  style={styles.hubCancelButton}
+                  accessibilityLabel={`language-${kind}-cancel`}
+                  onPress={hide}
+                >
+                  <Text style={styles.hubCancelButtonText}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </ModalSheet>
+          </TouchableOpacity>
+        )}
+      </Modal>
+    );
+  };
+
+  // S-mobile-once-38: the theme sheet reuses the language sheets' shape
+  // verbatim (guarded children, check-mark on the current id, one write door
+  // through applyThemeChoice). Options = built-ins ∪ gallery (deduped).
+  const themeRowValue = themeDisplayName(serverTheme, themeGallery);
+
+  const renderThemePicker = (visible: boolean, hide: () => void) => (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={hide}
+    >
+      {visible && (
+        <TouchableOpacity
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={hide}
+        >
+          <ModalSheet>
+            <View
+              style={styles.hubSignInModal}
+              onStartShouldSetResponder={() => true}
+            >
+              <Text style={styles.hubSignInTitle}>Theme</Text>
+              {themePickerOptions(themeGallery).map((option) => (
+                <TouchableOpacity
+                  key={option.id}
+                  style={styles.qualityOptionRow}
+                  accessibilityLabel={`theme-${option.id}`}
+                  onPress={() => {
+                    applyThemeChoice(option.id);
+                    hide();
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.qualityOptionText,
+                      option.id === serverTheme && styles.qualityOptionActive,
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                  {option.id === serverTheme && (
+                    <Text style={styles.qualityOptionActive}>✓</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity
+                style={styles.hubCancelButton}
+                accessibilityLabel="theme-cancel"
+                onPress={hide}
+              >
+                <Text style={styles.hubCancelButtonText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </ModalSheet>
+        </TouchableOpacity>
+      )}
+    </Modal>
+  );
+
   return (
     <SafeContainer>
       <ScrollView style={styles.scrollView}>
@@ -348,6 +693,19 @@ const SettingsScreen: React.FC = () => {
                 <Text style={styles.username}>@{user?.username || 'unknown'}</Text>
               </View>
             </View>
+            {/* S-mobile-once-36 priority 4: /auth/sessions is an
+                authenticated-only endpoint, so the row (and its fetch) is
+                gated on `user` — guests never issue it. */}
+            {user && (
+              <TouchableOpacity
+                style={styles.settingRow}
+                accessibilityLabel="account-sessions"
+                onPress={openSessions}
+              >
+                <Text style={styles.settingLabel}>Active Sessions</Text>
+                <Text style={styles.chevron}>›</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -678,8 +1036,60 @@ const SettingsScreen: React.FC = () => {
               </View>,
               () => setShowQualityPicker(true)
             )}
+            {/* S-mobile-once-36 priority 5: cross-device language prefs. The
+                GET/PUT /users/me/settings door is authenticated-only, so the
+                rows are gated on `user` like every other new call site. */}
+            {user &&
+              renderSettingRow(
+                'Audio language',
+                <View style={styles.activeServerInfo}>
+                  <Text style={styles.activeServerName}>
+                    {languageRowValue(defaultAudioLanguage)}
+                  </Text>
+                  <Text style={styles.chevron}>›</Text>
+                </View>,
+                () => setShowAudioLanguagePicker(true)
+              )}
+            {user &&
+              renderSettingRow(
+                'Subtitle language',
+                <View style={styles.activeServerInfo}>
+                  <Text style={styles.activeServerName}>
+                    {languageRowValue(defaultSubtitleLanguage)}
+                  </Text>
+                  <Text style={styles.chevron}>›</Text>
+                </View>,
+                () => setShowSubtitleLanguagePicker(true)
+              )}
           </View>
         </View>
+
+        {/* Appearance Section — S-mobile-once-38 (finding phlix-mobile-once-038):
+            first real theme surface on mobile. Gated on `user`: the server
+            reads/writes are authenticated doors (GET /themes AuthMiddleware,
+            PUT /users/me/settings likewise) — guests see no theme row, same
+            law as the language rows above. The disclosure note renders when
+            the persisted id names a theme this server no longer has. */}
+        {user && (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle} accessibilityRole="header">Appearance</Text>
+            <View style={styles.card}>
+              {renderSettingRow(
+                'Theme',
+                <View style={styles.activeServerInfo}>
+                  <Text style={styles.activeServerName}>{themeRowValue}</Text>
+                  <Text style={styles.chevron}>›</Text>
+                </View>,
+                () => setShowThemePicker(true)
+              )}
+              {serverThemeNote !== null && (
+                <Text style={styles.hubSignInHint} accessibilityLabel="theme-fallback-note">
+                  {serverThemeNote}
+                </Text>
+              )}
+            </View>
+          </View>
+        )}
 
         {/* Downloads Section — M3 (deferred lane). The ORIGINAL era of this
             row was theater (M-MOBILE-01: no network API existed to read);
@@ -947,6 +1357,94 @@ const SettingsScreen: React.FC = () => {
             </View>
           </ModalSheet>
         </TouchableOpacity>
+        )}
+      </Modal>
+
+      {/* S-mobile-once-36 (priority 5): language picker sheets — same shape as
+          the quality sheet above; rows only render while the sheet is open. */}
+      {renderLanguagePicker(
+        'audio',
+        showAudioLanguagePicker,
+        () => setShowAudioLanguagePicker(false)
+      )}
+      {renderLanguagePicker(
+        'subtitle',
+        showSubtitleLanguagePicker,
+        () => setShowSubtitleLanguagePicker(false)
+      )}
+
+      {/* S-mobile-once-38: theme picker sheet — same shape as the language
+          sheets above; options = built-ins ∪ gallery. */}
+      {renderThemePicker(showThemePicker, () => setShowThemePicker(false))}
+
+      {/* S-mobile-once-36 (priority 4): token-session list + revoke. Revoke is
+          never offered for the CURRENT session — killing your own session from
+          the device using it is self-logout theater. */}
+      <Modal
+        visible={showSessions}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSessions(false)}
+      >
+        {showSessions && (
+          <TouchableOpacity
+            style={styles.modalOverlay}
+            activeOpacity={1}
+            onPress={() => setShowSessions(false)}
+          >
+            <ModalSheet>
+              <View
+                style={styles.hubSignInModal}
+                onStartShouldSetResponder={() => true}
+              >
+                <Text style={styles.hubSignInTitle}>Active Sessions</Text>
+                {sessions.length === 0 && !sessionsBusy && (
+                  <Text style={styles.settingValue}>No sessions found.</Text>
+                )}
+                {sessions.map((entry) => (
+                  <View key={entry.id} style={styles.settingRow}>
+                    <View style={styles.sessionInfo}>
+                      <Text style={styles.settingLabel} numberOfLines={1}>
+                        {entry.device_name || entry.device_type || 'Session'}
+                        {entry.current ? ' (this device)' : ''}
+                      </Text>
+                      <Text style={styles.sessionMeta} numberOfLines={1}>
+                        {[
+                          entry.last_used_at
+                            ? `last used ${entry.last_used_at}`
+                            : null,
+                          entry.created_at
+                            ? `started ${entry.created_at}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                    {entry.current ? (
+                      <Text style={styles.settingValue}>current</Text>
+                    ) : (
+                      <TouchableOpacity
+                        style={styles.revokeButton}
+                        accessibilityLabel={`revoke-session-${entry.id}`}
+                        disabled={sessionsBusy}
+                        onPress={() => handleRevokeSession(entry.id)}
+                      >
+                        <Text style={styles.revokeButtonText}>Revoke</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ))}
+                <TouchableOpacity
+                  style={styles.hubCancelButton}
+                  accessibilityLabel="sessions-close"
+                  onPress={() => setShowSessions(false)}
+                >
+                  <Text style={styles.hubCancelButtonText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </ModalSheet>
+          </TouchableOpacity>
         )}
       </Modal>
 
@@ -1276,6 +1774,30 @@ const styles = StyleSheet.create({
   hubCancelButtonText: {
     color: '#888',
     fontSize: 16,
+  },
+  sessionInfo: {
+    flex: 1,
+    marginRight: 12,
+  },
+  settingValue: {
+    color: '#888',
+    fontSize: 14,
+  },
+  sessionMeta: {
+    color: '#888',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  revokeButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#2d2d44',
+  },
+  revokeButtonText: {
+    color: '#ff6b6b',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
 

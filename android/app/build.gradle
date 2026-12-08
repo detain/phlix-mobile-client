@@ -30,6 +30,15 @@ react {
     autolinkLibrariesWithApp()
 }
 
+// Code-shrink gate (phlix-mobile-once-025): R8 runs ONLY when -PenableMinify
+// is on the gradle command line. The default `assembleRelease` stays the
+// unminified debug-signed sideload artifact it has always been; the CI
+// 'Android R8 Minify Probe' leg in .github/workflows/build-android.yml and
+// the store bring-up lane (docs/signing.md) pass the property, which makes
+// the proguardFiles below load-bearing and gives android.enableR8.fullMode
+// (android/gradle.properties) something to actually govern.
+def phlixEnableMinify = project.hasProperty('enableMinify')
+
 android {
     namespace 'com.phlixmobile'
     ndkVersion rootProject.ext.ndkVersion
@@ -73,8 +82,14 @@ android {
             // reinstall between builds (signature mismatch). See also README
             // "Deployment" — the published story and this comment must stay true.
             signingConfig signingConfigs.debug
-            minifyEnabled false
-            shrinkResources false
+            // Shrinking is property-gated (phlix-mobile-once-025): the default
+            // build is the unminified sideload artifact, while `-PenableMinify`
+            // (the CI probe leg, and the store recipe in docs/signing.md) runs
+            // R8 full mode over this graph — so the first real R8 exercise
+            // happens on push in CI, not on a store bring-up afternoon.
+            minifyEnabled phlixEnableMinify
+            // AGP requires minify for resource shrinking; one gate, one truth.
+            shrinkResources phlixEnableMinify
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -88,6 +103,8 @@ android {
         disable 'ReleaseLifecycle'
         // Same debug-key hedge: keep lintVitalRelease off the assembleRelease
         // path or the sideload build would die on the disabled-by-id finding.
+        // The -PenableMinify probe leg (phlix-mobile-once-025) exercises the
+        // same assembleRelease path, so this suppression serves it too.
         checkReleaseBuilds false
         // The old blanket `abortOnError false` is GONE: it silenced every
         // other lint finding too. CI runs assembleDebug/assembleRelease only
@@ -153,4 +170,13 @@ dependencies {
     // must declare it; 18.3.0 is the version the auth:21.1.1 graph already
     // resolves (no version bump rides along).
     implementation 'com.google.android.gms:play-services-base:18.3.0'
+
+    // S-native-13 (phlix-mobile-native-012): the Android download engine
+    // runs on WorkManager so in-flight downloads survive process death
+    // instead of dying with a bare thread. Plain work-runtime — the worker
+    // uses the classic Worker API, no ktx/coroutines surface is needed
+    // (work-runtime-ktx is merged in here since 2.10; unused either way).
+    // 2.12.0 is the current release and carries the Android 14
+    // foreground-service-type declaration on SystemForegroundService.
+    implementation 'androidx.work:work-runtime:2.12.0'
 }

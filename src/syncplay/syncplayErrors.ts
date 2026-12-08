@@ -14,12 +14,20 @@
 // speak codes, clients speak languages") and the `phlix-syncplay` SPEC:
 // clients read `error_code` first, then `code`.
 //
-// LANGUAGE: this catalog is ENGLISH-ONLY, deliberately. This repo has no i18n
-// infrastructure today — its 33 screens (27 root + 6 admin) carry inline English strings and it
-// does not depend on @phlix/ui. Shipping a half-wired translation layer would
-// be dishonest. Instead the catalog is a keyed code→message table behind ONE
-// resolver (`describeSyncPlayError`), so a future i18n wave only has to swap
-// the value type for a locale map and every call site keeps working.
+// LANGUAGE: this catalog is ENGLISH-ONLY, deliberately, and that posture is
+// unchanged since this block was written. What HAS changed (S-ui-04/S-ui-04b):
+// the repo now carries an i18n foundation — one grow-only English catalog
+// (`src/i18n/lang/en.json`) behind ONE resolver (`t`), policed by
+// scripts/check-i18n-catalogs.mjs and the machine-checked
+// src/i18n/pinned-files.json list, with screens migrating to it tranche by
+// tranche. This file is NOT converted by that wave: these strings are
+// error-code wire copy with their own parity contract against the contracts
+// registry (syncplayErrors.test.ts), so the catalog stays a keyed
+// code→message table behind ONE resolver (`describeSyncPlayError`).
+// Shipping a half-wired translation layer would be dishonest — so a future
+// locale wave here swaps the value type for a locale map (or routes the
+// values through `t`) in one deliberate act, and every call site keeps
+// working. The app's `@phlix/ui` non-dependency is likewise unchanged.
 //
 // COVERAGE: every member of the contracts `SyncPlayErrorCode` union —
 // the 12 legacy SCREAMING_SNAKE codes of the server's `error_code` wire
@@ -30,10 +38,11 @@
 // `common.not_found`; the v0.5.6→v0.5.7 delta is the docs-currency + wire-truth
 // DTO rewrite — the emitted error-codes.json is BYTE-IDENTICAL across the tag
 // pair (measured at this re-pin), so the twin set stands at 8) — RE-STAMPED at
-// the current pin #v0.5.8: the registry is BYTE-HELD across the v0.5.7→v0.5.8 tag
+// the current pin #v0.5.9: the registry is BYTE-HELD across the v0.5.8→v0.5.9 tag
 // pair (same 205 codes, same md5 5d1783a71a3c4e128b2021327cad3717, MEASURED at
-// this re-pin on both tag trees): the delta is the routeManifest literal-typing
-// restore (CTR-S6) plus a docs wave — a type/docs surface, not the registry —
+// this re-pin on the installed v0.5.9 tree): the delta is the NodeNext d.ts
+// specifier rewrite + SERVER_ROUTE_MANIFEST un-annotated-literal restore +
+// media wire-parity typing — type/build surfaces, not the registry —
 // so the union stands UNMOVED at 12 legacy + 8 twins = 20 (zero catalog rows
 // rotated, zero TS2741) — all 8 LIVE on the
 // current server (srv #798 flipped the

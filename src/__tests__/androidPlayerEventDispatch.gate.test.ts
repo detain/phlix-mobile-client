@@ -81,6 +81,10 @@ function read(label: string, file: string): string {
 
 /** Body slice between two anchors; throws (fail-loud) if anchors absent. */
 function slice(src: string, from: string, to: string, _label: string): string {
+  // CI-sweep-1208 lint cure: `label` never entered the body (the anchor
+  // expects carry the failure context). Underscored per the repo's
+  // argsIgnorePattern '^_' law — call sites keep passing it as slice
+  // documentation; behavior is byte-identical.
   const start = src.indexOf(from);
   expect(start).toBeGreaterThan(-1); // anchor (the construct must exist)
   const end = src.indexOf(to, start + from.length);

@@ -486,6 +486,38 @@ const RootNavigator = () => {
                 headerTintColor: '#fff',
               }}
             />
+            {/* S-mobile-once-37b: admin parity slice routes (screens from
+                part 1, S-mobile-once-37). Entry point: AdminDashboardScreen. */}
+            <Stack.Screen
+              name="AdminHealth"
+              getComponent={() => require('../screens/admin/AdminHealthScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Health',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
+            <Stack.Screen
+              name="AdminStreams"
+              getComponent={() => require('../screens/admin/AdminStreamsScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Active Streams',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
+            <Stack.Screen
+              name="AdminTasks"
+              getComponent={() => require('../screens/admin/AdminTasksScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Tasks',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
             <Stack.Screen
               name="LiveTv"
               getComponent={() => require('../screens/LiveTvScreen').default}
@@ -638,6 +670,22 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'About',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
+            {/* S-mobile-once-33 (phlix-mobile-once-033): the Quick-Connect
+                APPROVER leg. Lazy registration per the MOB-17 law; the
+                LoginScreen entry affordance, the linking table, and
+                registeredRoutesGuard all reference the same name. Lives on
+                the AUTHENTICATED stack because the server makes the session
+                itself the approval authority. */}
+            <Stack.Screen
+              name="QuickConnect"
+              getComponent={() => require('../screens/QuickConnectScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Quick Connect',
                 headerStyle: { backgroundColor: '#1a1a2e' },
                 headerTintColor: '#fff',
               }}

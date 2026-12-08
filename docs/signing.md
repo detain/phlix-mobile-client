@@ -465,6 +465,32 @@ hardcode a password in the Gradle file itself.
 
 > **Note**: Never commit a keystore file or raw credentials to version control. The `.jks` file should be generated locally (see *Creating a New Signing Key*) and the CI step decodes it from a secret at runtime. Because the signing key IS the sideload upgrade identity, back the keystore up with the same urgency as a production secret — a lost key means every installed app must be uninstalled and reinstalled under a new identity (for Play, only pre-enrolled App Signing can bridge the change).
 
+### Store bring-up: the separate lane, and what the CI probe already de-risked (phlix-mobile-once-025)
+
+A Play Store build (a real keystore + a shrunk, optimized AAB) remains its
+own bring-up lane — this document is that lane's runbook, and the honest
+state after this section is:
+
+- **Signing machinery: still NOT in the repo.** No `KEYSTORE_*` read exists
+  in `android/app/build.gradle` and no workflow triggers on version tags.
+  The recipe above stays the plan, not the status quo; every artifact CI
+  publishes is debug-signed and unminified.
+- **Shrinking: property-gated and CI-exercised.** `android/app/build.gradle`
+  derives `phlixEnableMinify` from `-PenableMinify`; default builds keep
+  `minifyEnabled false`, so the rolling sideload artifact is unchanged. The
+  `android-r8-probe` job in `.github/workflows/build-android.yml` runs
+  `assembleRelease -PenableMinify` on every push: the first real R8
+  exercise against this dependency graph happens in CI, not on the store
+  bring-up afternoon, and `android.enableR8.fullMode=true`
+  (`android/gradle.properties`) governs that path with real effect. A red
+  probe leg means the R8 rules (`proguard-rules.pro`) need work — that is
+  precisely this lane's bring-up debt surfacing early, never a reason to
+  weaken the probe.
+- **Producing the store AAB** once the keystore is wired: run
+  `./gradlew bundleRelease -PenableMinify` with the four `KEYSTORE_*`
+  environment values set — the same property the probe leg exercises, so by
+  the time a store build happens it is a re-run, not a first run.
+
 ### Known Issues
 
 - **"Keystore was tampered with, or password was incorrect"**: The keystore password or key password is wrong. Double-check the credentials.

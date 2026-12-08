@@ -95,6 +95,28 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setPlaybackRate(args.getDouble(0))
                 }
             }
+            // S-mobile-once-10b (finding mobile-once-010): audio-rendition
+            // switch by the per-type ordinal index (view-side bounds check);
+            // iOS PhlixPlayerViewManager.m setAudioTrack extern parity.
+            "setAudioTrack" -> {
+                if (args != null && args.size() > 0) {
+                    view.setAudioTrack(args.getDouble(0).toInt())
+                }
+            }
+            // S-mobile-once-55b (finding phlix-mobile-once-056): graduated the
+            // brightness + aspect arms (view-side clamp / fail-soft); iOS
+            // PhlixPlayerViewManager.m setBrightness/setVideoGravity externs
+            // parity.
+            "setBrightness" -> {
+                if (args != null && args.size() > 0) {
+                    view.setBrightness(args.getDouble(0))
+                }
+            }
+            "setVideoGravity" -> {
+                if (args != null && args.size() > 0) {
+                    view.setVideoGravity(args.getString(0) ?: "")
+                }
+            }
             // S-mobile-once-13 (finding mobile-once-031): PiP arms — iOS
             // PhlixPlayerViewManager.m startPiP/stopPiP parity (no args cross
             // the bridge; the view resolves the activity itself). Declared

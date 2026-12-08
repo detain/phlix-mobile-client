@@ -24,15 +24,22 @@ const read = (rel: string) =>
   fs.readFileSync(path.resolve(__dirname, '../../..', rel), 'utf8');
 
 describe('M-MOBILE-47 — Search filter sheet', () => {
-  const source = read('src/screens/SearchScreen.tsx');
+  // CI-sweep-1208 pin rotation (windows precedent): the filter sheet moved
+  // out of SearchScreen.tsx into the shared src/screens/search/
+  // MediaFilterControls.tsx (media-filter-controls era). Both behavioral
+  // laws still hold at the new home — the pins follow the code, the
+  // assertions do not weaken: KeyboardAvoidingView behavior="padding" still
+  // wraps the sheet (:216) and the body ScrollView still carries
+  // keyboardShouldPersistTaps="handled" (:224-226).
+  const source = read('src/screens/search/MediaFilterControls.tsx');
 
   test('the sheet lives inside a KeyboardAvoidingView', () => {
-    expect(source).toMatch(/<KeyboardAvoidingView[^>]*behavior="padding"[^>]*style=\{styles\.modalSheet\}/);
+    expect(source).toMatch(/<KeyboardAvoidingView[^>]*behavior="padding"[^>]*style=\{filterStyles\.modalSheet\}/);
   });
 
   test('the body ScrollView keeps taps (first tap hits the field, not a dismiss)', () => {
     expect(source).toMatch(
-      /<ScrollView\s+style=\{styles\.modalBody\}\s+keyboardShouldPersistTaps="handled"/
+      /<ScrollView\s+style=\{filterStyles\.modalBody\}\s+keyboardShouldPersistTaps="handled"/
     );
   });
 });

@@ -25,36 +25,11 @@
         "minimatch"
       ],
       "fixAvailable": false
-    },
-    "deepmerge": {
-      "name": "deepmerge",
-      "severity": "low",
-      "via": [
-        {
-          "source": 1,
-          "name": "deepmerge",
-          "dependencyPath": [
-            0,
-            1
-          ],
-          "title": "Advisory GHSA-gcqx-w48m-w2h4",
-          "url": "https://github.com/advisories/GHSA-gcqx-w48m-w2h4",
-          "severity": "low",
-          "cwe": [
-            "CWE-400"
-          ],
-          "range": ">=4.2.0 <=4.3.1"
-        }
-      ],
-      "effects": [
-        "deepmerge"
-      ],
-      "fixAvailable": false
     }
   },
   "metadata": {
     "vulnerabilities": {
-      "total": 2
+      "total": 1
     }
   }
 }

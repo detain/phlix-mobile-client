@@ -23,6 +23,10 @@
  * cannot poison a pin, and a committed plant cannot escape one. The same
  * lens adds the placement pins for the two @react-native-community/cli
  * build-time packages this step moved out of runtime dependencies.
+ *
+ * S-mobile-once-59 (review phlix-mobile-once-061): adds the full SHA-pin
+ * sweep law for the trio's `uses:` lines — format guard plus an exact
+ * pin-set census (see the describe block near the end of this file).
  */
 import fs from 'fs';
 import path from 'path';
@@ -74,15 +78,18 @@ describe('CI installs honor the tracked lockfile (review mobile__devops MAJ-2)',
     }
   });
 
-  it('exactly five legs run the lock-verbatim `npm ci --allow-git=all`', () => {
-    // 1 (test) + 2 (android debug/release) + 2 (ios debug/release). A NEW
+  it('exactly six legs run the lock-verbatim `npm ci --allow-git=all`', () => {
+    // 1 (test) + 3 (android debug/release/R8-probe) + 2 (ios debug/release).
+    // The probe job (S-mobile-once-30) needs node_modules for the React
+    // Native gradle config hook, so it runs the same lock-verbatim install.
+    // A NEW
     // workflow file must add its leg lawfully — update the expected count
     // deliberately when jobs are born, never silently.
     const legs = WORKFLOWS.reduce(
       (sum, file) => sum + (read(file).match(/run: npm ci --allow-git=all/g) ?? []).length,
       0
     );
-    expect(legs).toBe(5);
+    expect(legs).toBe(6);
   });
 
   it('the lock the legs honor is real and present', () => {
@@ -157,17 +164,22 @@ describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
 
   it('the allowlist carries EXACTLY the reviewed advisory set (rotate deliberately)', () => {
     // Measured residuals after the in-range clears landed (w12 L10, 2026-11-08):
-    // the 6 highs + every other moderate cleared in-range; these two sit
-    // beyond their declaring parents' ranges (typescript-estree's minimatch
-    // cap + deepmerge no-patch). The glob row dropped 2026-11-11 by its own
-    // removal ritual — override bumped to ^14.0.5 with the full battery green.
+    // the 6 highs + every other moderate cleared in-range; the minimatch one
+    // sits beyond its declaring parent's range (test-exclude caps at ^10.2.2
+    // since the 2026-12-08 re-anchor — typescript-estree moved to ^11.0.1 and
+    // resolved clean). The glob row dropped 2026-11-11 and the deepmerge row
+    // dropped 2026-12-08, each by its own removal ritual (override bump with
+    // the battery green / advisory gone from the report with the package
+    // unmoved — entry + fixture + census row in the same commit). A SECOND
+    // minimatch alert (GHSA-c859-jr93-m5j4, same flagged 10.2.6 node) stays
+    // UNALLOWLISTED pending owner adjudication — record: CHANGELOG 2026-12-08
+    // + lane register.
     // The ids' justifications/removal plans live in the
     // gate header records — a silent add or silent drop both redden this pin.
     const gate = fs.readFileSync(GATE, 'utf8');
     const ids = Array.from(new Set(gate.match(/GHSA-[0-9a-z]+(-[0-9a-z]+){2,3}/g) ?? [])).sort();
     expect(ids).toEqual([
-      'GHSA-g3hv-75wg-m249', // minimatch (moderate, dev-chain, typescript-estree-capped)
-      'GHSA-gcqx-w48m-w2h4', // deepmerge (low, dev-chain, no-patch-ever)
+      'GHSA-g3hv-75wg-m249', // minimatch (moderate, dev-chain, test-exclude-capped)
     ]);
   });
 
@@ -302,5 +314,66 @@ describe('S-mobile-once-40: RN CLI build-time packages are dev-only (review phli
       }
       expect(out.trim()).toBe('');
     }
+  });
+});
+
+/**
+ * S-mobile-once-59 (review phlix-mobile-once-061): full SHA-pin sweep of the
+ * workflow trio. A floating `uses:` ref is a supply-chain pivot — the runner
+ * fetches whatever the ref points at WHEN THE JOB RUNS, not what was
+ * reviewed when the line was written. Two mutation shapes existed here:
+ *  - a mutable MAJOR tag (actions/checkout@v7 re-points on every v7.x.y
+ *    release), and
+ *  - a moving version BRANCH: ruby/setup-ruby@v1 is not a tag at all —
+ *    ruby/setup-ruby publishes v1.x.y tags and floats `v1` as a branch, so
+ *    GitHub's tag-then-branch resolution silently executed each new release
+ *    from day one.
+ * The cure generalizes the discipline the release job already used for
+ * attest-build-provenance (S-mobile-once-28): pin every action to its full
+ * 40-hex commit SHA, annotate the resolved version so the bump story stays
+ * readable. Two laws below:
+ *  (a) FORMAT — every collected ref matches `<action>@<40-hex>`. (A trailing
+ *      ` # vX.Y.Z` annotation is allowed and stripped before the shape
+ *      check; `uses: ./local-action` — the one Actions form with no ref —
+ *      cannot pass the shape and has no member in the trio, so the law
+ *      stays exact rather than opening an exemption.)
+ *  (b) CENSUS — the exact distinct (action, SHA) set. Reverting any line to
+ *      a tag, swapping an SHA, or adding a new unpinned action all redden
+ *      it; a legitimate version bump rotates the workflow line AND this
+ *      list in the same commit, never silently.
+ */
+describe('S-mobile-once-59: workflow trio `uses:` lines are SHA-pinned (review phlix-mobile-once-061)', () => {
+  /** Every `uses:` ref string across the trio (annotations stripped). */
+  const usesRefs = (): string[] =>
+    WORKFLOWS.flatMap((file) =>
+      Array.from(read(file).matchAll(/^\s*uses:\s*(\S+)(?:\s+#.*)?$/gm), (m) => m[1])
+    );
+
+  it('each workflow carries uses: lines (the census below is non-vacuous)', () => {
+    for (const file of WORKFLOWS) {
+      expect((read(file).match(/^\s*uses:/gm) ?? []).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('no uses: line floats on a tag or branch — every ref is a 40-hex SHA', () => {
+    const floats = usesRefs().filter((ref) => !/^[^@\s]+@[0-9a-f]{40}$/.test(ref));
+    expect(floats).toEqual([]);
+  });
+
+  it('the pin census equals the reviewed set (rotate deliberately on bumps)', () => {
+    const pins = Array.from(new Set(usesRefs())).sort();
+    expect(pins).toEqual([
+      'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8', // v4.2.2 (pre-existing, S-mobile-once-28)
+      'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9', // v6.1.0
+      'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', // v7.0.1
+      'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333', // v8.0.2
+      'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880', // v6.3.0
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce', // v7.2.0
+      'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', // v7.0.2
+      'android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699', // v4.0.1 (pre-existing)
+      'codacy/codacy-coverage-reporter-action@89d6c85cfafaec52c72b6c5e8b2878d33104c699', // v1.3.0 (pre-existing)
+      'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5', // v7.1.1
+      'ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4', // v1.346.0 (was the moving `v1` BRANCH — no v1 tag exists)
+    ]);
   });
 });

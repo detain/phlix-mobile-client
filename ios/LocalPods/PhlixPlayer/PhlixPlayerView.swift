@@ -54,6 +54,28 @@ class PhlixPlayerView: RCTViewManager {
         withPlayerView(reactTag) { $0.setPlaybackRate(rate) }
     }
 
+    // S-mobile-once-10b (finding mobile-once-010): audio-rendition switch arm.
+    // The bridge passes the track's per-type ordinal index positionally (see
+    // the .m extern); the wrapper resolves it against the audible selection
+    // group and stores it view-side (player-recreation law, S-mobile-once-12
+    // precedent).
+    @objc func setAudioTrack(_ reactTag: NSNumber, index: Double) {
+        withPlayerView(reactTag) { $0.setAudioTrack(Int(index)) }
+    }
+
+    // S-mobile-once-55b (finding phlix-mobile-once-056): arms for the pair
+    // S-mobile-once-55 staged. setBrightness takes a 0..1 number applied at
+    // SCREEN level by the wrapper; setVideoGravity takes the AspectMode wire
+    // string ('fit' | 'fill' | 'stretch') and is resolved view-side — an
+    // unknown value fails soft, mirroring the out-of-range audio-ordinal law.
+    @objc func setBrightness(_ reactTag: NSNumber, brightness: Double) {
+        withPlayerView(reactTag) { $0.setBrightness(brightness) }
+    }
+
+    @objc func setVideoGravity(_ reactTag: NSNumber, gravity: String) {
+        withPlayerView(reactTag) { $0.setVideoGravity(gravity) }
+    }
+
     @objc func startPiP(_ reactTag: NSNumber) {
         withPlayerView(reactTag) { $0.startPiP() }
     }
@@ -62,15 +84,14 @@ class PhlixPlayerView: RCTViewManager {
         withPlayerView(reactTag) { $0.stopPiP() }
     }
 
-    // S-native-04 (findings mobile-native-027/028): there is deliberately NO
-    // dispose:/teardown: command here. Release is native-lifecycle-driven, on
-    // both platforms: Android RN calls the manager's onDropViewInstance
-    // (PhlixPlayerViewManager.kt -> PhlixPlayerView.onDropViewInstance), and
-    // the iOS interop layer signals the same drop by removing the manager's
-    // paper view from its superview — see PhlixPlayerViewWrapper.removeFrom-
-    //Superview() / teardown() below. A JS-dispatched dispose command that
-    // nothing dispatches would be another mobile-native-001-class fiction;
-    // the command surface stays pinned 1:1 with PHLIX_PLAYER_COMMANDS.
+    // S-native-04 (findings mobile-native-027/028): a deliberate omission —
+    // this manager exports NO dispose:/teardown: command. Android's drop hook
+    // is native-lifecycle-driven (onDropViewInstance in
+    // PhlixPlayerViewManager.kt:123), the JS-visible command surface is pinned
+    // 1:1 against the src/native manifest, and a command JS never dispatches
+    // would be dead code of the mobile-native-001 class. The release path
+    // here is the wrapper-side drop hook: removeFromSuperview() / teardown()
+    // below.
 }
 
 class PhlixPlayerViewWrapper: UIView {
@@ -87,52 +108,67 @@ class PhlixPlayerViewWrapper: UIView {
 
     // Properties
     @objc var src: String = "" {
-        didSet { loadVideo() }
+        didSet {
+            // S-mobile-once-10b: the audio selection is scoped to the LOADED
+            // title (PlayerScreen resets its rails on every media load — the
+            // r1 persistence-scoping law). Drop the stored ordinal on a
+            // genuine src change; keep it across a same-src reload. Since
+            // S-native-03 subtitle swaps NO LONGER reload the video, so this
+            // arm fires only on a real title change; a subtitle change flows
+            // through applySubtitleSelection() on the live item instead.
+            if oldValue != src {
+                audioTrackIndex = nil
+            }
+            loadVideo()
+        }
     }
 
-    // S-native-02 (finding mobile-native-010): RN does not specify prop
-    // application order, so `src` can land BEFORE these two and loadVideo()
-    // runs on the ivar defaults (autoPlay=true, position=0). As plain stored
-    // props the later writes changed only ivars nobody re-read: the "don't
-    // autoplay" preference lost to an autoplaying video and history-resume
-    // started from zero. Each didSet re-applies the settled value to a LIVE
-    // player, mirroring Android's setAutoPlay/setStartPosition. Event grammar
-    // law (finding mobile-native-026, one cross-platform contract): 'pause'
-    // is emitted only when playback actually stopped — so the autoPlay=false
-    // arm stays silent on an already-paused player.
+    // S-native-02 (finding mobile-native-010): these two props were a one-shot
+    // read inside loadVideo() — RN does NOT guarantee bridge prop order, so an
+    // autoPlay/startPosition that settled AFTER the src didSet had already
+    // built (and possibly started) the player was silently dropped until the
+    // next src change. They now re-apply to the LIVE player, mirroring the
+    // established volume/muted didSet family below and Android's
+    // setAutoPlay/setStartPosition parity.
     @objc var autoPlay: Bool = true {
         didSet {
-            guard oldValue != autoPlay, let player else { return }
-            if autoPlay {
-                play()
-            } else if player.timeControlStatus != .paused {
-                // Running or stalled-while-waiting: honoring autoPlay=false
-                // means pausing. Already .paused (or waiting after an explicit
-                // pause): no edge, no event — pause() must not fabricate one.
-                pause()
-            }
+            guard oldValue != autoPlay else { return }
+            applyAutoPlayState()
         }
     }
 
     @objc var startPosition: Double = 0 {
         didSet {
-            guard oldValue != startPosition, let player, startPosition > 0 else { return }
-            player.seek(to: CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
+            // Android parity (setStartPosition): seek a live player on the
+            // settled value only. 0 means "start at the beginning" and
+            // loadVideo() never seeks back, so only positive settles act.
+            guard oldValue != startPosition, startPosition > 0 else { return }
+            player?.seek(to: CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
         }
     }
 
-    // E3-native (UNTESTED in CI): selected subtitle VTT URL, "" = off.
-    // AVPlayer cannot trivially side-load a remote sidecar WebVTT into a plain
-    // AVURLAsset; full support needs an AVMutableComposition / AVAssetResourceLoader
-    // sidecar pipeline. We store the selection and re-load so the seam is in place;
-    // deep rendering is deferred and must be verified on-device.
+    // S-native-03 (finding phlix-mobile-native-019, supersedes the E3-native
+    // seam): the selected subtitle VTT URL, "" = off. A swap now applies to
+    // the LIVE item via applySubtitleSelection() — never a reload. The old
+    // arm re-entered loadVideo() for the SAME src: AVFoundation rebuilt the
+    // player against the same asset, rendered nothing new (the external
+    // sidecar was never muxed by a reload either — S507/AD-8 delivery:
+    // 'external'), and threw away the playhead. Removing the rebuild means
+    // currentTime needs no capture/restore because there IS no reload; any
+    // future reload arm must re-adopt the live position per the playjump
+    // law (PlayerScreen.tsx setPlayerStartPosition before the direct→HLS
+    // swap is the JS-side exemplar). Remote sidecar WebVTT into a plain
+    // AVURLAsset still needs an AVMutableComposition /
+    // AVAssetResourceLoaderDelegate pipeline — that rendering half stays
+    // deferred (TODO below) and must keep this no-reload contract.
     @objc var subtitleUrl: String = "" {
         didSet {
             // TODO(E3-native): render selected subtitleUrl via AVMutableComposition
             // (merge external WebVTT as a text track) or AVAssetResourceLoaderDelegate.
-            // Re-load only when the source is already set and the value changed.
-            if !src.isEmpty && oldValue != subtitleUrl {
-                loadVideo()
+            // Apply to the live asset on change; device-verified only (no
+            // Xcode target on this venue).
+            if oldValue != subtitleUrl {
+                applySubtitleSelection()
             }
         }
     }
@@ -168,10 +204,150 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
+    // S-mobile-once-10b (finding mobile-once-010): the selected audio
+    // rendition, by PER-TYPE ordinal index. The index space is the server's
+    // media_a{index}.m3u8 numbering (== wire AudioTrack.index == the order of
+    // the EXT-X-MEDIA TYPE=AUDIO lines in the master playlist) — the wire `id`
+    // is a media_streams DB uuid that never crosses into the manifest, so the
+    // ordinal is the only join key shared with AVFoundation's group.options.
+    // Stored on the VIEW (player-recreation law, playbackRate precedent): a
+    // src reload rebuilds the asset, and the item-ready arm re-applies.
+    private(set) var audioTrackIndex: Int?
+
+    func setAudioTrack(_ index: Int) {
+        audioTrackIndex = index
+        applyAudioTrackSelection()
+    }
+
+    /// Best-effort select of the stored ordinal within the asset's audible
+    /// media-selection group. Fail-soft by design: a missing group (not yet
+    /// loaded, or a source with no advertised alternates) or an out-of-range
+    /// ordinal must never break a working player — the JS side owns the
+    /// rails, and the item-ready arm retries once options are loadable.
+    /// Device-verified only (this venue builds no Xcode target); mirrors
+    /// Android's applyAudioTrackOverride in PhlixPlayerView.kt.
+    private func applyAudioTrackSelection() {
+        guard let index = audioTrackIndex, let asset = playerItem?.asset else { return }
+        guard let group = asset.mediaSelectionGroup(forMediaCharacteristic: .audible) else { return }
+        guard index >= 0, index < group.options.count else { return }
+        asset.select(group.options[index], in: group)
+    }
+
+    /// S-native-03 (finding phlix-mobile-native-019): apply the stored
+    /// `subtitleUrl` selection to the LIVE item — the subtitle mirror of
+    /// applyAudioTrackSelection(), same fail-soft contract. The server
+    /// delivers subtitles as external signed sidecars (S507/AD-8), so HLS
+    /// masters carry no legible AVMediaSelectionGroup: there the pick is
+    /// stored and the arm no-ops (rendering stays deferred to the E3 TODO
+    /// below the property). Where a legible group DOES exist — muxed
+    /// direct-play files with embedded text tracks — "" selects off and a
+    /// URL selects by the POSITIONAL ordinal the server embeds in the
+    /// sidecar path (`/subtitles/{index}` on the playback-info rail,
+    /// `sub-{index}.vtt` in the transcode job dir), matching group.options
+    /// order exactly like the audio arm matches group.options[index].
+    /// Called from didSet AND the item-ready arm (options only reliably
+    /// answer once the item is loaded, 10b precedent). Device-verified only.
+    private func applySubtitleSelection() {
+        guard let asset = playerItem?.asset else { return }
+        guard let group = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
+        if subtitleUrl.isEmpty {
+            asset.select(nil, in: group)
+            return
+        }
+        guard let ordinal = Self.subtitleOrdinal(in: subtitleUrl) else { return }
+        guard ordinal >= 0, ordinal < group.options.count else { return }
+        asset.select(group.options[ordinal], in: group)
+    }
+
+    /// Parse the positional sidecar ordinal out of a signed subtitle URL
+    /// (query stripped): `/subtitles/{index}` (SubtitleController route) or
+    /// `/sub-{index}.vtt` (TranscodeManager job-dir naming). Nil when the
+    /// URL carries neither shape — the caller fails soft.
+    private static func subtitleOrdinal(in url: String) -> Int? {
+        let path = url.components(separatedBy: "?").first ?? url
+        for marker in ["/subtitles/", "/sub-"] {
+            guard let range = path.range(of: marker, options: .backwards) else { continue }
+            let digits = path[range.upperBound...].prefix { $0.isNumber }
+            guard let value = Int(digits) else { continue }
+            return value
+        }
+        return nil
+    }
+
+    // S-mobile-once-55b (finding phlix-mobile-once-056): the selected aspect
+    // stance, stored on the VIEW (player-recreation law, playbackRate
+    // precedent). 'fit' == .resizeAspect == the implicit behavior both players
+    // had before this arm existed, so the default can never disagree with the
+    // bridge. The AVPlayerLayer survives loadVideo's cleanup (only player/
+    // item are nilled), but setupPlayer adopts the stored value too so any
+    // future layer recreation keeps the user's choice.
+    private(set) var videoGravityMode: String = "fit"
+
+    private static func avVideoGravity(for mode: String) -> AVLayerVideoGravity {
+        switch mode {
+        case "fill": return .resizeAspectFill
+        case "stretch": return .resize
+        default: return .resizeAspect
+        }
+    }
+
+    /// Map the AspectMode wire string onto AVPlayerLayerVideoGravity and apply
+    /// it immediately. Unknown modes are IGNORED (fail-soft): a stale or
+    /// foreign gravity string must never break a working player — mirrors
+    /// Android's setVideoGravity in PhlixPlayerView.kt. Device-verified only
+    /// (this venue builds no Xcode target).
+    func setVideoGravity(_ mode: String) {
+        switch mode {
+        case "fit", "fill", "stretch": break
+        default: return
+        }
+        videoGravityMode = mode
+        playerLayer?.videoGravity = Self.avVideoGravity(for: mode)
+    }
+
+    /// S-mobile-once-55b: the brightness arm — a SCREEN-level override, which
+    /// is what the edge-swipe gesture means to a viewer (not an audio-volume
+    /// re-channel). UIScreen.main.brightness changes device brightness
+    /// SYSTEM-WIDE; Android's arm is app-window-scoped (WindowManager
+    /// LayoutParams.screenBrightness) — that scope divergence is platform-
+    /// inherent (Android has no unprivileged system-wide lever) and is
+    /// disclosed, not papered over. Clamped 0..1 view-side before applying.
+    func setBrightness(_ value: Double) {
+        #if os(iOS)
+        UIScreen.main.brightness = CGFloat(max(0, min(1, value)))
+        #endif
+    }
+
     /// Single source of truth mapping (volume, muted) onto the live player.
     private func applyVolumeState() {
         let clamped = max(0, min(1, volume))
         player?.volume = muted ? 0 : clamped
+    }
+
+    // S-native-02 (finding mobile-native-010): the live re-application arm of
+    // the autoPlay prop. Media3 parity note: Android flips playWhenReady via
+    // Player.play()/pause() (events ride onIsPlayingChanged); AVPlayer has no
+    // such flag, so this mirrors the explicit play()/pause() commands' shape —
+    // including the S-native-02 grammar law that a deliberate start/stop edge
+    // announces itself as 'play'/'pause'. timeControlStatus guards make it
+    // idempotent: a true-settle while already playing/waiting does nothing, a
+    // false-settle while paused does not fire a duplicate 'pause'.
+    private func applyAutoPlayState() {
+        guard let player else { return }
+        if autoPlay {
+            if player.timeControlStatus == .paused {
+                ensureAudioSession()
+                player.play()
+                // S-mobile-once-12 law: every start arm re-adopts the rate.
+                if playbackRate != 1.0 {
+                    player.rate = playbackRate
+                }
+                onPlaybackEvent?(["event": "play"])
+            }
+        } else if player.timeControlStatus != .paused {
+            player.pause()
+            onPlaybackEvent?(["event": "pause"])
+        }
     }
 
     // S-native-20 (finding mobile-native-037): AVFoundation's
@@ -209,7 +385,9 @@ class PhlixPlayerViewWrapper: UIView {
 
     private func setupPlayer() {
         playerLayer = AVPlayerLayer()
-        playerLayer?.videoGravity = .resizeAspect
+        // S-mobile-once-55b: adopt the STORED mode ('fit' default == the old
+        // hardcoded .resizeAspect) so layer recreation cannot reset the pick.
+        playerLayer?.videoGravity = Self.avVideoGravity(for: videoGravityMode)
         playerLayer?.frame = bounds
         if let playerLayer = playerLayer {
             self.layer.addSublayer(playerLayer)
@@ -272,13 +450,23 @@ class PhlixPlayerViewWrapper: UIView {
         }
 
         if autoPlay {
-            // S-native-02 (finding mobile-native-026): autoplay routes through
-            // play() so it emits the 'play' event. The old bare player?.play()
-            // left the JS playing-flag false on an actually-playing video
-            // until the first onProgress tick, while Android's listener already
-            // spoke 'play' on autoplay. play() keeps the S-mobile-once-12 rate
-            // adoption and the M-MOBILE-02 audio-session arm as one source.
-            play()
+            ensureAudioSession()
+            player?.play()
+            // S-mobile-once-12: the freshly created player runs at rate 1.0 —
+            // adopt the stored selection so a speed change survives a src
+            // swap without waiting for the next play()/ready re-arm.
+            if playbackRate != 1.0 {
+                player?.rate = playbackRate
+            }
+            // S-native-02 (finding mobile-native-026): ONE cross-platform
+            // event grammar. A deliberate start IS a 'play' edge: Android
+            // announces autoplay through onIsPlayingChanged when playback
+            // rolls, while AVPlayer has no KVO edge for play() — so the src
+            // arm announces it here, exactly like the explicit play()
+            // command does. Without it, a manual-pause-then-play UI state
+            // could never observe the autoplay start (JS isPlaying/store/
+            // notification/server-report all key off this event).
+            onPlaybackEvent?(["event": "play"])
         }
 
         // Observe playback end
@@ -318,6 +506,16 @@ class PhlixPlayerViewWrapper: UIView {
     override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
         if keyPath == "status" {
             if playerItem?.status == .readyToPlay {
+                // S-mobile-once-10b: the audible selection group only
+                // reliably answers after the item is ready — re-apply the
+                // stored ordinal here so a selection made before (or across)
+                // a reload lands (Android re-applies via onTracksChanged).
+                applyAudioTrackSelection()
+                // S-native-03: same load-order contract for the legible
+                // group — re-apply the stored subtitle selection on the
+                // freshly loaded item (no reload is triggered by a
+                // subtitle swap itself).
+                applySubtitleSelection()
                 onPlaybackEvent?(["event": "ready"])
             } else if playerItem?.status == .failed {
                 // S-native-20: scrub signed-URL credentials before the error
@@ -371,8 +569,9 @@ class PhlixPlayerViewWrapper: UIView {
     // (speaker → headphones), not an interruption, and must not pause.
     // This arm is iOS-only by mandate: findings mobile-native-027/028 are
     // AVAudioSession-specific, and the Android player carries no
-    // AudioManager/noisy receiver to mirror (checked at this commit — its
-    // release story is the onDropViewInstance/detach pair cited above).
+    // AudioManager/noisy receiver (checked against the Android sources at
+    // this commit); its release story is the onDropViewInstance/detach pair
+    // cited on teardown() below.
     @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
@@ -465,7 +664,7 @@ class PhlixPlayerViewWrapper: UIView {
 
     // S-native-04 (findings mobile-native-027/028): the single full-release
     // entry point, iOS mirror of Android's onDropViewInstance()/releasePlayer()
-    // (PhlixPlayerView.kt:499/:486). It unwinds EVERYTHING this view holds on
+    // (PhlixPlayerView.kt:542/:529). It unwinds EVERYTHING this view holds on
     // the app-global audio stack: player pipeline and observers (cleanup()),
     // Picture-in-Picture, the playerLayer→player retain edge, and the active
     // .playback audio session. cleanup() alone is the per-load partial release
@@ -477,8 +676,8 @@ class PhlixPlayerViewWrapper: UIView {
         cleanup()
         // Stop PiP BEFORE releasing: an active floating layer keeps the player
         // on life support after the surface is gone — that is the zombie-
-        // playback half of finding 028 (Android's releasePlayer tears the
-        // ExoPlayer off its surface the same way). Then drop our reference so
+        // playback half of finding 028 (Android's releasePlayer detaches the
+        // player from its surface the same way). Then drop our reference so
         // the controller's own player retention dies with the view.
         if #available(iOS 14.0, *) {
             pipController?.stopPictureInPicture()
@@ -496,13 +695,12 @@ class PhlixPlayerViewWrapper: UIView {
     // Fabric interop layer, and the interop layer gives the manager NO
     // per-view drop callback — the adapter that owns the paper view releases
     // it with removeFromSuperview on unmount/recycle. That call is therefore
-    // the honest drop signal (the JS-visible surface can only reach the
-    // exported command set), and deinit is NOT sufficient: the UI manager tag
+    // the honest drop signal, and deinit is NOT sufficient: the UI manager tag
     // registry that S-native-01 reads for command routing can keep a recycled
     // wrapper alive indefinitely, so the audio session and observers would
     // stay pinned with no deinit ever running (exactly finding 027). Re-attach
-    // without a new src stays released — same posture as Android, which also
-    // never re-initializes in onAttachedToWindow.
+    // without a new src stays released — same posture as Android, which has no
+    // re-initialization on re-attach either.
     override func removeFromSuperview() {
         teardown()
         super.removeFromSuperview()

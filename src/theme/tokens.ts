@@ -23,7 +23,9 @@
  * hex literals inside StyleSheet.create blocks in the files converted here,
  * and the converted files list is the pin — new files join by converting,
  * never by being born raw. Estate precedent: the console client's
- * check-i18n-hardcoded pinned-file-list (same grow-only discipline).
+ * check-i18n-hardcoded pinned-file-list (same grow-only discipline), since
+ * S-ui-04 mirrored in-repo by scripts/check-i18n-catalogs.mjs and its
+ * machine-checked artifact src/i18n/pinned-files.json.
  *
  * Scope note: rgba() alpha composites (scrims, pressed states) are NOT yet
  * tokenized — they are shades of these colors, and inventing an alpha

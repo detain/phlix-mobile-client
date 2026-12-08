@@ -8,6 +8,8 @@
 // src/stores/useSettingsStore.ts
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { colors } from '../theme/tokens';
+import type { MobilePalette } from '../theme/serverTheme';
 
 interface SettingsState {
   // Playback settings
@@ -34,6 +36,14 @@ interface SettingsState {
 
   // App settings
   theme: 'dark' | 'light' | 'system';
+  // S-mobile-once-38 (finding phlix-mobile-once-038): the SERVER-side theme
+  // id (GET /themes vocabulary: built-in id or enabled plugin slug), stored
+  // at /users/me/settings and mirrored here so the picker row survives a
+  // restart before the first server read. This is NOT the legacy `theme`
+  // field above (that is the local 'dark'|'light'|'system' preference the
+  // web era left behind; its zero-readers status is a separate owned row,
+  // not this step's invention). The mirror is device-global like serverUrl.
+  serverTheme: string;
   // M-MOBILE-89 (review mobile__exploiter Minor 5, M-MOBILE-33 theater-switch
   // doctrine "make it real or remove it"): `showAdultContent` was persisted,
   // type-validated and read by NOTHING — zero UI, zero consumers, and actual
@@ -55,6 +65,18 @@ interface SettingsState {
   // notice can never be written to, or resurrected from, the blob.
   error: string | null;
 
+  // S-mobile-once-38: the LIVE resolved theme slots — same transient law as
+  // `error` above (declared outside defaultSettings, never blob-persisted):
+  // the palette is DERIVED state (theme id + gallery + package tokens), and
+  // resurrecting a painted palette from a stale blob would render a theme
+  // the server no longer authorises. themePalette starts at the tokens.ts
+  // literals so the app paints correctly before any theme read lands.
+  themePalette: MobilePalette;
+  /** One-line disclosure when the stored theme cannot render (null = none). */
+  serverThemeNote: string | null;
+  /** Dark posture of the live palette (status-bar / chrome gates). */
+  serverThemeDark: boolean;
+
   // Actions
   setDefaultQuality: (quality: string) => void;
   setAutoplay: (autoplay: boolean) => void;
@@ -65,6 +87,20 @@ interface SettingsState {
   setDownloadPath: (path: string) => void;
   setDownloadOverWifiOnly: (enabled: boolean) => void;
   setTheme: (theme: 'dark' | 'light' | 'system') => void;
+  // S-mobile-once-38: writes the resolved theme state in ONE update (id +
+  // live slots) and persists the id mirror. Never call per-slot — a torn
+  // half-applied palette is exactly the artifact law this action exists to
+  // prevent.
+  setServerThemeState: (next: {
+    serverTheme: string;
+    themePalette: MobilePalette;
+    serverThemeNote: string | null;
+    serverThemeDark: boolean;
+  }) => void;
+  // S-mobile-once-38: sign-out door — drop the LIVE paint back to the boot
+  // defaults so the next account never inherits the previous one's theme,
+  // while the serverTheme id mirror (device-global, like serverUrl) stays.
+  resetServerThemeLive: () => void;
   setEnableNotifications: (enable: boolean) => void;
   setEnableBiometricAuth: (enable: boolean) => void;
   setServerUrl: (url: string) => void;
@@ -125,6 +161,11 @@ const defaultSettings = {
   downloadOverWifiOnly: true,
   downloadPath: '',
   theme: 'dark' as const,
+  // S-mobile-once-38: server theme id mirror ('' = never chosen). A plain
+  // string by design: sanitizeSettings' type check is the door, and an
+  // unknown id is HONEST data (the resolver renders its disclosure note),
+  // unlike the typed `theme` union above which whitelists via THEME_VALUES.
+  serverTheme: '',
   enableNotifications: true,
   enableBiometricAuth: false,
   serverUrl: '',
@@ -136,6 +177,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   // S-data-04: declared here, deliberately NOT inside defaultSettings — see
   // the interface docblock (blob must never carry or revive the notice).
   error: null,
+  // S-mobile-once-38: same transient law as `error` — live paint slots,
+  // seeded to the boot defaults until a theme read lands.
+  themePalette: colors,
+  serverThemeNote: null,
+  serverThemeDark: true,
 
   setDefaultQuality: (quality) => {
     set({ defaultQuality: quality });
@@ -174,6 +220,21 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setTheme: (theme) => {
     set({ theme });
     get().saveSettings();
+  },
+  setServerThemeState: (next) => {
+    // ONE update for id + live slots (interface docblock), then persist the
+    // id mirror; saveSettings' explicit list carries serverTheme and
+    // deliberately omits the transient slots.
+    set({
+      serverTheme: next.serverTheme,
+      themePalette: next.themePalette,
+      serverThemeNote: next.serverThemeNote,
+      serverThemeDark: next.serverThemeDark,
+    });
+    get().saveSettings();
+  },
+  resetServerThemeLive: () => {
+    set({ themePalette: colors, serverThemeNote: null, serverThemeDark: true });
   },
   setEnableNotifications: (enable) => {
     set({ enableNotifications: enable });
@@ -224,6 +285,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         downloadOverWifiOnly: state.downloadOverWifiOnly,
         downloadPath: state.downloadPath,
         theme: state.theme,
+        // S-mobile-once-38: id mirror only — the resolved palette/note are
+        // derived transient state (see the slots' interface docblock).
+        serverTheme: state.serverTheme,
         enableNotifications: state.enableNotifications,
         enableBiometricAuth: state.enableBiometricAuth,
         serverUrl: state.serverUrl,
@@ -252,7 +316,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     // removeItem floated as an unhandled rejection (RedBox in dev, silent in
     // prod). The in-memory reset still lands first so the UI reflects intent,
     // and it clears any earlier save-failure notice along with the blob.
-    set({ ...defaultSettings, error: null });
+    set({
+      ...defaultSettings,
+      error: null,
+      // S-mobile-once-38: a reset drops the live paint too — the blob it
+      // just cleared can no longer supply the id the palette came from.
+      themePalette: colors,
+      serverThemeNote: null,
+      serverThemeDark: true,
+    });
     try {
       await AsyncStorage.removeItem(SETTINGS_KEY);
     } catch (error) {

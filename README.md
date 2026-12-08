@@ -41,10 +41,13 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   server's contract error as a readable sentence.<!-- S-mobile-once-32 -->
 - **Media Library**: Browse movies, series, music, and photos organized by library
 - **Media Playback**: Full-screen video player with a draggable seek bar plus
-  ±15-second jump buttons, subtitle and audio track selection, quality
+  ±15-second jump buttons, subtitle track selection (applied to the playing
+  video immediately), an audio track picker (your pick is applied to the
+  playing video immediately and remembered for the loaded title — not sent
+  to your account; see Subtitle & Audio Tracks below), quality
   pinning (see Quality Selection below), a sleep timer, and offline playback
   of downloaded items. Volume follows the **system hardware volume** (there
-  is no in-app slider), and a playback-speed sheet sets the rate from **0.5×** to **3×**.
+  is no in-app slider), and a playback-speed sheet sets the rate from **0.5×** to **3×**.<!-- S-mobile-once-10 -->
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
 > **Background/lock-screen audio playback is iOS-only today — Picture in
@@ -58,7 +61,19 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 > lacks is a **MediaSession / foreground service**: backgrounding stops
 > playback and PiP has no background audio bed behind it. That Android
 > background half is a feature-scale gap, not a configuration oversight.
-- **Subtitle Support**: Multiple subtitle tracks and audio tracks
+- **Subtitle & Audio Tracks**: The player's menus list the server's subtitle
+  and audio tracks per title. Both selections are **live**: picking a subtitle
+  track (or Off) applies to the playing video immediately via the native
+  `subtitleUrl` arm, and picking an audio track applies immediately via the
+  native `setAudioTrack` command (iOS selects the option on the asset's
+  audible `AVMediaSelectionGroup`; Android installs a Media3
+  `TrackSelectionOverride`). The switch is keyed by each track's per-type
+  ordinal `index` — the same ordering the server's master playlist uses for
+  its audio renditions — never the internal database id, so the selection
+  resolves against what the player actually loaded. Your pick is remembered
+  for the loaded title (a new title resets it, and nothing is sent to your
+  account).
+  <!-- S-mobile-once-10 / S-mobile-once-10b -->
 - **Quality Selection**: When a title falls back to on-demand transcoding (the direct file isn't natively playable), a quality menu in the player lets you pick **Auto** — native adaptive bitrate — or pin a specific resolution rung; the menu is hidden entirely for titles that play back directly. Your choice is remembered as your default for next time, and switching mid-playback resumes from where you left off instead of restarting.
 - **Search**: Global text search across all media types, plus an **advanced
   filter sheet**: filter by genre, content rating, and year range, and choose
@@ -75,15 +90,20 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   picker — **Auto**, 2160p (4K), 1080p (Full HD), 720p (HD), 480p (SD) — whose
   choice seeds every player session. **Downloads**: **Download over Wi-Fi only**
   genuinely holds queued downloads while you're on cellular. **Notifications**:
-  the **Notifications** switch gates the app's *local* notifications only (e.g.
-  a finished download — there are no push notifications), asking the OS for
+  the **Notifications** switch gates the app's *local* notifications only (a
+  finished download, and titles newly added to your library while the app is
+  open — there are no push notifications, by deliberate skip: see "Push
+  posture" below), asking the OS for
   permission and sticking only if the OS grants it; the **Biometric
   authentication** switch arms the real OS vault gate first and mirrors the
-  device's answer, flipping back on a refusal.<!-- S-mobile-once-32 -->
+  device's answer, flipping back on a refusal.<!-- S-mobile-once-32 --><!-- S-mobile-once-56 -->
 - **App Language**: the interface is **English-only today** — every UI string
   ships in English and there is no in-app language switcher. Media *track*
   languages are a separate thing: subtitle and audio tracks come from your
-  server's content per title and are selectable in the player's track menus.
+  server's content per title and both appear in the player's track menus —
+  both kinds of row apply to the video live (an audio pick is remembered for
+  the loaded title only, not on your account; see Subtitle & Audio Tracks
+  above).
   Extracting the app's own strings into translatable catalogs is a separate
   project (the console client's `Lang` catalogs are the estate precedent),
   not a setting available in this app today.<!-- S-mobile-once-39 -->
@@ -158,6 +178,9 @@ The features below are available only to server administrator accounts (admin-ga
 - **Admin Backup**: Settings → Admin → Backup lets administrators list existing backups (label, size, created date), create a new backup (with an optional label), restore a backup (with a clear destructive confirmation — it overwrites the current database/config and may restart the server), delete a backup, and upload a backup to S3. An auto-backup **schedule** card lets you set the backup interval (days) and how many backups to retain.
 - **Admin Logs**: Settings → Admin → Logs is a server log viewer — pick a log file (or **All logs (merged)**) to tail it, choose how many lines to show (200/500/1000), see a "truncated" badge when the file is longer, and pull to refresh. Long lines scroll horizontally in a monospace view so nothing is clipped.
 - **Admin File Browser**: Settings → Admin → File Browser is a server-side directory browser (breadcrumb navigation, up-one-level, tap a folder to descend). It also serves as the **path picker** for libraries — when adding or editing a library, tap **Browse…** on the paths field to pick a folder on the server and have it filled in for you.
+- **Admin Health & Metrics**: Settings → Admin → Dashboard → **Health & Metrics** shows hub **relay health** and **network health** (latency, throughput, error rates), a **read-mostly metrics** panel (current snapshot, history, top connections, per-route latency), and relay controls (**enable / disable / ping**) whose refusals surface verbatim. Everything is live-read; no server config changes here. (S-mobile-once-37)
+- **Admin Active Streams**: Settings → Admin → Dashboard → **Active Streams** lists every stream playing right now, grouped per profile — who is watching what, at what quality. (S-mobile-once-37)
+- **Admin Tasks**: Settings → Admin → Dashboard → **Tasks** shows the server's **maintenance task catalogue** with one-tap **quick actions** (confirmations on destructive actions; a run already in flight is reported instead of double-fired) plus a **recent jobs** list with queued/running/done/failed badges. (S-mobile-once-37)
 - **Live TV / EPG / DVR (admin-gated)**: Server administrators get
   **Settings → Admin → Live TV** — a channel list (number/name/type) with a
   "now playing" current-program label drawn from the EPG, an expandable
@@ -176,6 +199,8 @@ The features below are available only to server administrator accounts (admin-ga
 > **Live TV is ADMIN-gated and a REACH feature.** Every route lives under `/api/v1/admin/livetv/*` (AdminMiddleware), and the server's Live TV route group is wrapped in try/catch ("not configured — silent ignore") and needs a configured tuner + EPG source. Mobile Live TV is therefore gated on `is_admin` (non-admins see "Admin access required") and treats 404/500 from these routes as "not configured". **There is NO user-facing Live TV route on the server** — add one upstream for true multi-user Live TV.
 >
 > **Stream-auth caveat (flag upstream):** `GET /admin/livetv/channels/{id}/stream` is admin-Bearer-gated and **302-redirects** to the tuner's HLS URL (not JSON). The native player can't carry a Bearer and axios silently follows redirects, so the client issues a raw `fetch(absoluteUrl, { redirect: 'manual' })` and reads the `location` header, falling back to the stream-endpoint URL itself when the header is unavailable (React Native opaque redirect). This only works if the resolved tuner URL is directly playable; if it still requires auth, the server should expose a `GET .../stream-url` JSON route or a signed-livetv-url — flagged upstream.
+
+> **Remaining admin surfaces are intentionally NOT ON MOBILE (parity slice, S-mobile-once-37).** Mobile carries the phone-shaped admin set: the dashboard, users, libraries, plugins, auth providers, server settings, backup, logs, file browser, Live TV, plus health/relay + read-mostly metrics, active streams, and maintenance tasks/quick actions. The web portal keeps the rest **by design** — use it in a browser for: **Webhooks and Webhook Logs**, full **Remote Access** configuration, **DLNA server** control, **Transcoding settings**, **Services / OAuth client** management, server **updates**, server **restart**, **Duplicates**/merge tooling, administrative **History** browsing, the **Requests** queue, **Cast device** administration, **SyncPlay group** administration, and **Collections** curation administration.
 
 ### Hub Mode
 
@@ -552,9 +577,13 @@ automate (there is no fastlane or store-upload machinery in this repository).
    `latest` GitHub prerelease carrying `app-release.apk`. The release build
    currently uses the debug signing config, so the APK is **debug-signed** —
    fine for sideload and testing, not for a store.
-2. **Google Play / F-Droid (manual)**: requires a real release keystore and
-   `minifyEnabled`/signing changes; the preparation steps are documented in
-   [docs/signing.md](docs/signing.md). No CI workflow performs an upload.
+2. **Google Play / F-Droid (manual)**: requires a real release keystore and a
+   store-style (shrunk) build. The signing recipe lives in
+   [docs/signing.md](docs/signing.md); code shrinking is already property-
+   gated (`-PenableMinify` in `android/app/build.gradle`) and exercised on
+   every push by the `android-r8-probe` CI leg, so a store build re-runs a
+   command R8 has already seen instead of meeting it for the first time. No
+   CI workflow performs an upload.
 
 ### iOS
 
@@ -639,6 +668,27 @@ bundle from disk or the network. Every JavaScript change therefore reaches
 users only through a new build; the iOS bundle uploaded by CI is an
 inspection artifact, not an update payload. Whether to adopt an OTA channel
 is an open owner decision and is not decided here.
+
+### Push posture (deliberate skip)
+
+**There are no push notifications in this app, on purpose.** No Firebase
+Cloud Messaging (FCM) or Apple Push Notification service (APNs) registration
+exists in the client or the server today, and adding one is NOT in scope for
+any code change here: real push needs infrastructure only the owner can
+provision — an FCM project key, APNs signing certificates, and a server-side
+sender with device-token custody. That is a separate infrastructure project,
+not a pull request.
+
+What ships instead (S-mobile-once-56) is an interim **local** substitute:
+while the home screen is open and the app is active, the client polls the
+Recently Added rail and, when titles newer than anything it has ever seen
+appear, posts a local "New on Phlix" notification through the same general
+channel and the same `new_content` press-routing lane a real push would use.
+It requires the **Notifications** switch (which is also the OS-permission
+gate) and stops when the app is backgrounded — arrivals made while the app is
+closed are never announced. When the push-infra decision is made, this local
+path is replaced by server-sent notifications; nothing else in the app
+depends on it.
 
 ## Troubleshooting
 

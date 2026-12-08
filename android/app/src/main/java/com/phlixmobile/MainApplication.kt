@@ -22,7 +22,7 @@ class MainApplication : Application(), ReactApplication {
             PackageList(this).packages.apply {
               // Packages that cannot be autolinked yet can be added manually here:
               add(PhlixPlayerPackage())  // Native video player
-              add(PhlixDownloaderPackage())  // Native background downloader (E4)
+              add(PhlixDownloaderPackage())  // Native downloader (E4) — WorkManager-backed engine (S-native-13)
               add(PhlixWebAuthnPackage())  // Native WebAuthn / passkeys (E10e)
               add(PhlixRandomPackage())  // CSPRNG bytes for device identity (M7)
             },

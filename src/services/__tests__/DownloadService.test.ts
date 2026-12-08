@@ -10,7 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MediaItem } from '../../types/media';
-import { useDownloadStore, type DownloadTask, type DownloadStatus } from '../../store/downloadStore';
+import { useDownloadStore, isTerminalDownloadStatus, type DownloadTask, type DownloadStatus } from '../../store/downloadStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 // S-native-20 (finding mobile-native-037): the scrub helper is a pure module
 // export; importing it top-level is the proven pattern from the sibling
@@ -69,6 +69,7 @@ function loadService(opts: { withNative: boolean }): {
   native: NativeDownloaderMock | null;
   emitter: EmitterMock;
   showNotification: jest.Mock;
+  client: typeof import('../../api/client');
 } {
   const native: NativeDownloaderMock | null = opts.withNative
     ? {
@@ -90,6 +91,7 @@ function loadService(opts: { withNative: boolean }): {
   };
 
   let serviceMod!: typeof import('../DownloadService');
+  let clientMod!: typeof import('../../api/client');
   const showNotification = jest.fn();
   jest.isolateModules(() => {
     jest.doMock('react-native', () => ({
@@ -97,9 +99,20 @@ function loadService(opts: { withNative: boolean }): {
       NativeModules: { PhlixDownloader: native ?? undefined },
       NativeEventEmitter: jest.fn().mockImplementation(() => emitter),
     }));
+    // S-data-23b: require the api client FIRST inside this isolate so the
+    // isolated DownloadService binds to THIS copy — the caller installs the
+    // hub relay authority on it and the awaited door sees the same module
+    // state the beginDownload lane actually resolves through.
+    clientMod = require('../../api/client');
     // Keep the isolated DownloadService bound to the SAME store singleton the
     // test inspects (isolateModules would otherwise give it a fresh store copy).
-    jest.doMock('../../store/downloadStore', () => ({ useDownloadStore }));
+    // S-data-01: the service module also imports the terminal-status helper
+    // from the store — pass the REAL binding through the same seam so the
+    // isolated copy sees exactly what every other consumer sees.
+    jest.doMock('../../store/downloadStore', () => ({
+      useDownloadStore,
+      isTerminalDownloadStatus,
+    }));
     // Same law for the settings singleton: the notification gate must read the
     // store instance the test mutates, not a fresh isolated copy.
     jest.doMock('../../stores/useSettingsStore', () => ({ useSettingsStore }));
@@ -119,7 +132,13 @@ function loadService(opts: { withNative: boolean }): {
     serviceMod = require('../DownloadService');
   });
 
-  return { service: serviceMod.downloadService, native, emitter, showNotification };
+  return {
+    service: serviceMod.downloadService,
+    native,
+    emitter,
+    showNotification,
+    client: clientMod,
+  };
 }
 
 function resetStore(): void {
@@ -128,7 +147,6 @@ function resetStore(): void {
     isLoading: false,
     error: null,
     totalStorageUsed: 0,
-    availableStorage: 10 * 1024 * 1024 * 1024,
   });
 }
 
@@ -356,7 +374,12 @@ describe('DownloadService', () => {
 
   describe('native event-emitter subscription', () => {
     it('subscribes to all 4 event names when the module is present', () => {
-      const { emitter } = loadService({ withNative: true });
+      // S-native-22 (finding phlix-mobile-native-024): subscription moved from
+      // import time to ensureStarted() — arm the service, then read the
+      // registrations. The lazy half of this law is pinned separately in the
+      // 'lazy boot law' block below.
+      const { service, emitter } = loadService({ withNative: true });
+      service.ensureStarted();
       const names = emitter.addListener.mock.calls.map((c) => c[0]);
       expect(names).toEqual(
         expect.arrayContaining([
@@ -384,7 +407,11 @@ describe('DownloadService', () => {
     });
 
     it('does not subscribe (no crash) when the module is absent', () => {
-      const { emitter } = loadService({ withNative: false });
+      // S-native-22: ensureStarted() is now the arm point — exercised here so
+      // the pin tests the GUARD in initNativeEvents (absent module), not just
+      // the absence of any call at all.
+      const { service, emitter } = loadService({ withNative: false });
+      service.ensureStarted();
       expect(emitter.addListener).not.toHaveBeenCalled();
     });
 
@@ -395,13 +422,26 @@ describe('DownloadService', () => {
       // pinned by source text: re-inlining an emit past the guard, dropping
       // the listenerCount check, or reverting addListener/removeListeners to
       // no-ops must redden jest, not just a one-time manual grep.
-      const kotlin = fs.readFileSync(
-        path.resolve(
-          __dirname,
-          '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt'
-        ),
-        'utf8'
-      );
+      // S-native-13: the counter and the gated emit moved with the engine
+      // into PhlixDownloadRegistry (the module now delegates its hooks
+      // there); read the pair in facade→registry order so the ordering
+      // pins below still anchor on the module's override sites.
+      const kotlin =
+        fs.readFileSync(
+          path.resolve(
+            __dirname,
+            '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt'
+          ),
+          'utf8'
+        ) +
+        '\n' +
+        fs.readFileSync(
+          path.resolve(
+            __dirname,
+            '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloadRegistry.kt'
+          ),
+          'utf8'
+        );
       // The gate counter exists...
       expect(kotlin).toContain('private val listenerCount = AtomicInteger(0)');
       // ...every emit path checks it BEFORE touching the JS emitter...
@@ -432,16 +472,108 @@ describe('DownloadService', () => {
     });
   });
 
+  // S-native-22 (finding phlix-mobile-native-024): the IMPORT-TIME contract
+  // itself, under test. The service used to do all of its boot work in the
+  // constructor — requiring the module kicked the persisted-restore reads,
+  // registered the four native event listeners and armed the wifi-gate
+  // watchers before anyone ever USED the service. These pins hold the lazy
+  // law both ways: require = zero work; first public use = the full arm.
+  describe('lazy boot law (S-native-22)', () => {
+    // jest.spyOn is unusable on a zustand state fn here: setState merges copy
+    // the wrapper forward into later state objects, and mockRestore then leaves
+    // a reset zombie on the LIVE state (measured at gate run 1 — every later
+    // suite's boot kick read loadPersistedTasks() as undefined and crashed).
+    // The counter rides setState itself and is restored through that same
+    // channel, so nothing ever reaches the jest mock registry.
+    function armLoadCounter(): { count: () => number; restore: () => void } {
+      const original = useDownloadStore.getState().loadPersistedTasks;
+      let calls = 0;
+      useDownloadStore.setState({
+        loadPersistedTasks: (opts?: { requeueZombies?: boolean }) => {
+          calls += 1;
+          return original(opts);
+        },
+      });
+      return {
+        count: () => calls,
+        restore: () => useDownloadStore.setState({ loadPersistedTasks: original }),
+      };
+    }
+
+    it('importing the service registers no listeners and kicks no boot restore', () => {
+      const counter = armLoadCounter();
+      try {
+        const { emitter } = loadService({ withNative: true });
+        expect(emitter.addListener).not.toHaveBeenCalled();
+        expect(counter.count()).toBe(0);
+      } finally {
+        counter.restore();
+      }
+    });
+
+    it('the first public use arms the full boot (restore kick + subscriptions)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const counter = armLoadCounter();
+      try {
+        const { service, emitter } = loadService({ withNative: true });
+        await service.startDownload(makeItem({ id: 'lazy-1' }));
+        // Exactly one restore kick (ensureStarted's own guard, not the
+        // per-method backstop) and the full native event wiring, both now.
+        expect(counter.count()).toBe(1);
+        expect(emitter.addListener).toHaveBeenCalledTimes(4);
+      } finally {
+        counter.restore();
+      }
+    });
+  });
+
   describe('cancel / delete via native', () => {
-    it('cancelDownload calls native cancel and removes the task', async () => {
+    it('cancelDownload calls native cancel, unlinks the file its row owns, and removes the task', async () => {
       mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
       const { service, native } = loadService({ withNative: true });
       const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
       await flush();
 
+      // S-data-02 (phlix-mobile-data-007): beginDownload records the
+      // destination on the row the moment the stream starts, so a cancelled
+      // mid-flight row can NAME the bytes it owns (Android streams them at
+      // `<path>.part`; the module sweeps that sibling in the same gesture).
+      const owned = useDownloadStore.getState().tasks[taskId].localPath;
+      expect(owned).toBe('/Documents/item_1_Test_Movie.mp4');
+
       await service.cancelDownload(taskId);
       expect(native!.cancelDownload).toHaveBeenCalledWith(taskId);
+      // The JS side of the unlink bridge — the acceptance (b) pin: cancel
+      // now drives the native deleteFile for the path it owned.
+      expect(native!.deleteFile).toHaveBeenCalledWith(owned);
       expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
+    });
+
+    it('cancelDownload of a row that owns no path unlinks nothing', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      // A queued row never reached beginDownload: empty localPath, nothing
+      // on disk to name. The guard must skip the deleteFile call entirely
+      // (and 'paused' keeps the pump from racing this assertion).
+      const item = makeItem({ id: 'item-q' });
+      const row: DownloadTask = {
+        id: 'queued-1',
+        itemId: item.id,
+        item,
+        status: 'paused',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        localPath: '',
+        quality: 'original',
+        createdAt: 1,
+      };
+      useDownloadStore.setState({ tasks: { 'queued-1': row } });
+
+      await service.cancelDownload('queued-1');
+      expect(native!.cancelDownload).toHaveBeenCalledWith('queued-1');
+      expect(native!.deleteFile).not.toHaveBeenCalled();
+      expect(useDownloadStore.getState().tasks['queued-1']).toBeUndefined();
     });
 
     it('deleteDownload calls native deleteFile for a completed task', async () => {
@@ -454,6 +586,70 @@ describe('DownloadService', () => {
       await service.deleteDownload(taskId);
       expect(native!.deleteFile).toHaveBeenCalledWith('/Documents/item-1.mp4');
       expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
+    });
+
+    // S-native-08 (phlix-mobile-native-013): the delete lane used to be
+    // COMPLETED-ONLY — a failed row that had already written bytes (the
+    // stream parks them at `<path>.part` on Android) could never be
+    // cleared: deleteDownload returned without unlinking or removing the
+    // row, so the partial sat on disk forever with no honest path to
+    // reclaim it. deleteDownload now sweeps everything a TERMINAL row
+    // names, exactly like the cancel lane sweeps a live one.
+    it('deleteDownload unlinks the owned bytes of a failed row and removes the row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      const owned = useDownloadStore.getState().tasks[taskId].localPath;
+      expect(owned).toBe('/Documents/item_1_Test_Movie.mp4');
+
+      service.handleNativeError(taskId, 'HTTP 500');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('failed');
+
+      await service.deleteDownload(taskId);
+      expect(native!.deleteFile).toHaveBeenCalledWith(owned);
+      expect(useDownloadStore.getState().tasks[taskId]).toBeUndefined();
+    });
+
+    it('deleteDownload unlinks the owned bytes of a cancelled row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      // A 'cancelled' row that outlived its service call (store-persisted,
+      // as the store's own cancelTask writes produce) must still be
+      // clearable: same terminal-status law as 'failed'.
+      const item = makeItem({ id: 'item-c' });
+      const row: DownloadTask = {
+        id: 'canc-1',
+        itemId: item.id,
+        item,
+        status: 'cancelled',
+        progress: 50,
+        downloadedBytes: 500,
+        totalBytes: 1000,
+        localPath: '/Documents/item_c_Test_Movie.mp4',
+        quality: 'original',
+        createdAt: 1,
+      };
+      useDownloadStore.setState({ tasks: { 'canc-1': row } });
+
+      await service.deleteDownload('canc-1');
+      expect(native!.deleteFile).toHaveBeenCalledWith('/Documents/item_c_Test_Movie.mp4');
+      expect(useDownloadStore.getState().tasks['canc-1']).toBeUndefined();
+    });
+
+    it('deleteDownload stays inert for a non-terminal row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('downloading');
+
+      // An in-flight row is the cancel lane's contract, not the delete
+      // lane's — deleting live bytes would orphan the writer. Gate shape
+      // stays terminal-only (S-data-01 symmetry).
+      await service.deleteDownload(taskId);
+      expect(native!.deleteFile).not.toHaveBeenCalled();
+      expect(useDownloadStore.getState().tasks[taskId]).toBeDefined();
     });
   });
 
@@ -544,20 +740,29 @@ describe('DownloadService', () => {
   // pins above), so each law is pinned by source text — a regression must
   // redden jest, not survive on a one-time manual grep.
   describe('S-native-07 — Android downloader stream shape (source guards)', () => {
+    // S-native-13 re-anchor: the stream laws moved from the module's
+    // background thread into the WorkManager trio — facade (guards +
+    // enqueue), registry (identity + emit gate), worker (the stream body).
+    // The pins read all three in a FIXED order (module → registry → worker)
+    // so every ordering check below lands on the same file that owns the
+    // obligation today; a missing file still fails loud.
     function downloaderSource(): string {
-      try {
-        return fs.readFileSync(
-          path.resolve(
-            __dirname,
-            '../../../android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt'
-          ),
-          'utf8'
-        );
-      } catch {
-        throw new Error(
-          'S-native-07 pin cannot be measured: PhlixDownloaderModule.kt is missing — FAIL LOUD.'
-        );
+      const dir = '../../../android/app/src/main/java/com/phlixmobile/download';
+      let src = '';
+      for (const file of [
+        'PhlixDownloaderModule.kt',
+        'PhlixDownloadRegistry.kt',
+        'PhlixDownloadWorker.kt',
+      ]) {
+        try {
+          src += fs.readFileSync(path.resolve(__dirname, `${dir}/${file}`), 'utf8') + '\n';
+        } catch {
+          throw new Error(
+            `S-native-07 pin cannot be measured: ${file} is missing — FAIL LOUD.`
+          );
+        }
       }
+      return src;
     }
 
     it('COMPLETE is gated on byte accounting and published by atomic rename off <dest>.part', () => {
@@ -570,10 +775,11 @@ describe('DownloadService', () => {
       expect(src).not.toContain('RandomAccessFile(dest, "rw")');
       // COMPLETE requires written == totalBytes (unknown totals — totalBytes
       // <= 0 — are the only honest exemption) and the publish is the atomic
-      // rename, ordered validation → rename → EVENT_COMPLETE emit.
+      // rename, ordered validation → rename → EVENT_COMPLETE emit. The
+      // emit anchor is the qualified registry call the worker makes.
       const validation = src.indexOf('written == totalBytes');
       const rename = src.indexOf('part.renameTo(dest)');
-      const complete = src.indexOf('emit(EVENT_COMPLETE');
+      const complete = src.indexOf('PhlixDownloadRegistry.EVENT_COMPLETE');
       expect(validation).toBeGreaterThan(-1);
       expect(rename).toBeGreaterThan(validation);
       expect(complete).toBeGreaterThan(rename);
@@ -591,28 +797,375 @@ describe('DownloadService', () => {
       expect(src).toContain('offset = 0L');
       expect(src).toContain('raf.setLength(offset)');
       // The resume source of truth is the .part length, not the final file.
-      expect(src).toContain('resumeOffset.toLong() > 0 && part.exists()');
+      // S-native-13: the Long conversion moved to the bridge boundary
+      // (module workDataOf input); the worker gate reads the persisted Long.
+      expect(src).toContain('resumeOffset > 0 && part.exists()');
+      expect(src).toContain('resumeOffset.toLong()');
     });
 
-    it('URL is parsed to http(s) before the thread exists, and the thread catches Throwable', () => {
+    it('URL is parsed to http(s) before any work is scheduled, and the worker catches Throwable', () => {
       const src = downloaderSource();
-      // phlix-mobile-native-004: an unparsable/non-http(s) URL must fail
-      // closed on the caller thread into the EVENT_ERROR contract — never
-      // inside the bare thread{}, where IllegalArgumentException (not an
-      // IOException) reached the default handler and killed the process.
-      // Same no-control-registered law as the native-036 path guard.
+      // phlix-mobile-native-004 (re-anchored by S-native-13): an
+      // unparsable/non-http(s) URL must fail closed on the caller thread
+      // into the EVENT_ERROR contract — never inside a background body,
+      // where IllegalArgumentException (not an IOException) reached the
+      // default handler and killed the process. The bridge-era guard
+      // parses before enqueue; the worker independently re-validates the
+      // persisted URL before registering anything (S-native-13 defense,
+      // pinned below). Same no-control-registered law as native-036 path
+      // guard: refusal emits and returns, the scheduler is never reached.
       const guard = src.indexOf('url.toHttpUrlOrNull()');
-      const threadStart = src.indexOf('thread(name = "phlix-dl-');
+      const schedule = src.indexOf('enqueueUniqueWork');
       expect(guard).toBeGreaterThan(-1);
-      expect(guard).toBeLessThan(threadStart);
+      expect(schedule).toBeGreaterThan(guard);
       // The request is built from the validated HttpUrl, not the raw string.
       expect(src).toContain('Request.Builder().url(httpUrl)');
-      // phlix-mobile-native-004: the thread body's sole catch must be
+      // phlix-mobile-native-004: the worker body's sole catch arm must be
       // Throwable; an IOException-only catch lets RuntimeException/Error
-      // escape to the default handler (process death).
-      const slice = src.slice(threadStart, src.indexOf('private fun finishError'));
+      // escape to the default handler (process death). Scoped to the
+      // worker's download body (last file in the pin's read order).
+      const slice = src.slice(src.indexOf('private fun runDownload('));
       expect(slice).toContain('catch (e: Throwable)');
       expect(slice).not.toContain('catch (e: IOException)');
+    });
+  });
+
+  // S-native-08 (findings phlix-mobile-native-013 / -014 / -015): the
+  // Android downloader's task-lifecycle laws — identity-keyed map surgery,
+  // a cancel flag that out-lives its reader, an interruptible OkHttp call.
+  // Same fs-read law as S-native-07 above: the native lane has no
+  // CI-compiled harness in this venue, so each law is pinned by source
+  // text — a regression must redden jest, not survive on manual review.
+  describe('S-native-08 — Android downloader task lifecycle (source guards)', () => {
+    // S-native-13 re-anchor (see the S-native-07 helper above): the
+    // lifecycle laws now split across facade → registry → worker; the pin
+    // reads the three files in that fixed order.
+    function downloaderSource(): string {
+      const dir = '../../../android/app/src/main/java/com/phlixmobile/download';
+      let src = '';
+      for (const file of [
+        'PhlixDownloaderModule.kt',
+        'PhlixDownloadRegistry.kt',
+        'PhlixDownloadWorker.kt',
+      ]) {
+        try {
+          src += fs.readFileSync(path.resolve(__dirname, `${dir}/${file}`), 'utf8') + '\n';
+        } catch {
+          throw new Error(
+            `S-native-08 pin cannot be measured: ${file} is missing — FAIL LOUD.`
+          );
+        }
+      }
+      return src;
+    }
+
+    it('map removals are identity CAS — a superseded worker cannot evict a new generation', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-014: taskIds are re-issued (resume re-drives
+      // startDownload with the same id). Bare `controls.remove(taskId)`
+      // let the OLD thread's exit — or a pre-thread rejection — evict the
+      // NEW generation's control. Every removal compares identities first.
+      expect(src).not.toMatch(/controls\.remove\(taskId\)/);
+      expect(src).toContain('controls.remove(taskId, control)');
+      expect(src).toContain('controls[taskId] === control');
+    });
+
+    it('the in-flight Call is kept on the control and cancelled on replace', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-015: the reader sat blocked in
+      // `input.read(buffer)` — the cancel flag was only noticed at the
+      // next chunk boundary (or after the 60s read timeout). Storing the
+      // Call lets cancel/replace break the block immediately.
+      expect(src).toContain('import okhttp3.Call');
+      expect(src).toContain('@Volatile var call: Call?');
+      expect(src).toContain('control.call = call');
+      expect(src).toContain('prior.call?.cancel()');
+    });
+
+    it('cancelDownload flags and interrupts but never evicts — the worker exit is the sweeper', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-015 (registry-era under S-native-13): cancel
+      // used to remove the entry FIRST, so the worker's cancel-induced
+      // IOException found `controls[taskId]?.cancelled` null (slot gone),
+      // failed the != true guard, and emitted a spurious EVENT_ERROR for
+      // a task the user just cancelled. The flagged control now stays
+      // registered until the worker itself leaves. The mark-and-interrupt
+      // arm is the registry's cancel(); the facade's job is only to reach
+      // it (pinned in the S-native-13 describe).
+      const slice = src.slice(src.indexOf('fun cancel(taskId'), src.indexOf('fun unlinkOwned'));
+      expect(slice).toContain('cancelled = true');
+      expect(slice).toContain('call?.cancel()');
+      expect(slice).not.toContain('controls.remove');
+    });
+
+    it('the catch guard consults its OWN control, and the worker finally CAS-sweeps the slot', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-014 (worker-era under S-native-13): the old
+      // guard read `controls[taskId]?.cancelled` — a slot a re-issue could
+      // already have replaced, so the verdict belonged to someone else.
+      // Ownership is reference identity (registry ownsSlot), and every
+      // exit path of the worker's download body funnels through one
+      // finally-sweep that removes only that generation's own slot
+      // (removeIfOwned).
+      expect(src).toContain('fun ownsSlot(');
+      const workerBodyStart = src.indexOf('private fun runDownload(');
+      expect(workerBodyStart).toBeGreaterThan(-1);
+      const slice = src.slice(workerBodyStart);
+      expect(slice).toContain('ownsSlot(taskId, control)');
+      expect(slice).toMatch(/finally\s*\{[\s\S]*removeIfOwned\(taskId, control\)/);
+    });
+
+    it('pre-enqueue rejections emit the contract without touching the registry', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-014: the path/URL refusal arms used to run
+      // finishError's bare remove — evicting a live same-id download
+      // while refusing this one. A rejection registers nothing, so it
+      // must emit nothing but the EVENT_ERROR frame. On the bridge era
+      // that means emitError-and-return BEFORE the enqueue; the worker's
+      // re-validation of the persisted spec is pinned separately below.
+      const guardStart = src.indexOf('val dest = PhlixDownloadRegistry.containedDestination');
+      const schedule = src.indexOf('enqueueUniqueWork');
+      expect(guardStart).toBeGreaterThan(-1);
+      expect(schedule).toBeGreaterThan(guardStart);
+      const slice = src.slice(guardStart, schedule);
+      expect(slice).toContain('emitError(');
+      expect(slice).not.toContain('finishError(');
+    });
+
+    it('the final leg re-checks the cancel flag before publishing, and sweeps its own slot before COMPLETE', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-015: between the byte-validation gate and the
+      // rename a cancel can land — its unlink targets the very paths the
+      // publish is about to bless. The writer re-reads its own flag first
+      // and leaves silently (cancel owns the row; no COMPLETE lie, no
+      // EVENT_ERROR noise). Then it CAS-exits BEFORE the emits, so the
+      // cancel lane can no longer find a live entry to sweep after the
+      // final file exists.
+      const rename = src.indexOf('part.renameTo(dest)');
+      const cas = src.indexOf('removeIfOwned(taskId, control)', rename);
+      const complete = src.indexOf('PhlixDownloadRegistry.EVENT_COMPLETE');
+      expect(rename).toBeGreaterThan(-1);
+      expect(cas).toBeGreaterThan(rename);
+      expect(complete).toBeGreaterThan(cas);
+      const finalSlice = src.slice(src.indexOf('val validated ='), rename);
+      expect(finalSlice).toContain('if (control.cancelled)');
+    });
+
+    it('fresh writes truncate the stale .part tail (no old bytes past the new EOF)', () => {
+      const src = downloaderSource();
+      // phlix-mobile-native-013 (fresh-start leg, sealed by S-native-07's
+      // gate): a restart-at-0 arm that only seek()s keeps yesterday's
+      // tail past the new stream's EOF — silently published into a
+      // "complete" file. Every write leg sets the length before seeking.
+      expect(src).toContain('raf.setLength(offset)');
+      expect(src).toContain('raf.seek(offset)');
+    });
+  });
+
+  // S-native-13 (finding phlix-mobile-native-012): the download engine runs
+  // inside a WorkManager worker so work survives the React host and the
+  // process, with the platform's data-sync foreground contract for the
+  // active pull. These pins govern the NEW laws of that era: scheduler-level
+  // supersede, the worker's re-validation of the persisted spec (a headless
+  // restart never passed the bridge guards), fail-soft foreground promotion,
+  // and the split where a constraint stop keeps the error contract while a
+  // user cancel still exits silent.
+  describe('S-native-13 — WorkManager download engine (source guards)', () => {
+    function engineSource(): string {
+      const dir = '../../../android/app/src/main/java/com/phlixmobile/download';
+      let src = '';
+      for (const file of [
+        'PhlixDownloaderModule.kt',
+        'PhlixDownloadRegistry.kt',
+        'PhlixDownloadWorker.kt',
+      ]) {
+        try {
+          src += fs.readFileSync(path.resolve(__dirname, `${dir}/${file}`), 'utf8') + '\n';
+        } catch {
+          throw new Error(`S-native-13 pin cannot be measured: ${file} is missing — FAIL LOUD.`);
+        }
+      }
+      return src;
+    }
+
+    it('startDownload enqueues unique per-task work with REPLACE — supersede is scheduler-level', () => {
+      const src = engineSource();
+      // The pre-WorkManager era superseded a same-id generation inside the
+      // registry install; the scheduler must now carry the same law or a
+      // re-issued task would double-schedule two writers on one .part.
+      expect(src).toContain('enqueueUniqueWork(');
+      expect(src).toContain('ExistingWorkPolicy.REPLACE');
+      // Registry install still supersedes defensively (control identity).
+      expect(src).toContain('PhlixDownloadRegistry.install(taskId, workerControl)');
+    });
+
+    it('the worker re-validates the persisted spec before registering anything', () => {
+      const src = engineSource();
+      // InputData survives process death; a resumed worker starts from
+      // disk-written input with NO JS bridge and no caller-thread guards.
+      // The containment and URL arms must run inside doWork BEFORE the
+      // registry install, and must fail into the EVENT_ERROR contract
+      // (emitError + Result.failure) rather than throwing across the
+      // worker boundary.
+      const bodyStart = src.indexOf('override fun doWork');
+      const install = src.indexOf('PhlixDownloadRegistry.install(');
+      expect(bodyStart).toBeGreaterThan(-1);
+      expect(install).toBeGreaterThan(bodyStart);
+      const slice = src.slice(bodyStart, install);
+      expect(slice).toContain('containedDestination');
+      expect(slice).toContain('toHttpUrlOrNull');
+      expect(slice).toContain('emitError(');
+      expect(slice).toContain('Result.failure()');
+    });
+
+    it('foreground promotion is fail-soft AND getForegroundInfo is overridden — the platform contract is complete (S-native-13 fix1 MAJOR-1, INFO-1)', () => {
+      const src = engineSource();
+      // setForegroundAsync can legitimately fail (POST_NOTIFICATIONS
+      // denied, background-start policy). The pull is durable work; losing
+      // the notification must never lose the download, so the promotion
+      // sits in its own try/catch(Throwable) and the channel is created
+      // idempotently before it.
+      //
+      // S-native-13 fix1 (MAJOR-1): the old pin CLAIMED the override in a
+      // comment and asserted a string the promotion call site satisfied
+      // vacuously. The androidx Worker DEFAULT getForegroundInfo() THROWS
+      // IllegalStateException, and WorkManager calls it on the
+      // SystemForegroundService restore path — the process-reclaim restart
+      // this step exists to survive. Assert the override itself, and that
+      // both paths share ONE build so the restore re-presents the same
+      // honest id/notification.
+      const overrideAt = src.indexOf('override fun getForegroundInfo(): ForegroundInfo');
+      expect(overrideAt).toBeGreaterThan(-1);
+      expect(src.slice(overrideAt, overrideAt + 120)).toContain('buildForegroundInfo()');
+      expect(src).toContain('setForegroundAsync(buildForegroundInfo())');
+      expect(src).toContain('return ForegroundInfo(NOTIFICATION_ID, notification)');
+      expect(src).toContain('NotificationCompat.Builder(applicationContext, CHANNEL_ID)');
+      expect(src).toContain('ensureNotificationChannel');
+      // INFO-1 cure: bounded slice — the old src.slice(promo) ran to EOF,
+      // so runDownload's later catch (e: Throwable) would have satisfied it
+      // even with the promotion's own try/catch removed.
+      const promoBlock = src.slice(
+        src.indexOf('setForegroundAsync(buildForegroundInfo())'),
+        src.indexOf('return runDownload(')
+      );
+      expect(promoBlock).toContain('.get(10, TimeUnit.SECONDS)');
+      expect(promoBlock).toMatch(/catch \(e: Throwable\)/);
+      // The shared builder sits between doWork and onStopped, so the slice
+      // above cannot reach any later catch arm by file construction.
+      expect(src.indexOf('private fun buildForegroundInfo')).toBeLessThan(
+        src.indexOf('override fun onStopped')
+      );
+    });
+
+    it('a same-taskId re-issue marks the live control cancelled BEFORE the REPLACE enqueue — no spurious EVENT_ERROR (S-native-13 fix1 MAJOR-2)', () => {
+      const src = engineSource();
+      // Base-era law (81076d50, phlix-mobile-native-014/015): startDownload
+      // synchronously flagged AND interrupted the prior control on the
+      // caller thread, so a supersede always exited silent. WorkManager's
+      // REPLACE can only stop the prior generation through onStopped,
+      // which interrupts WITHOUT the flag (classic Worker carries no
+      // StopReason there — a constraint stop must keep its EVENT_ERROR
+      // contract) — the carrier's claim that the scheduler supersede
+      // matched the registry's was false: re-issue fired a transient
+      // failure frame for the row the replacement was about to drive.
+      const facade = src.slice(
+        src.indexOf('fun startDownload('),
+        src.indexOf('fun pauseDownload(')
+      );
+      const markAt = facade.indexOf('PhlixDownloadRegistry.supersedeRunning(taskId)');
+      const enqueueAt = facade.indexOf('enqueueUniqueWork(');
+      expect(markAt).toBeGreaterThan(-1);
+      expect(enqueueAt).toBeGreaterThan(markAt);
+      // Mark is caller-time AND guard-passing: a refused re-issue (bad
+      // path or URL) must not disturb a live generation's control —
+      // phlix-mobile-native-014 refusal law, preserved.
+      expect(markAt).toBeGreaterThan(facade.indexOf('not a valid http(s) URL'));
+      // The registry arm: mark + interrupt, no eviction, no byte sweep —
+      // the replacement resumes from the .part the prior generation left;
+      // only the cancel lane sweeps bytes.
+      const sup = src.slice(
+        src.indexOf('fun supersedeRunning('),
+        src.indexOf('fun ownsSlot(')
+      );
+      expect(sup).toContain('prior.cancelled = true');
+      expect(sup).toContain('prior.call?.cancel()');
+      expect(sup).not.toContain('unlinkOwned');
+      expect(sup).not.toContain('controls.remove');
+    });
+
+    it('a pause armed in the constraint-queued window binds at install — the user intent is preserved (S-native-13 fix1 MINOR-1)', () => {
+      const src = engineSource();
+      // WorkManager added a state class the bare-thread era never had:
+      // enqueued-but-not-started (the NetworkType.CONNECTED queue). There
+      // was no control to flag, so pause was silently lost and the row sat
+      // 'downloading' while the download eventually completed against the
+      // user's wish. The honest bind chosen here: park a process-wide
+      // intent marker and let install() start the generation PAUSED — its
+      // first loop check then exits with the real EVENT_PAUSED frame
+      // before writing a byte. (updatePause/EnabledState and a JS-side
+      // optimistic row flip were the alternatives; the first cannot be
+      // verified on this SDK-less host and would cancel-with-error-frame a
+      // RUNNING generation, the second lies about state the worker has not
+      // agreed to. Disclosed in the changelog bank per the verdict's
+      // document-your-choice instruction.)
+      const pause = src.slice(src.indexOf('fun pause(taskId'), src.indexOf('fun resume(taskId'));
+      expect(pause).toContain('control.paused = true');
+      expect(pause).toContain('pendingPauses.add(taskId)');
+      const install = src.slice(
+        src.indexOf('fun install('),
+        src.indexOf('fun supersedeRunning(')
+      );
+      expect(install).toContain('control.paused = taskId in pendingPauses');
+      expect(install).toContain('pendingPauses.remove(taskId)');
+      // Every fresh-intent path drops a stale marker: re-issue supersedes
+      // it, JS resume re-issues past it, cancel deletes the row that owns
+      // it.
+      const sup = src.slice(src.indexOf('fun supersedeRunning('), src.indexOf('fun ownsSlot('));
+      expect(sup).toContain('pendingPauses.remove(taskId)');
+      const resume = src.slice(src.indexOf('fun resume(taskId'), src.indexOf('fun cancel(taskId'));
+      expect(resume).toContain('pendingPauses.remove(taskId)');
+      const cancel = src.slice(src.indexOf('fun cancel(taskId'), src.indexOf('fun unlinkOwned'));
+      expect(cancel).toContain('pendingPauses.remove(taskId)');
+    });
+
+    it('onStopped interrupts the call without setting cancelled — user cancel still marks first', () => {
+      const src = engineSource();
+      // A constraint stop (device offline, battery, REPLACE supersede
+      // interrupt) must leave the error arm to deliver EVENT_ERROR — the
+      // task is not "cancelled by the user" and silent success would lie
+      // about the file. The facade's cancel lane marks the flag BEFORE
+      // cancelUniqueWork (pinned in the S-native-08 block) so THAT exit
+      // stays silent.
+      const stop = src.slice(
+        src.indexOf('override fun onStopped'),
+        src.indexOf('private fun runDownload')
+      );
+      expect(stop).toContain('call?.cancel()');
+      expect(stop).not.toContain('cancelled = true');
+      expect(stop).not.toContain('removeIfOwned');
+    });
+
+    it('the engine declaration layer carries work-runtime and the data-sync FGS type', () => {
+      // Gradle: the androidx.work dependency is what the engine compiles
+      // against. Manifest: FOREGROUND_SERVICE_DATA_SYNC permission plus a
+      // tools:node="merge" element adding android:foregroundServiceType=
+      // "dataSync" to the library-contributed SystemForegroundService entry
+      // (the documented Android-14 WorkManager recipe — the class
+      // registration itself is NOT duplicated here; the merged manifest
+      // shows ONE entry carrying the type, attested at build time).
+      const gradle = fs.readFileSync(
+        path.resolve(__dirname, '../../../android/app/build.gradle'),
+        'utf8'
+      );
+      expect(gradle).toContain('androidx.work:work-runtime');
+      const manifest = fs.readFileSync(
+        path.resolve(__dirname, '../../../android/app/src/main/AndroidManifest.xml'),
+        'utf8'
+      );
+      expect(manifest).toContain('android.permission.FOREGROUND_SERVICE_DATA_SYNC');
+      expect(manifest).toContain('androidx.work.impl.foreground.SystemForegroundService');
+      expect(manifest).toContain('android:foregroundServiceType="dataSync"');
+      expect(manifest).toContain('tools:node="merge"');
     });
   });
 
@@ -683,6 +1236,10 @@ describe('DownloadService', () => {
       );
 
       const { service, native } = loadService({ withNative: true });
+      // S-native-22: importing the service no longer kicks the boot restore —
+      // the deliberate arm does. The swept-zombie law pinned here is the same;
+      // only the trigger moves to the lazy-boot entry point.
+      service.ensureStarted();
       await flush();
 
       // The two zombies fill the cap of 2 and BOTH resume now; before this
@@ -908,6 +1465,182 @@ describe('DownloadService', () => {
         const dest = await destinationFor(url);
         expect(dest).toBe(`/Documents/item_1_Ep_One${suffix}`);
       }
+    });
+  });
+
+  // S-data-01 (finding phlix-mobile-data-001 second legs + -011) — the boot
+  // restore must settle before the first pump, the restore merge must
+  // preserve rows enqueued inside the boot window, and the service cancel
+  // verb must not delete settled history.
+  describe('S-data-01 — boot reconciliation + terminal cancel (findings phlix-mobile-data-001/-011)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    it('boot-window row survives restore and the first pump runs on the reconciled store', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          z1: {
+            id: 'z1', itemId: 'item-z1', item: makeItem({ id: 'item-z1' }),
+            status: 'downloading', progress: 0.4,
+            downloadedBytes: 4096, totalBytes: 10000, resumeOffset: 4096,
+            localPath: '', quality: 'original', createdAt: 1,
+          },
+        })
+      );
+
+      // S-data-01 fix1 (MAJOR-1 teeth) — pin the boot window OPEN: the disk
+      // read is gated on a manual release, so the restored rows are provably
+      // still absent when the enqueue kick arrives. A latched pump defers the
+      // kick (nothing starts); an unlatched one pumps the pre-restore,
+      // memory-only store RIGHT THERE — the deterministic conviction point
+      // the plain-order variant could not reach under mock timing.
+      const originalGetItem = AsyncStorage.getItem;
+      // Snapshot the boot disk bytes NOW: the enqueue's persist write rides
+      // the same key, and the gated read must observe the disk as it stood
+      // when boot began — not a mid-window persist overwrite.
+      const diskAtBoot = (await AsyncStorage.getItem(DOWNLOADS_KEY)) as string;
+      let releaseDisk!: () => void;
+      const diskGate = new Promise<void>((resolve) => {
+        releaseDisk = resolve;
+      });
+      AsyncStorage.getItem = ((key: string) =>
+        key === DOWNLOADS_KEY
+          ? diskGate.then(() => diskAtBoot)
+          : originalGetItem.call(AsyncStorage, key)) as typeof AsyncStorage.getItem;
+
+      let freshId = '';
+      let service!: typeof import('../DownloadService').downloadService;
+      let native: NativeDownloaderMock | null = null;
+      try {
+        const loaded = loadService({ withNative: true });
+        service = loaded.service;
+        native = loaded.native;
+        // An enqueue that lands inside the boot window (restore still in
+        // flight): the old blind set() wiped exactly this shape.
+        freshId = await service.startDownload(makeItem({ id: 'fresh' }));
+        await flush(); // full microtask drain — a store-blind kick would have
+                       // reached native by now
+
+        expect(native!.startDownload).not.toHaveBeenCalled();
+        expect(useDownloadStore.getState().tasks[freshId].status).toBe('queued');
+
+        releaseDisk();
+        await flush();
+      } finally {
+        AsyncStorage.getItem = originalGetItem;
+        releaseDisk();
+        await flush();
+      }
+
+      const tasks = useDownloadStore.getState().tasks;
+      expect(tasks[freshId]).toBeDefined();
+      expect(tasks[freshId].status).toBe('downloading');
+      // The zombie was downgraded to 'queued' before the first pump picked
+      // it (the pump only ever selects 'queued' rows), so boot drains BOTH
+      // the reconciled zombie and the boot-window enqueue within the cap.
+      const started = native!.startDownload.mock.calls.map((c) => c[0]);
+      // Order discriminator (MAJOR-1 companion): the reconciled pump runs on
+      // the merged map, which puts disk rows first — the requeued zombie
+      // starts ahead of the boot-window memory row.
+      expect(started[0]).toBe('z1');
+      expect(started).toContain('z1');
+      expect(started).toContain(freshId);
+      expect(native!.startDownload).toHaveBeenCalledTimes(2);
+      // Resume semantics ride the reconciled start: the swept offset survives.
+      const z1Call = native!.startDownload.mock.calls.find((c) => c[0] === 'z1');
+      expect(z1Call?.[3]).toBe(4096);
+    });
+
+    it('service cancelDownload on a completed row never fires native cancel and keeps the record', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'done-1' }));
+      await flush();
+      service.handleNativeComplete(taskId, '/Documents/done-1.mp4');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('completed');
+
+      native!.cancelDownload.mockClear();
+      await service.cancelDownload(taskId);
+
+      expect(native!.cancelDownload).not.toHaveBeenCalled();
+      const row = useDownloadStore.getState().tasks[taskId];
+      expect(row).toBeDefined();
+      expect(row.status).toBe('completed');
+    });
+
+    it('a late native progress frame after completion cannot resurrect the row', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'done-2' }));
+      await flush();
+      service.handleNativeComplete(taskId, '/Documents/done-2.mp4');
+
+      service.handleNativeProgress(taskId, 9 * 1024 * 1024, 10 * 1024 * 1024);
+
+      const row = useDownloadStore.getState().tasks[taskId];
+      expect(row.status).toBe('completed');
+      expect(row.progress).toBe(1);
+    });
+  });
+
+  // ── S-data-23b (finding phlix-mobile-data-009, beginDownload base
+  // consumption) ────────────────────────────────────────────────────────────
+  // The catalog leg that MINTS stream_url now dials the effective (hub-active)
+  // server under relay. The download lane must consume that payload through
+  // the awaited door: a server-relative signed path joins the SAME effective
+  // root that served it (the hub-proxy host, so the HMAC verifies against the
+  // host the bytes are fetched from), an absolute mint rides unchanged, and
+  // with no authority installed the behavior is byte-for-byte the legacy
+  // login-root join.
+  describe('beginDownload — effective-base consumption (S-data-23b)', () => {
+    const PROXY_ROOT = 'https://hub.example/api/v1/servers/srv-1/proxy';
+
+    const relayAuthority = (): import('../../api/client').RestBaseAuthority => ({
+      hubProxyRoot: () => PROXY_ROOT,
+      activeServerRoot: () => 'https://srv1.example',
+      hubAccessToken: () => 'hub-bearer-1',
+      refreshHubToken: async () => null,
+      vaultMatchesActiveHost: async () => false,
+    });
+
+    it('joins a server-relative signed stream URL onto the hub-proxy root under relay', async () => {
+      mockGetStreamUrl.mockResolvedValue('/media/item-1/stream?exp=1&sig=a');
+      const { service, native, client } = loadService({ withNative: true });
+      client.setRestBaseAuthority(relayAuthority());
+      await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      const args = native!.startDownload.mock.calls[0];
+      expect(args.length).toBe(5);
+      expect(args[1]).toBe(`${PROXY_ROOT}/media/item-1/stream?exp=1&sig=a`);
+      // signed-URL host match: the bytes are fetched from the host the
+      // hub-active server answered on, never the login server.
+      expect(args[1]).not.toContain('login.example');
+    });
+
+    it('passes an ABSOLUTE signed stream URL through untouched (minting host keeps serving)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://srv1.example/media/item-1/stream?exp=1&sig=a');
+      const { service, native, client } = loadService({ withNative: true });
+      client.setRestBaseAuthority(relayAuthority());
+      await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      expect(native!.startDownload.mock.calls[0][1]).toBe(
+        'https://srv1.example/media/item-1/stream?exp=1&sig=a',
+      );
+    });
+
+    it('no authority installed: the relative URL rides the login root exactly as before the seam', async () => {
+      await useSettingsStore.getState().setServerUrl('https://login.example');
+      mockGetStreamUrl.mockResolvedValue('/media/item-1/stream?exp=1&sig=a');
+      const { service, native } = loadService({ withNative: true });
+      await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      expect(native!.startDownload.mock.calls[0][1]).toBe(
+        'https://login.example/media/item-1/stream?exp=1&sig=a',
+      );
     });
   });
 });

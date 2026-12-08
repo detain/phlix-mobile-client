@@ -16,9 +16,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { useAuthStore } from './stores/useAuthStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useHubStore } from './store/hubStore';
+import { useStatusBarBarStyle } from './theme/useTheme';
 import { initDeviceIdentity } from './api/deviceIdentity';
 import { startHubRelayConsumer, stopHubRelayConsumer } from './syncplay/HubRelayConsumer';
 import { syncPlayService } from './syncplay/SyncPlayService';
+import { downloadService } from './services/DownloadService';
+import { notificationService } from './services/NotificationService';
 
 // M-MOBILE-84 (review mobile__crossfe Minor 21): this ignore applied in
 // release builds too — production warning-silencing was never the feature's
@@ -33,11 +36,33 @@ if (__DEV__) {
 const App: React.FC = () => {
   const checkAuth = useAuthStore((state) => state.checkAuth);
   const loadSettings = useSettingsStore((state) => state.loadSettings);
+  // S-mobile-once-38b: the root chrome door follows the live theme's contrast
+  // rule; the boot slot resolves to the old static 'light-content' posture
+  // byte-for-byte. (RN 0.88 StatusBar tracks only barStyle/hidden — the
+  // themed shell itself reaches pixels through each screen's View.)
+  const statusBarStyle = useStatusBarBarStyle();
 
   useEffect(() => {
     // Initialize app
     const initialize = async () => {
       try {
+        // S-native-22 (finding phlix-mobile-native-024): the notification and
+        // download singletons used to do their bridge/storage boot work in
+        // their CONSTRUCTORS — during module evaluation, before first paint,
+        // on every cold start. The work runs HERE instead: in the mount
+        // effect, once the app exists, with the SAME legs (notification
+        // channels + foreground handler; persisted-restore kick + native
+        // event subscriptions + wifi-gate watchers) in the SAME relative
+        // position to settings hydration as the old import-time work had
+        // (parallel to it, unawaited — the boot restore has never been
+        // awaited anywhere since S-data-01 pinned the settle-latch).
+        // Failures are visible through this try/catch instead of crashing
+        // module load, and every public service entry self-starts as a
+        // first-use backstop, so a first use that ever beat this effect can
+        // never observe an inert service.
+        notificationService.ensureStarted();
+        downloadService.ensureStarted();
+
         // Resolve the stable device id early so the per-request header builder
         // (sync) reads the real persisted value.
         //
@@ -121,7 +146,7 @@ const App: React.FC = () => {
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
-        <StatusBar barStyle="light-content" />
+        <StatusBar barStyle={statusBarStyle} />
         {/* M-MOBILE-71 (review mobile__devops Major 19): render-phase crashes
             report to the device log and show a recoverable card instead of
             the white screen / silent exit the release build used to have. */}

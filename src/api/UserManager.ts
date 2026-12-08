@@ -7,7 +7,7 @@
 
 // src/api/UserManager.ts
 import apiClient from './client';
-import { MediaItem } from '../types/media';
+import { MediaItem, Trailer, SimilarItem, AuthSession } from '../types/media';
 
 /**
  * Server-synced user settings (`GET/PUT /api/v1/users/me/settings`).
@@ -57,6 +57,76 @@ class UserManager {
   // DELETE /api/v1/users/me/history → { message }
   async clearHistory(): Promise<void> {
     await apiClient.delete<{ message: string }>('/users/me/history');
+  }
+
+  /**
+   * Next Up rail → GET /api/v1/users/me/next-up?limit → { items }.
+   *
+   * Wire truth (S-mobile-once-36 priority 2): rows are shaped IDENTICALLY to
+   * continue-watching (`MediaItemShaper::shape` plus top-level `position_ticks`
+   * / `duration_ticks` / `media_item_id` — the next episode server-side resets
+   * both tick fields to 0), so the existing resume helpers apply unchanged.
+   * Server default limit is 20, clamped 1..50.
+   */
+  async getNextUp(limit = 20): Promise<MediaItem[]> {
+    const res = await apiClient.get<{ items: MediaItem[] }>('/users/me/next-up', { limit });
+    return res.items;
+  }
+
+  /**
+   * Most Watched rail → GET /api/v1/media/most-watched?limit → { items,
+   * total, limit, offset }. Global trending by play_count DESC (priority 2's
+   * second home rail). Only `items` is consumed; the pagination envelope is
+   * kept honest in the type comment rather than discarded blind.
+   */
+  async getMostWatched(limit = 20): Promise<MediaItem[]> {
+    const res = await apiClient.get<{ items: MediaItem[]; total?: number }>('/media/most-watched', {
+      limit,
+    });
+    return res.items;
+  }
+
+  /**
+   * Trailers for an item → GET /api/v1/media/{id}/trailers → { trailers,
+   * count } (priority 3). `id` is path-encoded; the server always sends the
+   * `trailers` key (empty list when none).
+   */
+  async getTrailers(itemId: string): Promise<Trailer[]> {
+    const res = await apiClient.get<{ trailers: Trailer[]; count?: number }>(
+      `/media/${encodeURIComponent(itemId)}/trailers`,
+    );
+    return res.trailers;
+  }
+
+  /**
+   * Similar items → GET /api/v1/media/{id}/similar?limit → { items }
+   * (priority 3). NOTE: these rows use the camelCase `posterUrl` key — that
+   * is the server's hand-built shape for this endpoint, not a typo to fix.
+   */
+  async getSimilar(itemId: string, limit = 10): Promise<SimilarItem[]> {
+    const res = await apiClient.get<{ items: SimilarItem[] }>(
+      `/media/${encodeURIComponent(itemId)}/similar`,
+      { limit },
+    );
+    return res.items;
+  }
+
+  /**
+   * Token sessions for the signed-in user → GET /api/v1/auth/sessions →
+   * { sessions } (priority 4; CP-029/D-1a session family — these are login
+   * sessions, NOT the legacy /me/sessions device registry).
+   */
+  async listAuthSessions(): Promise<AuthSession[]> {
+    const res = await apiClient.get<{ sessions: AuthSession[] }>('/auth/sessions');
+    return res.sessions;
+  }
+
+  /**
+   * Revoke one token session → DELETE /api/v1/auth/sessions/{id} → 204
+   * (idempotent; unknown id → 404 { error: 'Session not found' }).
+   */
+  async revokeAuthSession(sessionId: string): Promise<void> {
+    await apiClient.delete(`/auth/sessions/${encodeURIComponent(sessionId)}`);
   }
 }
 

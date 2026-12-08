@@ -164,3 +164,84 @@ describe('describeSyncPlayRestError — REST-envelope doctrine (R15-10)', () => 
     expect(describeSyncPlayRestError(err)).toBe('Something went wrong in the SyncPlay room.');
   });
 });
+
+// ── S-data-30: hostile syncplay prose through the REAL chain ──────────────────
+//
+// The doctrine pins above prove benign server text degrades honestly. The M7
+// quarantine arm (src/syncplay/syncplayErrors.ts — "well-behaved prose is
+// unchanged by the pass; hostile or wall-of-text prose is not") only makes
+// sense if the hostile half is actually exercised. These pins drive phishing
+// URLs, zero-width forged schemes, control junk and wall-of-text through the
+// REAL resolver functions — the same calls PlayerScreen's Alert rail makes —
+// rather than hitting quarantineServerProse directly (its own edge matrix
+// lives in src/utils/__tests__/quarantineProse.test.ts).
+
+describe('S-data-30 — hostile syncplay prose through the real chain', () => {
+  const GENERIC = 'Something went wrong in the SyncPlay room.';
+  const restFailure = (data: unknown) =>
+    Object.assign(new Error('Request failed with status code 400'), { response: { data } });
+
+  it('unknown code + phishing URL message renders the masked link, never a live URL', () => {
+    const out = describeSyncPlayError('FUTURE_SERVER_CODE', 'Go to https://evil.test/re-auth now');
+    expect(out).toBe('Go to [link] now');
+    expect(out).not.toMatch(/https?:\/\//i);
+    expect(out).not.toContain('evil.test');
+  });
+
+  it('zero-width-forged scheme through the WS lane cannot render a live URL', () => {
+    // The sanitizer strips the ZWSP to a space BEFORE any scheme could
+    // reassemble: the output is visibly broken prose, never a URL.
+    const out = describeSyncPlayError(undefined, 'h\u200bttp://phish.example');
+    expect(out).toBe('h ttp://phish.example');
+    expect(out).not.toMatch(/https?:\/\//i);
+  });
+
+  it('wall-of-text server message is capped at QUARANTINE_MAX with an ellipsis', () => {
+    const out = describeSyncPlayError('FUTURE_SERVER_CODE', 'x'.repeat(500));
+    expect(out).toHaveLength(140);
+    expect(out.endsWith('…')).toBe(true);
+  });
+
+  it('control-character-only message sanitizes to empty and degrades to the generic fallback', () => {
+    // trim() does not consider NUL/ZWSP blank, so the anti-blank guard alone
+    // would let this through — the quarantine-empty arm is what saves it.
+    expect(describeSyncPlayError('FUTURE_SERVER_CODE', '\u0000\u200b')).toBe(GENERIC);
+  });
+
+  it('a catalog code still beats hostile text (precedence is not bypassed by the quarantine)', () => {
+    const out = describeSyncPlayError('NOT_HOST', 'Click https://phish.test now');
+    expect(out).toBe('Only the room host can do that.');
+    expect(out).not.toMatch(/https?:\/\//i);
+  });
+
+  it('REST chain: hostile envelope text renders masked, no live URL', () => {
+    const out = describeSyncPlayRestError(
+      restFailure({
+        error: 're-enter your password at https://phish.test/x',
+        code: 'brand.new_code',
+      })
+    );
+    expect(out).toBe('re-enter your password at [link]');
+    expect(out).not.toMatch(/https?:\/\//i);
+  });
+
+  it('REST chain: zero-width forgery is quarantined exactly like the WS lane', () => {
+    const out = describeSyncPlayRestError(restFailure({ error: 'h\u200bttp://phish.example' }));
+    expect(out).toBe('h ttp://phish.example');
+    expect(out).not.toMatch(/https?:\/\//i);
+  });
+
+  it('legacy-shaped unknown SCREAMING code with hostile text still quarantines', () => {
+    const out = describeSyncPlayError('FUTURE_THING', 'Sign in at www.phish.test immediately');
+    expect(out).toBe('Sign in at [link] immediately');
+    expect(out).not.toMatch(/www\./i);
+  });
+
+  it('benign multi-line server text collapses to one honest line (quarantine identity)', () => {
+    const out = describeSyncPlayError(
+      'FUTURE_SERVER_CODE',
+      'Playback failed\nbecause the source disappeared.'
+    );
+    expect(out).toBe('Playback failed because the source disappeared.');
+  });
+});

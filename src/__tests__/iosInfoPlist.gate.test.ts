@@ -24,6 +24,12 @@
  * NSAllowsLocalNetworking=true with NO NSAllowsArbitraryLoads — arbitrary
  * loads let any internet FQDN ride plaintext http; local networking exempts
  * only IP literals / .local / single-label LAN hosts (WAN-refusal posture).
+ *
+ * S-native-10c (phlix-mobile-native-006 part 3/3): the background-transfer
+ * leg pins UIBackgroundModes to carry BOTH audio and fetch, and every
+ * declared value to sit inside Apple's fourteen documented modes — the
+ * invented-transfer-value class (there is no download mode; relaunch is
+ * daemon-driven) stays convicted. Mutation-proven both ways.
  */
 import fs from 'fs';
 import path from 'path';
@@ -89,5 +95,52 @@ describe('ios/PhlixMobile/Info.plist export compliance (review phlix-mobile-once
     );
     expect(match).not.toBeNull();
     expect((match as RegExpMatchArray)[1]).toBe('false');
+  });
+});
+
+describe('ios/PhlixMobile/Info.plist background transfer mode (S-native-10 / phlix-mobile-native-006)', () => {
+  // Apple's documented UIBackgroundModes value set. There is deliberately
+  // NO download/background-transfer value: relaunch of a background
+  // URLSession is daemon-driven. 'fetch' is the closest DECLARED mode for
+  // continuing network content retrieval and is the entry the plan
+  // mandates; anything outside this list fails App Store validation.
+  const DOCUMENTED_MODES = [
+    'audio',
+    'bluetooth-central',
+    'bluetooth-peripheral',
+    'external-accessory',
+    'fetch',
+    'location',
+    'nearby-interaction',
+    'network-authentication',
+    'newsstand-content',
+    'processing',
+    'push-to-talk',
+    'remote-notification',
+    'screen-capture',
+    'voip',
+  ];
+
+  function backgroundModes(): string[] {
+    const match = plist.match(
+      /<key>UIBackgroundModes<\/key>\s*<array>([\s\S]*?)<\/array>/
+    );
+    expect(match).not.toBeNull(); // key + array must exist: fail loud
+    return Array.from(
+      (match as RegExpMatchArray)[1].matchAll(/<string>([^<]*)<\/string>/g),
+    ).map((m) => m[1]);
+  }
+
+  it('declares BOTH audio and fetch in UIBackgroundModes (download survival arm)', () => {
+    const modes = backgroundModes();
+    expect(modes).toContain('audio');
+    expect(modes).toContain('fetch');
+  });
+
+  it('every declared UIBackgroundModes value is an Apple-documented one (no invented transfer mode)', () => {
+    const offenders = backgroundModes().filter(
+      (mode) => !DOCUMENTED_MODES.includes(mode),
+    );
+    expect(offenders).toEqual([]);
   });
 });

@@ -17,7 +17,10 @@
  *    activeServerId). Sign-out closes it; an active-server switch re-binds it
  *    (the old socket is closed by `openHubRelayConnection`'s rebind guard).
  *    The token provider mints per (user, server) over HTTP and is re-read on
- *    every reconnect because relay tokens expire.
+ *    every reconnect because relay tokens expire. S-data-08: a null mint
+ *    paired with a lapsed store stamp fires the single-flight hub refresh —
+ *    the dead-credential case the dial ladder cannot heal alone; a successful
+ *    heal re-binds this socket through the store subscription below.
  *
  * 2. **Command router** — watches the syncplay store's `pendingPlayMedia`
  *    slot. On a delivered `pending_command` / `play_media` frame it consumes
@@ -29,7 +32,10 @@
  *
  * 3. **OS lifecycle (MW-122, review mobile__crossfe #3)** — the `change`
  *    AppState rail routes `background`/`active` to the relay lane's suspend/
- *    resume pair. `inactive` is deliberately NOT a teardown — the App.tsx
+ *    resume pair. S-data-08: the `active` leg additionally re-arms a lapsed
+ *    hub credential (a device that slept past `expiresAt` heals before the
+ *    resumed dial leans on the socket). `inactive` is deliberately NOT a
+ *    teardown — the App.tsx
  *    SyncPlay law (an iOS control-center pull or notification shade is
  *    'inactive', and tearing a dial over it churns the hub for nothing).
  *    App.tsx keeps its own AppState effect for the SyncPlay `:8097` socket;
@@ -41,7 +47,11 @@
  */
 
 import { AppState } from 'react-native';
-import { useHubStore } from '../store/hubStore';
+import {
+  useHubStore,
+  hubSessionAccessLapsed,
+  healLapsedHubSession,
+} from '../store/hubStore';
 import { useSyncplayStore } from '../store/syncplayStore';
 import { createHubRelayTokenProvider } from '../hub/RelayTokenProvider';
 import {
@@ -84,11 +94,40 @@ export function startHubRelayConsumer(options: HubRelayConsumerOptions): void {
       return;
     }
 
-    const tokenProvider = createHubRelayTokenProvider({
+    const mint = createHubRelayTokenProvider({
       hubUrl,
       serverId: activeServerId,
       getAccessToken: () => useHubStore.getState().session?.accessToken ?? null,
     });
+    // S-data-08 (finding phlix-mobile-data-004): the relay-mint-failure heal
+    // trigger. The provider is status-transparent (never throws, hides the
+    // HTTP status) so a null mint is paired with the store's expiry stamp:
+    // lapsed = the dead-credential case the capped dial ladder can't heal
+    // alone → fire the single-flight refresh. A fresh stamp = a blip, which
+    // the ladder already owns — do nothing here. A successful heal commits
+    // through the store, and the hub-store subscription below re-binds this
+    // socket with a FRESH provider (the generation bump clears stale legs).
+    // S-data-08: the wrapper stays SYNC-transparent — hubRelay's MW-122 fast
+    // path must not defer a plain-token connect by a microtask, so the heal
+    // arms ride the branch the mint actually took (post-await for a Promise,
+    // inline for a plain value).
+    const tokenProvider = (): string | null | Promise<string | null> => {
+      const minted = mint();
+      if (minted instanceof Promise) {
+        return minted.then((token) => {
+          if (token === null && hubSessionAccessLapsed()) {
+            // eslint-disable-next-line no-void -- fire-and-forget; the single-flight refresh owns its outcome
+            void healLapsedHubSession();
+          }
+          return token;
+        });
+      }
+      if (minted === null && hubSessionAccessLapsed()) {
+        // eslint-disable-next-line no-void -- fire-and-forget; the single-flight refresh owns its outcome
+        void healLapsedHubSession();
+      }
+      return minted;
+    };
 
     openHubRelayConnection({
       serverId: activeServerId,
@@ -144,6 +183,17 @@ export function startHubRelayConsumer(options: HubRelayConsumerOptions): void {
     if (status === 'background') {
       handleHubRelayBackground();
     } else if (status === 'active') {
+      // S-data-08 (finding phlix-mobile-data-004): the foreground re-arm heal
+      // trigger. A device that slept past `expiresAt` wakes with a lapsed
+      // stamp; heal it so the resumed dial lands on a revived pair. The dial
+      // itself stays immediate — its first rung on the stale JWT nulls the
+      // mint, the heal re-binds the socket through the store subscription
+      // when it lands. The `started` guard above already screens post-stop
+      // revival; a null session (signed out) reads not-lapsed, no wire spent.
+      if (hubSessionAccessLapsed()) {
+        // eslint-disable-next-line no-void -- fire-and-forget; the refresh owns its outcome
+        void healLapsedHubSession();
+      }
       handleHubRelayForeground();
     }
     // 'inactive' / 'unknown': deliberately unrouted (docblock item 3).

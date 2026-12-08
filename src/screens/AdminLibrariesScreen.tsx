@@ -41,6 +41,7 @@ import {
   scanJobBadge,
 } from './admin/adminScreenHelpers';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../i18n'; // S-ui-04b (phlix-mobile-ui-004): catalog-backed failure copy
 import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
 const POLL_INTERVAL_MS = 2500;
@@ -214,6 +215,9 @@ const AdminLibrariesScreen: React.FC = () => {
    * label === 'Match metadata' ? 'metadata' : 'scan'` and `Could not start
    * ${label.toLowerCase()}.`) — stitching where a display string silently
    * decided wire data. Titles keep their exact rendered text.
+   * S-ui-04b: the six failure sentences below moved into the grow-only
+   * catalog (the `admin.libraries.*` keys); the `jobType` wire values are
+   * untouched display-independent literals; rendered bytes are unchanged.
    */
   type ScanAction = {
     jobType: 'scan' | 'rescan' | 'metadata';
@@ -245,24 +249,24 @@ const AdminLibrariesScreen: React.FC = () => {
   const handleScan = (library: Library) =>
     triggerJob(library, {
       jobType: 'scan',
-      failedTitle: 'Scan failed',
-      startFailedMessage: 'Could not start the library scan.',
+      failedTitle: t('admin.libraries.scan_failed_title'),
+      startFailedMessage: t('admin.libraries.scan_failed_body'),
       start: () => scanLibrary(library.id),
     });
 
   const handleRescan = (library: Library) =>
     triggerJob(library, {
       jobType: 'rescan',
-      failedTitle: 'Rescan failed',
-      startFailedMessage: 'Could not start the library rescan.',
+      failedTitle: t('admin.libraries.rescan_failed_title'),
+      startFailedMessage: t('admin.libraries.rescan_failed_body'),
       start: () => rescanLibrary(library.id),
     });
 
   const handleMatch = (library: Library) =>
     triggerJob(library, {
       jobType: 'metadata',
-      failedTitle: 'Match metadata failed',
-      startFailedMessage: 'Could not start the metadata match for this library.',
+      failedTitle: t('admin.libraries.match_metadata_failed_title'),
+      startFailedMessage: t('admin.libraries.match_metadata_failed_body'),
       start: () => matchMetadata(library.id),
     });
 
@@ -542,19 +546,19 @@ const AdminLibrariesScreen: React.FC = () => {
 
             <Text style={styles.fieldLabel}>Type</Text>
             <View style={styles.typeRow}>
-              {LIBRARY_TYPES.map((t) => (
+              {LIBRARY_TYPES.map((libraryType) => (
                 <TouchableOpacity
-                  key={t}
-                  style={[styles.chip, draftType === t && styles.chipActive]}
-                  onPress={() => setDraftType(t)}
+                  key={libraryType}
+                  style={[styles.chip, draftType === libraryType && styles.chipActive]}
+                  onPress={() => setDraftType(libraryType)}
                 >
                   <Text
                     style={[
                       styles.chipText,
-                      draftType === t && styles.chipTextActive,
+                      draftType === libraryType && styles.chipTextActive,
                     ]}
                   >
-                    {libraryTypeLabel(t)}
+                    {libraryTypeLabel(libraryType)}
                   </Text>
                 </TouchableOpacity>
               ))}

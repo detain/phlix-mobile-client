@@ -356,6 +356,128 @@ describe('LiveTvManager', () => {
     });
   });
 
+  // ── Stall → abort (S-data-30 / phlix-mobile-data-026) ──
+  // STREAM_PROBE_TIMEOUT_MS is the probe's only defence against a tuner host
+  // that accepts the socket and then never answers. Before this suite, every
+  // stall arm of the probe was only pinned as a THROWS-ON-REJECT path; a
+  // regression that dropped the setTimeout/abort wiring would have left the
+  // player hanging forever with zero reds. Fake timers make the 15s honest
+  // failure a millisecond-scale fact.
+  describe('probe stall → abort (STREAM_PROBE_TIMEOUT_MS)', () => {
+    let dialInit: { signal?: AbortSignal | null } | null = null;
+    let dials = 0;
+
+    /** Flush the microtask turns the mock-header await + probe entry need. */
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+    };
+
+    /** A fetch that never answers, but dies when the probe aborts it. */
+    const stallingFetch = (_url: unknown, init?: { signal?: AbortSignal | null }) => {
+      dials += 1;
+      dialInit = init ?? null;
+      return new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          return; // no signal = hangs forever — the timers-advance assertion below catches that
+        }
+        if (signal.aborted) {
+          reject(new Error('AbortError'));
+        } else {
+          signal.addEventListener('abort', () => reject(new Error('AbortError')), { once: true });
+        }
+      });
+    };
+
+    const http401 = () =>
+      Promise.resolve({ status: 401, headers: { get: () => null } });
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      dialInit = null;
+      dials = 0;
+      global.fetch = stallingFetch as unknown as typeof fetch;
+      useConnectionSecurityStore.getState().resetLanes();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      // @ts-expect-error -- cleanup the test-injected global
+      delete global.fetch;
+    });
+
+    it('carries an AbortSignal on the dial and registers exactly one watchdog timer', async () => {
+      const pending = liveTvManager.getChannelStreamUrl('c1');
+      void pending.catch(() => undefined); // the honest rejection is asserted in later tests
+
+      await flush();
+      expect(dials).toBe(1);
+      expect(dialInit?.signal).toBeInstanceOf(AbortSignal);
+      expect(dialInit?.signal?.aborted).toBe(false);
+      expect(jest.getTimerCount()).toBe(1); // the 15s watchdog is armed
+    });
+
+    it('a silent endpoint is failed at exactly the 15s cap — not a second earlier, never later', async () => {
+      const pending = liveTvManager.getChannelStreamUrl('c1');
+      let settled = 'pending';
+      void pending.then(
+        () => (settled = 'resolved'),
+        () => (settled = 'rejected'),
+      );
+
+      await flush();
+      await jest.advanceTimersByTimeAsync(14_999);
+      expect(settled).toBe('pending'); // the deadline has not fired yet
+      expect(dialInit?.signal?.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1); // the 15_000th ms
+      await expect(pending).rejects.toThrow(/could not be reached \(network or stall\)/);
+      expect(settled).toBe('rejected');
+      expect(dialInit?.signal?.aborted).toBe(true);
+      expect(dials).toBe(1); // one dial, one honest death — no retry-theater
+    });
+
+    it('an answered probe disarms the watchdog: no stray timer left to abort a later stream', async () => {
+      global.fetch = jest.fn(async () => ({
+        status: 302,
+        headers: { get: (k: string) => (k.toLowerCase() === 'location' ? 'https://tuner.local/hls/c1.m3u8' : null) },
+      })) as unknown as typeof fetch;
+
+      const url = await liveTvManager.getChannelStreamUrl('c1');
+
+      expect(url).toBe('https://tuner.local/hls/c1.m3u8');
+      expect(jest.getTimerCount()).toBe(0); // the finally clearTimeout ran
+    });
+
+    it('401 then a STALLED retry probe reports the retry-specific honest failure', async () => {
+      global.fetch = jest.fn((url, init) => {
+        if (dials === 0) {
+          dials += 1;
+          return http401();
+        }
+        return stallingFetch(url, init);
+      }) as unknown as typeof fetch;
+
+      const pending = liveTvManager.getChannelStreamUrl('c1');
+      // Subscribe NOW: the abort-rejection lands during the timer advance
+      // below, before the final matcher would attach — an unobserved
+      // rejection gets billed to this test as its failure.
+      const outcome = pending.then(
+        () => 'resolved',
+        (e: Error) => e.message,
+      );
+      await flush();
+      expect(mockedRefresh).toHaveBeenCalledTimes(1); // first 401 took the refresh door
+      expect(jest.getTimerCount()).toBe(1); // retry dial is under a fresh watchdog
+
+      await jest.advanceTimersByTimeAsync(15_000);
+      await expect(outcome).resolves.toMatch(/could not be reached after refreshing the sign-in/);
+      await expect(pending).rejects.toThrow(/could not be reached after refreshing the sign-in/);
+    });
+  });
+
   // ── isNotConfiguredError ──
   describe('isNotConfiguredError', () => {
     it('is true for a 404 axios error', () => {

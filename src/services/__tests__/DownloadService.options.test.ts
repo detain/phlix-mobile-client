@@ -21,7 +21,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MediaItem } from '../../types/media';
-import { useDownloadStore } from '../../store/downloadStore';
+import { useDownloadStore, isTerminalDownloadStatus } from '../../store/downloadStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 
 const mockGetStreamUrl = jest.fn();
@@ -70,7 +70,7 @@ function loadService(): typeof import('../DownloadService').downloadService {
       NativeModules: { PhlixDownloader: native },
       NativeEventEmitter: jest.fn().mockImplementation(() => emitter),
     }));
-    jest.doMock('../../store/downloadStore', () => ({ useDownloadStore }));
+    jest.doMock('../../store/downloadStore', () => ({ useDownloadStore, isTerminalDownloadStatus })); // S-data-01: service imports the helper too
     jest.doMock('../../stores/useSettingsStore', () => ({ useSettingsStore }));
     jest.doMock('../NotificationService', () => ({
       notificationService: {
@@ -90,7 +90,6 @@ function resetStore(): void {
     isLoading: false,
     error: null,
     totalStorageUsed: 0,
-    availableStorage: 10 * 1024 * 1024 * 1024,
   });
 }
 

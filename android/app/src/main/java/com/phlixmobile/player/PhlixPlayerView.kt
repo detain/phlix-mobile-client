@@ -20,7 +20,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
@@ -56,6 +59,21 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private var currentPlaybackRate: Float = 1.0f
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, or "" for off.
     private var currentSubtitleUrl: String = ""
+    // S-mobile-once-10b (finding mobile-once-010): selected audio rendition by
+    // PER-TYPE ordinal index (the server's media_a{index}.m3u8 numbering — the
+    // wire AudioTrack.index), or null for "no manual pick" (let Media3's
+    // default/auto-select rules stand). Stored view-side like
+    // currentPlaybackRate; re-applied on every onTracksChanged because
+    // prepare()/re-prepare() rebuild the TrackGroups a stale override would
+    // point at. Cleared on genuine src change (per-title scoping law —
+    // PlayerScreen resets its rails on every load).
+    private var currentAudioTrackIndex: Int? = null
+
+    // S-mobile-once-55b (finding phlix-mobile-once-056): selected aspect stance
+    // as a Media3 resize mode, stored view-side like currentPlaybackRate.
+    // RESIZE_MODE_FIT == PlayerView's own default == the implicit behavior
+    // both players had before this arm existed.
+    private var currentAspectRatioMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
 
     // Event callbacks — declared here and WIRED IN init{} BELOW to the RN
     // bridge (S-native-05 r1 CRITICAL: they were invoked by emitProgress and
@@ -191,21 +209,35 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
                     putString("event", "play")
                 }
                 onPlaybackEvent?.invoke(map)
-            } else if (player?.playbackState != Player.STATE_BUFFERING) {
-                // S-native-02 (finding mobile-native-026): a network stall
-                // flips isPlaying false on its own (ExoPlayer enters
-                // STATE_BUFFERING without any user pause), and the old arm
-                // emitted 'pause' for it — driving the JS UI into a false
-                // "paused" state on every rebuffer while iOS, under the same
-                // stall, shows only 'buffering'. One cross-platform grammar
-                // now: 'pause' marks real stop edges only; stalls are voiced
-                // solely by the STATE_BUFFERING arm's 'buffering' event, and
-                // auto-resume at STATE_READY re-arms 'play' above.
+            } else if (player?.playWhenReady != true) {
+                // S-native-02 (finding mobile-native-026): the blanket else
+                // emitted 'pause' on EVERY isPlaying=false edge — including
+                // the transient stalls of STATE_BUFFERING and the natural
+                // end. JS treats 'pause' as a deliberate stop: it flips the
+                // player store, the notification and force-reports
+                // paused=true to the server (the resume point), so a stall
+                // was masquerading as a user pause and corrupting watch
+                // progress. 'pause' now fires only when playback was
+                // actually stopped (playWhenReady == false covers the
+                // user-pause, the lifecycle onHostPause arm and the JS
+                // pause command — all Media3 pause() writes); stall edges
+                // stay 'buffering'/'ready' and the terminal edge stays
+                // 'ended'. iOS PhlixPlayerView.swift emits 'pause' the same
+                // deliberate-way — one cross-platform grammar.
                 val map = Arguments.createMap().apply {
                     putString("event", "pause")
                 }
                 onPlaybackEvent?.invoke(map)
             }
+        }
+
+        // S-mobile-once-10b (finding mobile-once-010): re-apply the stored
+        // audio ordinal whenever the track set (re)appears — prepare() and
+        // setMediaItem() rebuild TrackGroups, so an override written before
+        // tracks exist is dropped and one written against an old group must be
+        // retargeted. No-op while currentAudioTrackIndex is null.
+        override fun onTracksChanged(tracks: Tracks) {
+            applyAudioTrackOverride()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -243,6 +275,8 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private fun setupPlayerView() {
         playerView = PlayerView(context).apply {
             useController = false
+            // S-mobile-once-55b: adopt the stored mode on (re)creation.
+            resizeMode = currentAspectRatioMode
             layoutParams = LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 LayoutParams.MATCH_PARENT
@@ -291,6 +325,10 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     fun setSrc(src: String) {
         if (src == currentSrc) return
         currentSrc = src
+        // S-mobile-once-10b: a genuine source swap starts with no manual audio
+        // pick (the rails reset on the JS side too — both halves of the
+        // per-title scoping law). Same-src re-entry never reaches here.
+        currentAudioTrackIndex = null
 
         // Clean up existing player
         releasePlayer()
@@ -351,18 +389,21 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     }
 
     fun setAutoPlay(autoPlay: Boolean) {
+        // S-native-02 (finding mobile-native-010): the old arm only played on
+        // a true-settle and ignored false entirely — an autoPlay=false that
+        // settled AFTER setSrc had already started the player left it playing
+        // while the JS props (and the settings store) said it was off; the
+        // user's Autoplay toggle silently did nothing to live media. Both
+        // halves now apply to the live player. Media3 play()/pause() flip
+        // playWhenReady, so the 'play'/'pause' events ride onIsPlayingChanged
+        // under the S-native-02 grammar — no direct emission here (that also
+        // keeps the false-settle quiet when nothing was playing, since the
+        // playWhenReady gate only reports actual stops).
         currentAutoPlay = autoPlay
         val p = player ?: return
         if (autoPlay) {
             p.play()
         } else {
-            // S-native-02 (finding mobile-native-010): when the autoPlay=false
-            // prop settles AFTER setSrc already started playback, the flag used
-            // to be stored but never acted on — the false arm did nothing, so
-            // the "don't autoplay" preference lost the prop-order race. A live
-            // player must stop. The real stop surfaces 'pause' through
-            // onIsPlayingChanged; pausing an already-paused player is a
-            // no-edge no-op (no fabricated event — grammar law native-026).
             p.pause()
         }
     }
@@ -401,6 +442,74 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         player?.let { p ->
             p.playbackParameters = p.playbackParameters.withSpeed(currentPlaybackRate)
         }
+    }
+
+    /**
+     * S-mobile-once-10b (finding mobile-once-010): audio-rendition switch arm.
+     * The single argument is the track's per-type ordinal index — the server
+     * numbers audio renditions in the master playlist's single "aud" group as
+     * media_a{index}.m3u8 in EXT-X-MEDIA order (TranscodeManager
+     * audioGroupRenditionLines), and Media3 exposes that same group's formats
+     * in manifest order, so the ordinal is the shared join key. The wire `id`
+     * is a media_streams DB uuid that never appears in the manifest.
+     */
+    fun setAudioTrack(index: Int) {
+        currentAudioTrackIndex = index
+        applyAudioTrackOverride()
+    }
+
+    /**
+     * Apply the stored ordinal as a Media3 TrackSelectionOverride on the first
+     * supported audio group. Fail-soft by design (iOS parity): no audio group
+     * yet (pre-prepare) or an out-of-range ordinal changes nothing — a stale
+     * selection must never silence a working player — and onTracksChanged
+     * retries once the track set exists.
+     */
+    private fun applyAudioTrackOverride() {
+        val p = player ?: return
+        val index = currentAudioTrackIndex ?: return
+        val group = p.currentTracks.groups.firstOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.isSupported
+        } ?: return
+        if (index < 0 || index >= group.length) return
+        p.setTrackSelectionParameters(
+            p.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                .build(),
+        )
+    }
+
+    /**
+     * S-mobile-once-55b (finding phlix-mobile-once-056): the brightness arm.
+     * WINDOW-scoped on Android (WindowManager.LayoutParams.screenBrightness
+     * over the current Activity's window — the unprivileged ceiling on this
+     * platform); iOS's arm writes UIScreen.main.brightness system-wide. The
+     * scope divergence is platform-inherent and disclosed, not papered over.
+     * Fail-soft: no current activity (headless/teardown) is a no-op.
+     */
+    fun setBrightness(value: Double) {
+        val window = (context as? ReactContext)?.currentActivity?.window ?: return
+        val params = window.attributes
+        params.screenBrightness = value.toFloat().coerceIn(0f, 1f)
+        window.attributes = params
+    }
+
+    /**
+     * S-mobile-once-55b: aspect arm — maps the AspectMode wire strings onto
+     * Media3 resize modes ('fit' -> RESIZE_MODE_FIT letterbox, 'fill' ->
+     * RESIZE_MODE_ZOOM aspect-preserving crop, 'stretch' -> RESIZE_MODE_FILL
+     * distorted) and stores the choice view-side (recreation law). Unknown
+     * modes ignored (fail-soft, iOS parity).
+     */
+    fun setVideoGravity(mode: String) {
+        val resolved = when (mode) {
+            "fit" -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> return
+        }
+        currentAspectRatioMode = resolved
+        playerView?.resizeMode = resolved
     }
 
     fun play() {

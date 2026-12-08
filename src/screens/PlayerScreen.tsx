@@ -24,6 +24,7 @@ import {
   Modal,
   ScrollView,
   GestureResponderEvent,
+  LayoutChangeEvent,
   UIManager,
 } from 'react-native';
 import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
@@ -42,7 +43,13 @@ import type { QualitySelection, Rendition } from '@phlix/contracts';
 import { AUTO_QUALITY } from '@phlix/contracts';
 import { SeekBar } from '../components/player/SeekBar';
 import PlaybackTicker, { createPlaybackTick, PlaybackTick } from '../components/player/PlaybackTicker';
-import { createTapController, TapController } from '../utils/doubleTapSeek';
+import {
+  classifyVerticalSwipe,
+  createTapController,
+  swipeChannel,
+  TapController,
+  type VerticalSwipe,
+} from '../utils/doubleTapSeek';
 import { SkipButton } from '../components/player/SkipButton';
 import { QualityMenu } from '../components/player/QualityMenu';
 import { AudioTrackList } from '../components/player/AudioTrackList';
@@ -64,7 +71,13 @@ import CloseGlyph from '../components/ui/CloseGlyph';
 import { useSheetBottomPad } from '../components/ui/ModalSheet';
 import { downloadService } from '../services/DownloadService';
 import { playbackProgressReporter } from '../services/PlaybackProgressReporter';
-import type { PlaybackEvent, PhlixPlayerViewProps, PhlixPlayerCommandName } from '../native/types';
+import type { AspectMode, PlaybackEvent, PhlixPlayerViewProps, PhlixPlayerCommandName } from '../native/types';
+import {
+  ASPECT_MODES,
+  ASPECT_MODE_LABELS,
+  PHLIX_PLAYER_COMMANDS,
+  PHLIX_PLAYER_PENDING_COMMANDS,
+} from '../native/types';
 import {
   syncPlayService,
   type PlaybackCommand,
@@ -102,6 +115,17 @@ const ERROR_ALERT_COALESCE_MS = 5000;
  * departure, a arrival, or the fact that the party socket had dropped). */
 const MEMBERSHIP_NOTICE_MS = 4000;
 
+/** S-mobile-once-55 (finding phlix-mobile-once-056): how long the level pill
+ * rides the screen after a slide gesture ends. */
+const GESTURE_HUD_FADE_MS = 500;
+/** How long a staged-arm named-refusal note rides (same family as the
+ * membership notice — a one-shot explanation, not a persistent banner). */
+const NATIVE_NOTE_MS = 4000;
+const BRIGHTNESS_UNARMED_NOTE =
+  'Brightness remembered — the native brightness arm is not live on this build';
+const ASPECT_UNARMED_NOTE =
+  'Aspect choice remembered — the native video-gravity arm is not live on this build';
+
 // M-MOBILE-90 (review mobile__crossfe Minor 17): the local
 // `NativePhlixPlayerProps` shadow — every event typed `any`, duplicating what
 // src/native/types.ts already ships — is deleted; the screen now consumes the
@@ -127,11 +151,27 @@ try {
 // iOS/Android bridge sources at runtime. Under the new architecture the bridge
 // routes each command to the manager method by name with the view's reactTag
 // prepended (S-native-01: every iOS RCT_EXTERN_METHOD now takes `reactTag:`).
+//
+// S-mobile-once-10 (finding mobile-once-010) provisioned the typed surface
+// with PENDING names (interface ahead of native legs); S-mobile-once-10b
+// landed setAudioTrack on both bridges and emptied the roster; S-mobile-once-
+// 55 re-staged setBrightness + setVideoGravity for its companion native step
+// S-mobile-once-55b, which landed the arms and returned the roster to EMPTY.
+// The mechanism stays: a pending command is a programming error to dispatch — no
+// manager has a branch for it, so the call would vanish into the bridge. Fail
+// loudly instead of silently no-op; the next staged name rides this guard.
 const dispatchPlayerCommand = (
   ref: React.RefObject<any>,
   command: PhlixPlayerCommandName,
   args?: any[],
 ) => {
+  if (PHLIX_PLAYER_PENDING_COMMANDS.includes(command)) {
+    throw new Error(
+      `dispatchPlayerCommand: '${command}' is declared on the player interface but not yet ` +
+        'implemented on the native bridges (see PHLIX_PLAYER_PENDING_COMMANDS). ' +
+        'Dispatching it would be silently dropped — graduate it in its owning native step first.',
+    );
+  }
   if (ref.current) {
     const nodeHandle = findNodeHandle(ref.current);
     if (nodeHandle) {
@@ -147,6 +187,30 @@ const dispatchPlayerCommand = (
       dispatch(nodeHandle, command, args);
     }
   }
+};
+
+/**
+ * S-mobile-once-55 (finding phlix-mobile-once-056): dispatch a STAGED command
+ * only once its native arms have graduated (the name left
+ * PHLIX_PLAYER_PENDING_COMMANDS). While pending the call returns false and
+ * NOTHING is dispatched (dispatchPlayerCommand would throw by law); the UI
+ * still holds the user's choice and shows the named-refusal note. When
+ * S-mobile-once-55b landed the arms and removed the names from the roster —
+ * these call-sites went live with zero further JS edits, exactly as staged. The names are
+ * referenced through the typed map — never as a quoted literal inside a
+ * dispatchPlayerCommand call — so NativeAudioSelectionBoundary's static
+ * "pending names must not ship as call-sites" scan keeps its teeth.
+ */
+const dispatchStagedPlayerCommand = (
+  ref: React.RefObject<any>,
+  command: PhlixPlayerCommandName,
+  args: any[],
+): boolean => {
+  if (PHLIX_PLAYER_PENDING_COMMANDS.includes(command)) {
+    return false;
+  }
+  dispatchPlayerCommand(ref, command, args);
+  return true;
 };
 
 // S293: SyncPlay wire positions are MILLISECONDS (phlix-syncplay SPEC.md:91).
@@ -222,30 +286,80 @@ const SpeedMenu: React.FC<{
   );
 };
 
+// S-mobile-once-55 (finding phlix-mobile-once-056): aspect-fill selector.
+// Same inline-sheet shape as SpeedMenu (lock-set law: components/player/*
+// belongs to sibling lanes). The rows set the session AspectMode and fire the
+// setVideoGravity command via the onSelect callback — LIVE since 55b
+// graduated the arm; selectAspect still routes the roster guard, so a
+// future re-stage stores the choice and shows the named-refusal note
+// (see selectAspect).
+const AspectMenu: React.FC<{
+  visible: boolean;
+  selected: AspectMode;
+  onSelect: (mode: AspectMode) => void;
+  onClose: () => void;
+}> = ({ visible, selected, onSelect, onClose }) => {
+  const sheetBottomPad = useSheetBottomPad();
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent
+      onRequestClose={onClose}
+    >
+      <TouchableOpacity
+        style={styles.speedScrim}
+        activeOpacity={1}
+        onPress={onClose}
+      >
+        <View
+          style={[styles.speedSheet, { paddingBottom: sheetBottomPad }]}
+          onStartShouldSetResponder={() => true}
+        >
+          <View style={styles.speedSheetHeader}>
+            <Text style={styles.speedSheetTitle}>Aspect ratio</Text>
+            <CloseGlyph
+              onPress={onClose}
+              accessibilityLabel="Close aspect ratio menu"
+            />
+          </View>
+          <ScrollView style={styles.speedList}>
+            {ASPECT_MODES.map((mode) => {
+              const isSelected = mode === selected;
+              return (
+                <TouchableOpacity
+                  key={mode}
+                  style={styles.speedRow}
+                  onPress={() => onSelect(mode)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={`Aspect ${ASPECT_MODE_LABELS[mode]}`}
+                >
+                  <Text style={styles.speedRowText}>
+                    {ASPECT_MODE_LABELS[mode]} {isSelected ? '✓' : ''}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </TouchableOpacity>
+    </Modal>
+  );
+};
+
 /**
- * S407 NAMED REFUSAL (audio tracks): the picker persists the viewer's choice
- * to the store, but APPLYING it to the native player is unsupported — the JS
- * bridge exposes no audio-selection surface at all:
- *  - iOS exports exactly 9 props (src/autoPlay/startPosition/volume/muted/
- *    subtitleUrl/onPlaybackEvent/onProgress/onError) and 8 reactTag:-routed
- *    commands (play/pause/seekTo/setVolume/setMuted/setPlaybackRate/
- *    startPiP/stopPiP — names unified with Android; setPlaybackRate joins
- *    the shared set at S-mobile-once-12 and the PiP pair at S-mobile-once-13) —
- *    `ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m`, no
- *    `selectMediaOption`/`AVAudioMediaSelectionOption` anywhere in the pod.
- *  - Android `receiveCommand` handles ONLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|startPiP|stopPiP
- *    — `android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt`.
- * Inventing a native method is out of bounds; the refusal is stated visibly at
- * the picker instead. `src/screens/__tests__/NativeAudioSelectionBoundary.test.ts`
- * pins the real bridge surface — if a native audio API ever lands, that test
- * goes RED and this constant must be retired with it.
- *
- * ROADMAP (MOB-40): a real fix needs a native track-switch command on both
- * platforms (iOS AVMediaSelectionGroup, Android ExoPlayer track selection) plus
- * a JS bridge method; until then this honest copy stays. Not built here.
+ * S407 NAMED REFUSAL (audio tracks) — RETIRED by S-mobile-once-10b (finding
+ * mobile-once-010). S-mobile-once-10 staged this deferral: the typed bridge
+ * interface declared `setAudioTrack` while NEITHER manager implemented it, so
+ * the picker persisted the choice and stated the refusal visibly (the retired
+ * AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE copy). This step landed both native
+ * arms (iOS selectMediaOption on the audible AVMediaSelectionGroup / Android
+ * Media3 setTrackSelectionOverride) and the dispatch call site below;
+ * NativeAudioSelectionBoundary.test.ts now pins the LIVE contract. The
+ * selection stays per loaded title (the rails reset on every media load —
+ * no account persistence; that scoping law survives the graduation).
  */
-export const AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE =
-  'Choosing a track here remembers it as your preference — it does NOT change the audio you are hearing. The native player exposes no track-switching command yet, so the choice cannot reach the live stream; it will apply once the player supports switching.';
 
 /**
  * P5-S5 (w36L4-MAJOR-1 cure): detect the server's playback-lane access denials —
@@ -558,6 +672,9 @@ const PlayerScreen: React.FC = () => {
 
   const controlsOpacity = useRef(new Animated.Value(1)).current;
   const hideControlsTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // S-ui-36 (phlix-mobile-ui-057): generation token for the chrome fade —
+  // see showControlsTemporarily/hideControls for the race this voids.
+  const hideControlsGeneration = useRef(0);
   const playerRef = useRef<any>(null);
 
   // S-mobile-once-12 (finding phlix-mobile-once-012): playback speed.
@@ -576,6 +693,61 @@ const PlayerScreen: React.FC = () => {
     dispatchPlayerCommand(playerRef, 'setPlaybackRate', [clamped]);
     setShowSpeedMenu(false);
   }, []);
+
+  // ── S-mobile-once-55 (finding phlix-mobile-once-056): slide gestures +
+  // aspect selector ──────────────────────────────────────────────────────────
+  // Volume rides the LIVE `volume` PROP (both bridges apply it view-side and
+  // re-apply it across a player reload — the old hardcoded volume={1.0} is
+  // now only the DEFAULT). Brightness and gravity ride the once-STAGED
+  // commands — S-mobile-once-55b graduated both arms, so releases/picks
+  // dispatch live. dispatchStagedPlayerCommand's roster check and the named-
+  // refusal note stay in place (the once-10 idiom) for any future staged
+  // name. Refs mirror the playbackRate callback law: the gesture
+  // reads LATEST values at dispatch time, state drives the labels/prop.
+  const [volume, setVolumeState] = useState<number>(1);
+  const volumeRef = useRef(1);
+  // No native read exists (that would be an arm too), so brightness has no
+  // "current system value" in JS: the first drag adopts the mid-range
+  // baseline and later gestures continue from the session value. There is no
+  // label to render it (the HUD reads the live swipe), so a ref is enough —
+  // the same callback-law reasoning as playbackRateRef above.
+  const brightnessRef = useRef(0.5);
+  // 'fit' is today's IMPLICIT native behavior on both players (aspect-preserving
+  // letterbox), so the default session value cannot disagree with the bridge.
+  const [aspect, setAspectState] = useState<AspectMode>('fit');
+  const [showAspectMenu, setShowAspectMenu] = useState(false);
+  const [gestureHud, setGestureHud] = useState<VerticalSwipe | null>(null);
+  const [nativeNote, setNativeNote] = useState<string | null>(null);
+  const nativeNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gestureHudTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swipeOrigin = useRef<{
+    identifier: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    startVolume: number;
+    startBrightness: number;
+  } | null>(null);
+  const gestureSurfaceSize = useRef<{ width: number; height: number } | null>(null);
+
+  const selectAspect = (mode: AspectMode) => {
+    setAspectState(mode);
+    const applied = dispatchStagedPlayerCommand(
+      playerRef,
+      PHLIX_PLAYER_COMMANDS.setVideoGravity,
+      [mode],
+    );
+    if (!applied) {
+      if (nativeNoteTimer.current) clearTimeout(nativeNoteTimer.current);
+      setNativeNote(ASPECT_UNARMED_NOTE);
+      nativeNoteTimer.current = setTimeout(() => {
+        nativeNoteTimer.current = null;
+        setNativeNote(null);
+      }, NATIVE_NOTE_MS);
+    }
+    setShowAspectMenu(false);
+  };
 
   // Store actions
   const setPlayerStreamInfo = usePlayerStore((state) => state.setStreamInfo);
@@ -1014,6 +1186,10 @@ const PlayerScreen: React.FC = () => {
       // P5-S5: Check for access-schedule / stream-limit errors first.
       const accessError = detectAccessStreamError(err);
       if (accessError) {
+        // S-ui-36 (phlix-mobile-ui-051): land the friendly message in the
+        // error UI too — without this the Alert dismisses into the raw
+        // "Video Player (Native module required)" placeholder behind it.
+        setError(accessError.message);
         Alert.alert('Playback error', accessError.message, [
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);
@@ -1160,6 +1336,9 @@ const PlayerScreen: React.FC = () => {
       // P5-S5: Check for access-schedule / stream-limit errors first.
       const accessError = detectAccessStreamError(err);
       if (accessError) {
+        // S-ui-36 (phlix-mobile-ui-051): same law as the loadPlaybackInfo
+        // arm — the Alert must not dismiss into the bare placeholder.
+        setError(accessError.message);
         Alert.alert('Playback error', accessError.message, [
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);
@@ -1226,16 +1405,30 @@ const PlayerScreen: React.FC = () => {
   });
 
   const showControlsTemporarily = () => {
+    // S-ui-36 (phlix-mobile-ui-057): token the in-flight fade BEFORE touching
+    // the value. stopAnimation() synchronously fires the running timing's
+    // start-callback with {finished:false} (TimingAnimation.stop), so the
+    // generation bump must come first — it makes that stale completion a
+    // no-op instead of an immediate re-hide of the chrome we just revealed.
+    hideControlsGeneration.current += 1; // void any in-flight fade (W-07 idiom)
+    controlsOpacity.stopAnimation();
     setShowControls(true);
     controlsOpacity.setValue(1);
   };
 
   const hideControls = () => {
+    const generation = hideControlsGeneration.current;
     Animated.timing(controlsOpacity, {
       toValue: 0,
       duration: 300,
       useNativeDriver: true,
-    }).start(() => setShowControls(false));
+    }).start(() => {
+      // A re-show bumped the token while this fade was in flight: the tap
+      // owns the outcome, not this stale completion.
+      if (hideControlsGeneration.current === generation) {
+        setShowControls(false);
+      }
+    });
   };
 
   const toggleControls = () => {
@@ -1272,6 +1465,119 @@ const PlayerScreen: React.FC = () => {
   const handleSurfaceTap = (e?: GestureResponderEvent) => {
     tapControllerRef.current?.handleTap(e?.nativeEvent?.pageX);
   };
+
+  // S-mobile-once-55: vertical edge-swipe responder law. The overlay BELOW
+  // starts non-claiming (a plain tap falls through to the chrome toggle), and
+  // RN re-runs move-negotiation for every touch-move; once classifyVertical-
+  // Swipe says the drag is vertical-dominant, the overlay takes the responder
+  // — the touchable's press is terminated, so a swipe never toggles chrome.
+  // The origin is the first move sample of a touch sequence, re-seeded when
+  // the touch identifier changes (a swipe that never claimed leaves its seed
+  // behind; the next touch's different id clears it).
+  const handleSurfaceLayout = (e: LayoutChangeEvent) => {
+    gestureSurfaceSize.current = e.nativeEvent.layout;
+  };
+  const gestureBox = () => gestureSurfaceSize.current ?? Dimensions.get('window');
+
+  const trackOrClassify = (e: GestureResponderEvent): VerticalSwipe | null => {
+    const { pageX, pageY } = e.nativeEvent;
+    // RN types the touch identifier as a number; the sequence-key comparison
+    // below is string-based (and a synthesized test event may carry a string
+    // or omit it) — normalise once, here, so both shapes compare correctly.
+    const identifier = String(
+      (e.nativeEvent as unknown as { identifier?: number | string }).identifier ?? '',
+    );
+    if (
+      swipeOrigin.current &&
+      (!identifier || swipeOrigin.current.identifier === identifier)
+    ) {
+      const o = swipeOrigin.current;
+      return classifyVerticalSwipe({
+        startX: o.x,
+        startY: o.y,
+        pageX,
+        pageY,
+        width: o.width,
+        height: o.height,
+        startValue:
+          swipeChannel(o.x, o.width) === 'volume' ? o.startVolume : o.startBrightness,
+      });
+    }
+    const box = gestureBox();
+    swipeOrigin.current = {
+      identifier,
+      x: pageX,
+      y: pageY,
+      width: box.width,
+      height: box.height,
+      startVolume: volumeRef.current,
+      startBrightness: brightnessRef.current,
+    };
+    return null;
+  };
+
+  const applySwipe = (swipe: VerticalSwipe) => {
+    if (swipe.channel === 'volume') {
+      volumeRef.current = swipe.value;
+      setVolumeState(swipe.value);
+    } else {
+      brightnessRef.current = swipe.value;
+    }
+    if (gestureHudTimer.current) clearTimeout(gestureHudTimer.current);
+    setGestureHud(swipe);
+  };
+
+  const handleGestureShouldClaim = (e: GestureResponderEvent): boolean =>
+    trackOrClassify(e) !== null;
+
+  const handleGestureMove = (e: GestureResponderEvent) => {
+    const swipe = trackOrClassify(e);
+    if (swipe) applySwipe(swipe);
+  };
+
+  const endGesture = () => {
+    swipeOrigin.current = null;
+    if (gestureHudTimer.current) clearTimeout(gestureHudTimer.current);
+    gestureHudTimer.current = setTimeout(() => {
+      gestureHudTimer.current = null;
+      setGestureHud(null);
+    }, GESTURE_HUD_FADE_MS);
+  };
+
+  const handleGestureRelease = (e: GestureResponderEvent) => {
+    const swipe = trackOrClassify(e);
+    if (swipe) {
+      applySwipe(swipe);
+      if (swipe.channel === 'brightness') {
+        const applied = dispatchStagedPlayerCommand(
+          playerRef,
+          PHLIX_PLAYER_COMMANDS.setBrightness,
+          [swipe.value],
+        );
+        if (!applied) {
+          if (nativeNoteTimer.current) clearTimeout(nativeNoteTimer.current);
+          setNativeNote(BRIGHTNESS_UNARMED_NOTE);
+          nativeNoteTimer.current = setTimeout(() => {
+            nativeNoteTimer.current = null;
+            setNativeNote(null);
+          }, NATIVE_NOTE_MS);
+        }
+      }
+    }
+    endGesture();
+  };
+
+  // Interception (e.g. the chrome stealing a started gesture) must leave no
+  // half-active swipe behind: same cleanup, no commit.
+  const handleGestureTerminate = () => endGesture();
+
+  useEffect(
+    () => () => {
+      if (gestureHudTimer.current) clearTimeout(gestureHudTimer.current);
+      if (nativeNoteTimer.current) clearTimeout(nativeNoteTimer.current);
+    },
+    [],
+  );
 
   // ── M-MOBILE-15: Autoplay-next-episode — the toggle's ONLY reader ────────
   // The setting persisted at SettingsScreen since its birth but nothing ever
@@ -1597,7 +1903,10 @@ const PlayerScreen: React.FC = () => {
             src={streamInfo.stream_url || streamInfo.url}
             autoPlay={autoplayEnabled}
             startPosition={playerStartPosition}
-            volume={1.0}
+            // S-mobile-once-55 (finding phlix-mobile-once-056): the right-half
+            // vertical swipe drives this LIVE prop (1.0 stays the default);
+            // both bridges apply it view-side and re-apply it on reload.
+            volume={volume}
             muted={false}
             // E3: selected subtitle VTT URL ('' = off). Native rendering is
             // UNTESTED in CI (no device/sim build) — see src/native/types.ts.
@@ -1617,6 +1926,45 @@ const PlayerScreen: React.FC = () => {
           </View>
         )}
       </TouchableOpacity>
+
+      {/* S-mobile-once-55 (finding phlix-mobile-once-056): the vertical
+          edge-swipe surface. Painted above the tap layer but under every
+          chrome rail (later siblings hit-test first); it never claims the
+          responder at touch start, so taps still toggle the chrome and only a
+          classifier-approved vertical drag is consumed as a level gesture
+          (left half = brightness, right half = volume, up = raise). */}
+      <View
+        testID="edgeGestureSurface"
+        style={styles.gestureSurface}
+        onLayout={handleSurfaceLayout}
+        onStartShouldSetResponder={() => false}
+        onMoveShouldSetResponder={handleGestureShouldClaim}
+        onResponderGrant={handleGestureMove}
+        onResponderMove={handleGestureMove}
+        onResponderRelease={handleGestureRelease}
+        onResponderTerminate={handleGestureTerminate}
+      />
+      {gestureHud && (
+        <View
+          style={[
+            styles.gestureHud,
+            // Sit the pill on the side the gesture owns (like the skip pills).
+            gestureHud.channel === 'volume' ? styles.gestureHudRight : styles.gestureHudLeft,
+          ]}
+          pointerEvents="none"
+          testID="gestureHud"
+        >
+          <Text style={styles.gestureHudText}>
+            {gestureHud.channel === 'brightness' ? '🔅' : '🔊'}{' '}
+            {Math.round(gestureHud.value * 100)}%
+          </Text>
+        </View>
+      )}
+      {nativeNote !== null && (
+        <View style={styles.nativeNote} pointerEvents="none" testID="nativeNote">
+          <Text style={styles.nativeNoteText}>{nativeNote}</Text>
+        </View>
+      )}
 
       {/* MOB-10: mid-playback stall indicator (non-blocking). */}
       {isBuffering && !preparingTranscode && (
@@ -1795,6 +2143,21 @@ const PlayerScreen: React.FC = () => {
                 </Text>
               </TouchableOpacity>
 
+              {/* S-mobile-once-55 (finding phlix-mobile-once-056): aspect-fill
+                  selector pill — text-pill shape follows the quality/speed
+                  buttons (M-MOBILE-14 wrap law). Opens the sheet below; the
+                  active tint marks any non-default stance. */}
+              <TouchableOpacity
+                style={[
+                  styles.qualityButton,
+                  aspect !== 'fit' && styles.qualityButtonActive,
+                ]}
+                onPress={() => setShowAspectMenu(true)}
+                accessibilityLabel="Aspect ratio"
+              >
+                <Text style={styles.qualityButtonText}>⛶</Text>
+              </TouchableOpacity>
+
               {/* SyncPlay entry (MW-117, review mobile__gameux #2): while IN a
                   room the pill is room STATE, not chrome — it lives on its own
                   always-on layer below the overlay so the control fade can no
@@ -1848,9 +2211,9 @@ const PlayerScreen: React.FC = () => {
                   native receiveCommand had no PiP branch — a tap there
                   dispatched a command nothing matched, making the control
                   decorative. S-mobile-once-13 (finding mobile-once-031)
-                  shipped the real Android arms (receiveCommand startPiP/
-                  stopPiP -> PhlixPlayerView -> MainActivity.
-                  enterPhlixPictureInPicture + the manifest
+                  shipped the real Android arms (receiveCommand
+                  startPiP/stopPiP -> PhlixPlayerView ->
+                  MainActivity.enterPhlixPictureInPicture + the manifest
                   supportsPictureInPicture declaration), so the control now
                   renders on BOTH platforms where PiP genuinely exists. The
                   Android background/MediaSession story stays feature-scale
@@ -2008,18 +2371,30 @@ const PlayerScreen: React.FC = () => {
         />
       )}
 
-      {/* P3B-S7 + S407: Audio picker fed the store rail. Selection PERSISTS;
-          applying it natively is the named refusal (footnote + bridge-boundary
-          test) — see AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE. */}
+      {/* P3B-S7 + S407 + S-mobile-once-10/10b: Audio picker fed the store rail.
+          LIVE since 10b: selecting a row both persists the choice for the
+          loaded title AND dispatches setAudioTrack to the native player, keyed
+          by the track's numeric per-type ordinal `index` (the server's
+          media_a{index}.m3u8 numbering). The wire `id` is a DB uuid that never
+          reaches the manifest — dispatching it would select nothing, so the id
+          resolves to its rail row here, and an unknown id is ignored rather
+          than persisted (rails and player must not drift). No audio-bearing
+          PROP may reach the native element: the switch rides the command
+          channel only (NativeAudioSelectionBoundary.test.ts pins both).
+          S-ui-07: mount-gated — closed means unmounted. */}
       {showAudioPicker && (
         <AudioTrackList
           visible
           tracks={audioTracksState}
           selected={selectedAudioTrackId}
           onSelect={(trackId) => {
+            const track = audioTracksState.find((t) => t.id === trackId);
+            if (!track) {
+              return;
+            }
+            dispatchPlayerCommand(playerRef, 'setAudioTrack', [track.index]);
             setSelectedAudioTrackId(trackId);
           }}
-          note={AUDIO_TRACK_APPLY_UNSUPPORTED_NATIVE}
           onClose={() => setShowAudioPicker(false)}
         />
       )}
@@ -2059,6 +2434,16 @@ const PlayerScreen: React.FC = () => {
           onClose={() => setShowSpeedMenu(false)}
         />
       )}
+
+      {/* S-mobile-once-55: aspect sheet (rows store the session mode and fire
+          the setVideoGravity command — arm live since S-mobile-once-55b).
+          NOT one of the S-ui-07 sheets — left mounted per its own lane. */}
+      <AspectMenu
+        visible={showAspectMenu}
+        selected={aspect}
+        onSelect={selectAspect}
+        onClose={() => setShowAspectMenu(false)}
+      />
     </View>
   );
 };
@@ -2397,6 +2782,53 @@ const styles = StyleSheet.create({
   speedRowText: {
     color: colors.textPrimary,
     fontSize: 16,
+  },
+  // S-mobile-once-55 (finding phlix-mobile-once-056): gesture chrome.
+  // The surface itself is invisible — it only negotiates the responder.
+  // Explicit four-corner fill (this RN's type exports carry no
+  // absoluteFillObject; same shape as bufferingOverlay above).
+  gestureSurface: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  gestureHud: {
+    position: 'absolute',
+    top: '40%',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+  },
+  gestureHudLeft: {
+    left: 16,
+  },
+  gestureHudRight: {
+    right: 16,
+  },
+  gestureHudText: {
+    // M-MOBILE-45: 12pt readability floor for on-screen copy.
+    color: colors.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  nativeNote: {
+    position: 'absolute',
+    bottom: '30%',
+    left: 24,
+    right: 24,
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+  },
+  nativeNoteText: {
+    color: colors.textPrimary,
+    fontSize: 13,
+    textAlign: 'center',
   },
 });
 

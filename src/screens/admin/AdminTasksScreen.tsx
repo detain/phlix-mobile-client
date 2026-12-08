@@ -219,7 +219,7 @@ const styles = StyleSheet.create({
   },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   cardTitle: { fontSize: 15, fontWeight: '600', flexShrink: 1 },
-  destructiveTag: { color: '#ef5350', fontSize: 11, fontWeight: '700' },
+  destructiveTag: { color: '#ef5350', fontSize: 12, fontWeight: '700' }, // CI-sweep-1208: M-MOBILE-45 floor (was 11)
   cardFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',

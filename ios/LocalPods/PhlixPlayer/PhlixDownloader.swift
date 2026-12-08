@@ -34,6 +34,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // re-render, and the two platforms' JS event loads stay incomparable.
     private static let progressThrottleBytes: Int64 = 512 * 1024
 
+    // r1 INFO-2 (disclosed, zero behavior change): the RN observation flag.
+    // startObserving/stopObserving write it on the RN module queue while
+    // emit() reads it on `sessionQueue`. The race is benign by React
+    // Native's own contract — RCTEventEmitter's reference implementations
+    // use exactly this shape; an aligned Bool on arm64 never tears, and the
+    // worst transient is one dropped or one spurious event during an
+    // observe-toggle (RN's listener bookkeeping absorbs the latter).
+    // Hopping these two one-line overrides onto sessionQueue would serialize
+    // event plumbing behind multi-second download operations for no
+    // correctness gain. The five task dictionaries — the real crash surface
+    // (phlix-mobile-native-005) — remain confined to sessionQueue above.
+    // Revisit only when this class moves behind an actor wrapper.
     private var hasListeners = false
 
     // MARK: - Serialized task state (phlix-mobile-native-005)
@@ -275,7 +287,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     /// process. The @objc exposure is required — Foundation dispatches this
     /// lifecycle callback through the ObjC runtime, and a bare Swift method
     /// would silently never run.
-    @objc(urlSessionDidFinishEventsForBackgroundURLSession:)
+    // CI-sweep-1208 build cure (Build iOS Debug+Release, red since 3adaf5d
+    // S-native-10): the selector must be the ObjC requirement name
+    // URLSessionDidFinishEventsForBackgroundURLSession: (capital U). The
+    // lowercase @objc(urlSessionDidFinish...) never matched
+    // URLSessionDelegate's optional method, so Foundation logged
+    // "does not implement" and the background completion handler could
+    // never fire — iOS kept re-suspending the process mid-drain.
+    @objc(URLSessionDidFinishEventsForBackgroundURLSession:)
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let identifier = session.configuration.identifier ?? ""
         PhlixDownloader.handlerLock.lock()
@@ -681,7 +700,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // length — a truncated temp file must not masquerade as a complete
         // download. expected == 0 (no Content-Length) only relaxes equality,
         // not the non-empty law.
-        let expected = max(0, downloadTask.countOfBytesExpectedToWrite)
+        let expected = max(0, downloadTask.countOfBytesExpectedToReceive)
         let attributes = try? FileManager.default.attributesOfItem(atPath: location.path)
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
         guard size > 0, expected == 0 || size == expected else {
@@ -697,6 +716,13 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             try? fm.removeItem(atPath: contained)
             try fm.moveItem(at: location, to: URL(fileURLWithPath: contained))
         } catch {
+            // r1 INFO-1: tear the bookkeeping down BEFORE the kError return.
+            // The dest-guard arm above already cleans first; without this the
+            // failed-move path leaked tasks/destinations/identifierToTaskId/
+            // lastProgressBytes entries per failure (resumeData is irrelevant
+            // here — consumed at registration). No kProgress/kComplete on this
+            // path: nothing landed at the destination.
+            cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
             emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
             return
         }

@@ -205,7 +205,6 @@ const mockStoreState = {
     return mockTasksState.current;
   },
   totalStorageUsed: 0,
-  availableStorage: 0,
   refreshStorageStats: jest.fn(),
   loadPersistedTasks: jest.fn(),
 };

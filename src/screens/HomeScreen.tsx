@@ -21,11 +21,14 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { libraryManager } from '../api/LibraryManager';
 import { userManager } from '../api/UserManager';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { notificationService } from '../services/NotificationService';
 import { MediaItem } from '../types/media';
 import { ticksToSeconds } from '../utils/resumePositions';
+import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
 import { useSequencedLoader } from '../utils/useSequencedLoader';
 import { useAuthStore } from '../stores/useAuthStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
 import { SafeContainer } from '../components/layout';
 import { MediaList } from '../components/media/MediaList';
 import { ContinueWatching } from '../components/media/ContinueWatching';
@@ -46,6 +49,16 @@ import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
 
 type HomeNavigationProp = NativeStackNavigationProp<any>;
 
+// S-mobile-once-56 (finding phlix-mobile-once-057): full push (FCM/APNs) is a
+// DELIBERATE SKIP until the owner provisions the notification infra — see
+// README "Push posture". The interim substitute is this poll: while Home is
+// mounted and the app is active, re-read the Recently Added rail and let
+// NotificationService announce rows above its high-water mark locally. 60 s
+// is deliberately coarse — the rail itself refreshes on mount/focus/pull —
+// this only has to catch arrivals made while the screen sits open, and
+// useAppActiveInterval never ticks a backgrounded app.
+const RECENTLY_ADDED_POLL_MS = 60_000;
+
 const HomeScreen: React.FC = () => {
   const navigation = useNavigation<HomeNavigationProp>();
   const { width: screenWidth } = useWindowDimensions();
@@ -55,6 +68,12 @@ const HomeScreen: React.FC = () => {
 
   const [recentlyAdded, setRecentlyAdded] = useState<MediaItem[]>([]);
   const [continueWatching, setContinueWatching] = useState<MediaItem[]>([]);
+  // S-mobile-once-36 (priority 2): the two home tails the server had always
+  // served but mobile never called. Partial-failure rails — a failing
+  // next-up/most-watched request yields [] and simply hides the section;
+  // they do NOT feed the blackout predicate (its three-key shape is law).
+  const [nextUp, setNextUp] = useState<MediaItem[]>([]);
+  const [mostWatched, setMostWatched] = useState<MediaItem[]>([]);
   const [libraries, setLibraries] = useState<any[]>([]);
   const [libraryItems, setLibraryItems] = useState<Record<string, MediaItem[]>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -85,7 +104,7 @@ const HomeScreen: React.FC = () => {
       let recentFailed = false;
       let continueFailed = false;
       let librariesFailed = false;
-      const [recent, continueList, libs] = await Promise.all([
+      const [recent, continueList, nextList, watchedList, libs] = await Promise.all([
         libraryManager.getRecentlyAdded(20).catch(() => {
           recentFailed = true;
           return [];
@@ -93,6 +112,24 @@ const HomeScreen: React.FC = () => {
         user
           ? userManager.getContinueWatching().catch(() => {
               continueFailed = true;
+              return [];
+            })
+          : Promise.resolve([]),
+        // S-mobile-once-36 (priority 2): the two rails join the fan-out on the
+        // same signed-in gate as continue-watching (both endpoints are
+        // AuthMiddleware server-side). Their failure stays graceful by design
+        // and is deliberately NOT fed to the blackout policy: the M-MOBILE-02
+        // law below is a sealed three-key shape (homeFailurePolicy.ts), and a
+        // home that reached both original rails but not these additive
+        // discovery rails has a healthy server — the section just renders
+        // nothing.
+        user
+          ? userManager.getNextUp().catch(() => {
+              return [];
+            })
+          : Promise.resolve([]),
+        user
+          ? userManager.getMostWatched().catch(() => {
               return [];
             })
           : Promise.resolve([]),
@@ -122,6 +159,8 @@ const HomeScreen: React.FC = () => {
 
       setRecentlyAdded(recent);
       setContinueWatching(continueList);
+      setNextUp(nextList);
+      setMostWatched(watchedList);
       setLibraries(libs);
 
       // Load items for each library (first page)
@@ -163,6 +202,60 @@ const HomeScreen: React.FC = () => {
   // rails; refetch on re-focus (gate skips mount-focus and fresh data, so
   // tab-hopping cannot stampede the server). Pull-to-refresh stays manual.
   useFocusRefetch(loadHomeData);
+
+  // S-mobile-once-56: the interim push substitute. The poll gate is the same
+  // **Notifications** switch every other notification honours — flipping it
+  // OFF disarms the interval AND resets the service's high-water mark (the
+  // effect below). That reset is what makes re-enabling RE-BASELINE silently:
+  // the first observation after re-enable hits the service's unestablished
+  // arm and treats the OFF-period backlog as history, so no summary burst
+  // fires (r1 review MAJOR cure — a frozen watermark would have announced it).
+  // The OS permission itself is asked by the Settings
+  // toggle, never from this background path (M-MOBILE-72 discipline).
+  const enableNotifications = useSettingsStore(
+    (state) => state.enableNotifications
+  );
+
+  useEffect(() => {
+    if (!enableNotifications) {
+      // Disable edge: drop the watermark so the next first observation after
+      // re-enabling re-baselines silently instead of announcing everything
+      // that landed while notifications were off. Runs harmlessly on mount
+      // with the switch off (nothing to reset; the poll never ticks).
+      notificationService.resetNewArrivalsBaseline();
+    }
+  }, [enableNotifications]);
+
+  const pollRecentlyAdded = useCallback(async () => {
+    // currentGeneration (not nextGeneration): the tick must not SUPERSEDE a
+    // full load in flight — it only skips its own paint if a newer full load
+    // started after it read.
+    const generation = homeDataLoader.currentGeneration();
+    try {
+      const recent = await libraryManager.getRecentlyAdded(20);
+      // Announce first: the watermark moves whether or not this tick still
+      // owns the paint (a superseded tick announced its arrivals too).
+      notificationService.notifyRecentlyAdded(recent);
+      if (!homeDataLoader.isCurrent(generation)) {
+        return; // A full load owns the rails now.
+      }
+      setRecentlyAdded(recent);
+    } catch {
+      // Silent by law: a failed tick announces nothing, and the home
+      // blackout policy (homeFailurePolicy) stays the ONLY door that
+      // surfaces connection errors — a background poll must never flip an
+      // open screen to ErrorView.
+    }
+  }, [homeDataLoader]);
+
+  useAppActiveInterval(
+    () => {
+      // eslint-disable-next-line no-void -- fire-and-forget; pollRecentlyAdded owns its errors
+      void pollRecentlyAdded();
+    },
+    RECENTLY_ADDED_POLL_MS,
+    enableNotifications
+  );
 
   // M-MOBILE-69 (review mobile__crossfe Major 15): stable handlers — the rails
   // below feed memoized cards, whose bail-out dies with per-render arrows.
@@ -248,6 +341,20 @@ const HomeScreen: React.FC = () => {
           />
         )}
 
+        {/* S-mobile-once-36 (priority 2): Next Up — the server's per-series
+            upcoming-episode rail, wire-shaped like continue-watching
+            (position_ticks reset to 0). Pressing uses the same resume door as
+            Continue Watching, so behavior stays uniform across the rails. */}
+        {nextUp.length > 0 && (
+          <MediaList
+            title="Next Up"
+            items={nextUp}
+            onItemPress={handleContinueWatchingPress}
+            cardWidth={posterWidth}
+            cardHeight={posterHeight}
+          />
+        )}
+
         {/* S-mobile-once-15 (finding phlix-mobile-once-028): "For You" entry.
             Mounted on the signed-in gate (the rail it opens calls a /me/
             endpoint); the chevron is decorative, so the announcement is the
@@ -272,6 +379,19 @@ const HomeScreen: React.FC = () => {
           <MediaList
             title="Recently Added"
             items={recentlyAdded}
+            onItemPress={handleMediaPress}
+            cardWidth={posterWidth}
+            cardHeight={posterHeight}
+          />
+        )}
+
+        {/* S-mobile-once-36 (priority 2): Most Watched — global trending by
+            play_count on the server. Browsable rows like Recently Added, so
+            they open detail (not the resume door). */}
+        {mostWatched.length > 0 && (
+          <MediaList
+            title="Most Watched"
+            items={mostWatched}
             onItemPress={handleMediaPress}
             cardWidth={posterWidth}
             cardHeight={posterHeight}

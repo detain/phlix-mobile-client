@@ -18,11 +18,13 @@
 //
 // Law notes:
 //  * Writers are the URL-resolving seams ONLY (review mobile__exploiter M6
-//    grew the trio to four; S-data-22 grew it to five): api/client.ts
-//    ('rest'), syncplay/wsEndpoint.ts ('syncplayWs'), syncplay/hubRelay.ts
-//    ('hubRelay'), the hub HTTP lanes ('hubApi'): HubAuthService.normalizeHubUrl
-//    (sign-in carries the password), the relay-token mint, and hubAwareClient's
-//    URL builder — and the Live TV stream resolve ('liveTv'):
+//    grew the trio to four; S-data-22 grew it to five; S-data-23 deleted the
+//    dead hubAwareClient builder, folding its hub-proxy dials into the 'rest'
+//    seam): api/client.ts ('rest' — every REST base resolution, login root or
+//    hub-proxy arm alike), syncplay/wsEndpoint.ts ('syncplayWs'),
+//    syncplay/hubRelay.ts ('hubRelay'), the hub HTTP lanes ('hubApi'):
+//    HubAuthService.normalizeHubUrl (sign-in carries the password) and the
+//    relay-token mint — and the Live TV stream resolve ('liveTv'):
 //    src/api/LiveTvManager.ts marks the sanitized player URL the tuner 302
 //    resolved to. They call mark() with the resolved URL; the predicate lives
 //    in ONE place here (isCleartextUrl).

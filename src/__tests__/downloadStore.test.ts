@@ -60,7 +60,6 @@ describe('downloadStore', () => {
       isLoading: false,
       error: null,
       totalStorageUsed: 0,
-      availableStorage: 10 * 1024 * 1024 * 1024,
     });
   });
 
@@ -325,6 +324,170 @@ describe('downloadStore', () => {
     });
   });
 
+  // S-data-02 (phlix-mobile-data-007) — the batch deletes used to touch
+  // records only: every file the removed rows named stayed on disk forever
+  // (and Android stream/pause rows leave their .part siblings). The clear
+  // verbs now hand each removed row's non-empty localPath to the native
+  // deleteFile best-effort; a rejection or a missing module never blocks the
+  // row removal, and the storage meter is re-priced before the persist.
+  describe('S-data-02 — batch clears unlink the files they forget (data-007)', () => {
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    function withUnlinkMock() {
+      const deleteFile = jest.fn().mockResolvedValue(true);
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile,
+      };
+      return deleteFile;
+    }
+
+    it('clearCompleted hands deleteFile every removed completed path, exactly once each', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({ id: 'task-1', status: 'completed', localPath: '/Documents/a.mp4' }),
+          'task-2': makeTask({ id: 'task-2', status: 'downloading', localPath: '/Documents/keep.mp4' }),
+          'task-3': makeTask({ id: 'task-3', status: 'completed', localPath: '/Documents/b.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCompleted();
+      expect(deleteFile).toHaveBeenCalledTimes(2);
+      expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/a.mp4', '/Documents/b.mp4']);
+      expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['task-2']);
+    });
+
+    it('never names an empty path — rows that own no file simply clear', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({ id: 'task-1', status: 'completed', localPath: '' }),
+          'task-2': makeTask({ id: 'task-2', status: 'completed', localPath: '/Documents/real.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCompleted();
+      expect(deleteFile).toHaveBeenCalledTimes(1);
+      expect(deleteFile).toHaveBeenCalledWith('/Documents/real.mp4');
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('clearFailed unlinks the failed rows it drops', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({ id: 'task-1', status: 'failed', localPath: '/Documents/f1.mp4' }),
+          'task-2': makeTask({ id: 'task-2', status: 'failed', localPath: '/Documents/f2.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearFailed();
+      expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/f1.mp4', '/Documents/f2.mp4']);
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('a rejected unlink still clears the rows (allSettled absorbs — best-effort is the law)', async () => {
+      const deleteFile = jest.fn().mockRejectedValue(new Error('EACCES'));
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile,
+      };
+      useDownloadStore.setState({
+        tasks: { 'task-1': makeTask({ id: 'task-1', status: 'failed', localPath: '/Documents/x.mp4' }) },
+      });
+      useDownloadStore.getState().clearFailed();
+      expect(deleteFile).toHaveBeenCalledWith('/Documents/x.mp4');
+      expect(useDownloadStore.getState().tasks).toEqual({});
+      await flushMicrotasks(); // rejection is absorbed here; nothing crashes after
+    });
+
+    it('module absent (plain Jest default) keeps the clears working', () => {
+      useDownloadStore.setState({
+        tasks: { 'task-1': makeTask({ id: 'task-1', status: 'completed' }) },
+      });
+      expect(() => useDownloadStore.getState().clearCompleted()).not.toThrow();
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('cancelUnfinishedTasks unlinks the queued/paused rows it cancels and keeps the rows', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          q1: makeTask({ id: 'q1', itemId: 'item-q', status: 'queued', localPath: '/Documents/q.mp4' }),
+          p1: makeTask({ id: 'p1', itemId: 'item-p', status: 'paused', localPath: '/Documents/p.mp4' }),
+          d1: makeTask({ id: 'd1', itemId: 'item-d', status: 'downloading', localPath: '/Documents/d.mp4' }),
+        },
+      });
+      useDownloadStore.getState().cancelUnfinishedTasks();
+      expect(deleteFile).toHaveBeenCalledTimes(2);
+      expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/p.mp4', '/Documents/q.mp4']);
+      const tasks = useDownloadStore.getState().tasks;
+      expect(Object.keys(tasks).sort()).toEqual(['d1', 'p1', 'q1']);
+      expect(tasks.q1.status).toBe('cancelled');
+      expect(tasks.p1.status).toBe('cancelled');
+      expect(tasks.d1.status).toBe('downloading');
+    });
+
+    it('PIN (data-007 meter half): after a clear, totalStorageUsed re-prices to the surviving rows only', () => {
+      withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({
+            id: 'task-1', status: 'completed',
+            localPath: '/Documents/a.mp4', totalBytes: 100 * 1024 * 1024,
+          }),
+          'task-2': makeTask({
+            id: 'task-2', status: 'failed',
+            localPath: '/Documents/b.part', downloadedBytes: 30 * 1024 * 1024,
+            totalBytes: 300 * 1024 * 1024,
+          }),
+        },
+        totalStorageUsed: 999 * 1024 * 1024, // stale lie from the pre-fix era
+      });
+      useDownloadStore.getState().clearFailed();
+      // The failed row's 30 MiB of .part bytes leave the meter with the row;
+      // the completed row's 100 MiB remain.
+      expect(useDownloadStore.getState().totalStorageUsed).toBe(100 * 1024 * 1024);
+    });
+
+    it('fix1 MINOR-1: a restored row without the localPath field never reaches the bridge', () => {
+      const deleteFile = withUnlinkMock();
+      // Legacy blobs predate `localPath`; the sanitize boundary admits such
+      // rows (string OR absent), so at runtime the field can be literally
+      // undefined — the type-guarded filter must keep it off the bridge.
+      useDownloadStore.setState({
+        tasks: {
+          'legacy-1': makeTask({
+            id: 'legacy-1', status: 'completed',
+            localPath: undefined as unknown as string,
+          }),
+          'task-2': makeTask({ id: 'task-2', status: 'completed', localPath: '/Documents/ok.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCompleted();
+      expect(deleteFile).toHaveBeenCalledTimes(1);
+      expect(deleteFile).toHaveBeenCalledWith('/Documents/ok.mp4');
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('fix1 MINOR-2: clearCompleted skips a path a surviving sibling row still names', () => {
+      const deleteFile = withUnlinkMock();
+      // data-036 lets a completed row coexist with a re-added downloading
+      // row for the SAME item, and getLocalPath is deterministic — both rows
+      // name one file. Clearing the completed row must NOT unlink the live
+      // stream's file; the survivor's own cancel/delete lane owns it.
+      useDownloadStore.setState({
+        tasks: {
+          'done-1': makeTask({ id: 'done-1', itemId: 'item-s', status: 'completed', localPath: '/Documents/shared.mp4' }),
+          'live-1': makeTask({ id: 'live-1', itemId: 'item-s', status: 'downloading', localPath: '/Documents/shared.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCompleted();
+      expect(deleteFile).not.toHaveBeenCalled();
+      expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['live-1']);
+    });
+  });
+
   describe('getActiveDownloads', () => {
     it('returns only downloading and queued tasks', () => {
       useDownloadStore.setState({
@@ -407,7 +570,10 @@ describe('downloadStore', () => {
   });
 
   describe('calculateTotalStorageUsed', () => {
-    it('sums only completed downloads', () => {
+    // S-data-02 (phlix-mobile-data-007 second half): the meter prices DISK
+    // bytes, not just completed rows — an abandoned partial file is real
+    // space the download feature owns.
+    it('sums completed rows by totalBytes', () => {
       useDownloadStore.setState({
         tasks: {
           'task-1': makeTask({ id: 'task-1', status: 'completed', totalBytes: 100 * 1024 * 1024 }),
@@ -418,8 +584,52 @@ describe('downloadStore', () => {
       expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(300 * 1024 * 1024);
     });
 
-    it('returns 0 when no completed downloads', () => {
+    it('counts the bytes a downloading / paused / failed row actually holds (downloadedBytes)', () => {
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({ id: 'task-1', status: 'downloading', downloadedBytes: 50 * 1024 * 1024, totalBytes: 300 * 1024 * 1024 }),
+          'task-2': makeTask({ id: 'task-2', status: 'paused', downloadedBytes: 10 * 1024 * 1024 }),
+          'task-3': makeTask({ id: 'task-3', status: 'failed', downloadedBytes: 5 * 1024 * 1024 }),
+        },
+      });
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(65 * 1024 * 1024);
+    });
+
+    it('queued and cancelled rows own nothing (never-started / unlinked by law)', () => {
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({ id: 'task-1', status: 'queued', downloadedBytes: 99 * 1024 * 1024 }),
+          'task-2': makeTask({ id: 'task-2', status: 'cancelled', downloadedBytes: 99 * 1024 * 1024 }),
+        },
+      });
       expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(0);
+    });
+
+    it('returns 0 when no tasks exist', () => {
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(0);
+    });
+  });
+
+  // S-data-02 (phlix-mobile-data-028): refreshStorageStats used to fabricate
+  // `availableStorage = 10 GiB − used` — a capacity figure with no free-space
+  // API behind it. The field is gone from the store; the refresh now only
+  // re-prices the honest totalStorageUsed.
+  describe('refreshStorageStats honesty (data-028)', () => {
+    it('re-prices totalStorageUsed from the rows', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          'task-1': makeTask({ id: 'task-1', status: 'completed', totalBytes: 7 * 1024 * 1024 }),
+        },
+        totalStorageUsed: 0,
+      });
+      await useDownloadStore.getState().refreshStorageStats();
+      expect(useDownloadStore.getState().totalStorageUsed).toBe(7 * 1024 * 1024);
+    });
+
+    it('PIN: no 10 GiB capacity fiction survives anywhere on the state shape', async () => {
+      await useDownloadStore.getState().refreshStorageStats();
+      const state = useDownloadStore.getState() as unknown as Record<string, unknown>;
+      expect('availableStorage' in state).toBe(false);
     });
   });
 
@@ -544,7 +754,9 @@ describe('downloadStore', () => {
       );
       await useDownloadStore.getState().loadPersistedTasks();
       expect(useDownloadStore.getState().totalStorageUsed).toBe(0);
-      expect(useDownloadStore.getState().availableStorage).toBe(0);
+      // S-data-02 (phlix-mobile-data-028): the pre-fix blob's
+      // `availableStorage` key is simply ignored — no field receives it any
+      // more, and the next persist sweeps it off disk.
     });
 
     it('restores a well-formed task and storage totals', async () => {
@@ -561,7 +773,7 @@ describe('downloadStore', () => {
       await useDownloadStore.getState().loadPersistedTasks();
       expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['good']);
       expect(useDownloadStore.getState().totalStorageUsed).toBe(123);
-      expect(useDownloadStore.getState().availableStorage).toBe(456);
+      expect('availableStorage' in useDownloadStore.getState()).toBe(false);
     });
   });
 
@@ -792,6 +1004,106 @@ describe('downloadStore', () => {
       // The cold-boot zombie sweep requeues the row while the offset rides
       // along — exactly what beginDownload hands the native resume.
       expect(restored.status).toBe('queued');
+    });
+  });
+
+  // S-data-01 (findings phlix-mobile-data-001/-011) — status transition
+  // guards. A terminal row is settled history: a straggler progress frame
+  // must never resurrect it (pumpQueue counts 'downloading' rows against
+  // MAX_CONCURRENT_DOWNLOADS, so a resurrected row wedges a slot forever),
+  // cancel is not a delete path and must not fire on settled rows, and a
+  // restore merge may never clobber a fresher in-memory row.
+  describe('S-data-01 — status transition guards (findings phlix-mobile-data-001/-011)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    async function seedTerminal(status: 'completed' | 'cancelled' | 'failed'): Promise<string> {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: `item-${status}` }));
+      useDownloadStore.getState().updateTaskStatus(taskId, status);
+      return taskId;
+    }
+
+    it('PIN (data-011): progress events cannot flip completed / cancelled / failed rows back to downloading', async () => {
+      for (const status of ['completed', 'cancelled', 'failed'] as const) {
+        const taskId = await seedTerminal(status);
+        const before = useDownloadStore.getState().tasks[taskId];
+        useDownloadStore.getState().updateTaskProgress(taskId, 50 * 1024 * 1024, 100 * 1024 * 1024);
+        const after = useDownloadStore.getState().tasks[taskId];
+        expect(after.status).toBe(status);
+        expect(after.progress).toBe(before.progress);
+        expect(after.downloadedBytes).toBe(before.downloadedBytes);
+      }
+    });
+
+    it('law kept: progress on a live (paused) row still flips to downloading', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          p1: makeTask({ id: 'p1', itemId: 'item-p1', status: 'paused', localPath: '/Documents/p1_Movie.mp4' }),
+        },
+      });
+      useDownloadStore.getState().updateTaskProgress('p1', 10, 100);
+      const row = useDownloadStore.getState().tasks.p1;
+      expect(row.status).toBe('downloading');
+      expect(row.progress).toBe(0.1);
+    });
+
+    it('PIN (data-011): store cancelDownload rejects terminal statuses', async () => {
+      for (const status of ['completed', 'cancelled', 'failed'] as const) {
+        const taskId = await seedTerminal(status);
+        useDownloadStore.getState().cancelDownload(taskId);
+        expect(useDownloadStore.getState().tasks[taskId].status).toBe(status);
+      }
+    });
+
+    it('PIN (data-001 class): restore merge never clobbers a live memory row (disjoint ids)', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          m1: makeTask({ id: 'm1', itemId: 'item-m1', status: 'paused', localPath: '/Documents/m1_Movie.mp4' }),
+        },
+      });
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          d1: {
+            id: 'd1', itemId: 'media-1', status: 'completed', progress: 1,
+            downloadedBytes: 10, totalBytes: 10,
+            localPath: '/Documents/d1_Movie.mp4', quality: 'original', createdAt: 1,
+          },
+        })
+      );
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(Object.keys(useDownloadStore.getState().tasks).sort()).toEqual(['d1', 'm1']);
+      expect(useDownloadStore.getState().tasks.m1.status).toBe('paused');
+    });
+
+    it('PIN (data-001 class): same-id divergence — the fresher memory row wins over the stale disk mirror', async () => {
+      useDownloadStore.setState({
+        tasks: {
+          c1: makeTask({ id: 'c1', itemId: 'media-1', status: 'paused', progress: 0.2, downloadedBytes: 200, localPath: '/Documents/c1_Movie.mp4' }),
+        },
+      });
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          c1: {
+            id: 'c1', itemId: 'media-1', status: 'downloading', progress: 0.9,
+            downloadedBytes: 900, totalBytes: 1000,
+            localPath: '/Documents/c1_Movie.mp4', quality: 'original', createdAt: 1,
+          },
+        })
+      );
+      await useDownloadStore.getState().loadPersistedTasks();
+      const row = useDownloadStore.getState().tasks.c1;
+      expect(row.status).toBe('paused');
+      expect(row.progress).toBe(0.2);
     });
   });
 });

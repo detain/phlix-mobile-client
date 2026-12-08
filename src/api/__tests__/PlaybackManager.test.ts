@@ -108,4 +108,22 @@ describe('PlaybackManager', () => {
     expect(mockedLibrary.getMediaItem).toHaveBeenCalledWith('m1');
     expect(url).toBe('https://srv/media/m1/stream?sig=abc');
   });
+
+  // S-mobile-once-36 priority 1: manual watched/unwatched marks (empty body).
+
+  it('markWatched POSTs /media/{id}/watched', async () => {
+    mockedClient.post.mockResolvedValue({ message: 'Item marked as watched.' });
+
+    await playbackManager.markWatched('m1');
+
+    expect(mockedClient.post).toHaveBeenCalledWith('/media/m1/watched');
+  });
+
+  it('markUnwatched POSTs /media/{id}/unwatched (id escaped)', async () => {
+    mockedClient.post.mockResolvedValue({ message: 'Item marked as unwatched.' });
+
+    await playbackManager.markUnwatched('a/b');
+
+    expect(mockedClient.post).toHaveBeenCalledWith('/media/a%2Fb/unwatched');
+  });
 });

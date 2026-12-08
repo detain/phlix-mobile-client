@@ -43,6 +43,16 @@ export interface RegisterPending {
 export type RegisterResponse = LoginResponse | RegisterPending;
 
 /**
+ * S-mobile-once-33: the server's pairing state enum (QuickConnectPair),
+ * spelled exactly as the wire carries it — no client-side invention.
+ */
+export type QuickConnectState = 'pending' | 'approved' | 'denied' | 'expired';
+
+export interface QuickConnectStatus {
+  state: QuickConnectState;
+}
+
+/**
  * Storage-boundary gate for the cached profile blob (S-data-26, finding
  * phlix-mobile-data-031). The AsyncStorage 'user' value is UNTRUSTED bytes:
  * hand-edited on a rooted device, half-written when the process died inside
@@ -166,6 +176,46 @@ class AuthManager {
     const res = await apiClient.get<{ user: User }>('/auth/me');
     await AsyncStorage.setItem('user', JSON.stringify(res.user));
     return res.user;
+  }
+
+  /**
+   * S-mobile-once-33 (finding phlix-mobile-once-033): Quick-Connect APPROVER
+   * leg — the phone half of the TV pairing the server has always spoken.
+   * `GET /api/v1/auth/quick-connect/{code}/status` is PUBLIC (no secret ever
+   * rides this leg; an unknown or wrongly-shaped code answers the same 404
+   * `pairing_not_found` envelope — anti-oracle by contract). The wire shape
+   * is the server's state enum verbatim; read it as delivered, exactly as
+   * getMe() above trusts its envelope.
+   */
+  async getQuickConnectStatus(code: string): Promise<QuickConnectStatus> {
+    return apiClient.get<QuickConnectStatus>(
+      `/auth/quick-connect/${code}/status`
+    );
+  }
+
+  /**
+   * S-mobile-once-33: approve a pending pairing with the secret the TV put
+   * in its QR. This is the ONLY quick-connect route behind AuthMiddleware —
+   * the SESSION is the approval authority (server takes the approving user
+   * id from the session, never the body), so the leg rides the same bearer
+   * every other call here sends, and a stale access token is revived by the
+   * client's refresh-and-replay interceptor rather than a special path. The
+   * body carries nothing but `{ secret }`; every refusal (invalid_secret,
+   * pairing_not_pending, pairing_not_found, invalid_request) is the
+   * server's existing envelope mapped through apiErrorMessage at the view.
+   * No cleartext-credential gate here: the pairing secret is not an account
+   * credential — the TV already printed it in the open, and the server's
+   * own limiter bounds any abuse of it over http.
+   */
+  async approveQuickConnect(
+    code: string,
+    secret: string
+  ): Promise<QuickConnectState> {
+    const res = await apiClient.post<{ state: QuickConnectState }>(
+      `/auth/quick-connect/${code}/approve`,
+      { secret }
+    );
+    return res.state;
   }
 
   private isTokenResponse(res: RegisterResponse): res is LoginResponse {

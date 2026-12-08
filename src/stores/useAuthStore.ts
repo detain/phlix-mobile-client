@@ -10,9 +10,15 @@ import { create } from 'zustand';
 import { authManager, User, LoginResponse } from '../api/AuthManager';
 import { apiErrorMessage, onAuthInvalidated } from '../api/client';
 import { syncPlayService } from '../syncplay/SyncPlayService';
-import { notificationService } from '../services/NotificationService';
+// S-native-22 (finding phlix-mobile-native-024): the top-level
+// `notificationService` import lived here and pulled the notification module
+// (and, under the old eager constructor, its notifee bridge work) into this
+// store's boot graph. The teardown body below needs the singleton only at the
+// moment a sign-out actually runs, so it is an inline require there now — the
+// same idiom SyncPlayService.ts uses for the reverse (store) edge.
 import { secureStorage } from '../services/SecureStorage';
 import { useSettingsStore } from './useSettingsStore';
+import { themeManager } from '../api/ThemeManager';
 import { useConnectionSecurityStore } from './useConnectionSecurityStore';
 import { hostOf } from '../utils/serverHost';
 import { resetServerScopedState } from '../store/serverScope';
@@ -96,12 +102,25 @@ function runSignOutTeardown(): void {
     // A dead socket tearing down twice is fine; never block sign-out.
   }
   try {
+    // S-native-22 (finding phlix-mobile-native-024): required HERE, at the
+    // first moment sign-out actually wants it, instead of via a top-level
+    // import that pulled the notification module into the store's boot
+    // graph. Synchronous require preserves the leg's original position in
+    // the teardown order (M-MOBILE-53b/c law: both dismissal legs precede
+    // the async wipe and are best-effort) — a module that cannot even
+    // evaluate lands in the same catch the old code already had.
+    const { notificationService } =
+      require('../services/NotificationService') as typeof import('../services/NotificationService');
     notificationService.cancelAll();
   } catch {
     // Notification platform may be unavailable (e.g. tests) — best-effort.
   }
   useConnectionSecurityStore.getState().resetLanes();
   resetServerScopedState();
+  // S-mobile-once-38: an account swap also drops the previous account's
+  // LIVE theme paint (the serverTheme id mirror stays — device-global like
+  // serverUrl; the next verified boot/login re-applies the new authority).
+  useSettingsStore.getState().resetServerThemeLive();
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -131,6 +150,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         isAuthenticated: true,
         isLoading: false,
       });
+      // S-mobile-once-38 (finding phlix-mobile-once-038): the effective theme
+      // is applied AT LOGIN — fire-and-forget by the same law as the vault
+      // wipe in checkAuth's catch: a slow or unreachable /users/me/settings
+      // read must never gate post-sign-in navigation, and applyEffectiveTheme
+      // owns its failures (never rejects, degrades to the boot palette).
+      // eslint-disable-next-line no-void -- intentional fire-and-forget (theme door)
+      void themeManager.applyEffectiveTheme();
     } catch (error) {
       // Surface the server's contract error (`{ error, code }` body), not the
       // axios transport string (audit M2).
@@ -239,6 +265,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         });
         // Non-fatal: on failure the user stays non-admin until a verified read.
         await get().refreshMe();
+        // S-mobile-once-38: the restored-session arm of "effective theme
+        // applied at login" — a cold boot that finds a live vault lands here,
+        // and this is the ONLY door that repaints it. Same never-gates-boot
+        // law as the login arm above.
+        // eslint-disable-next-line no-void -- intentional fire-and-forget (theme door)
+        void themeManager.applyEffectiveTheme();
       } else {
         set({ isAuthenticated: false, isLoading: false });
       }

@@ -188,11 +188,29 @@ jest.mock('../../api/LibraryManager', () => ({
   },
 }));
 
-jest.mock('../../api/UserManager', () => ({
-  userManager: {
+jest.mock('../../api/UserManager', () => {
+  const userManager = {
     getContinueWatching: jest.fn(async () => mockMedia.rail),
-  },
-}));
+    // S-mobile-once-36: the detail extras effect (Trailers / Similar) asks
+    // these best-effort; empty-by-default keeps pre-existing trees stable.
+    getTrailers: jest.fn(async () => []),
+    getSimilar: jest.fn(async () => []),
+  };
+  // S-mobile-once-36b: FavoritesManager's __mediaFavorites precedent — the
+  // extras legs need the same jest.fn handles back.
+  return { userManager, __userManager: userManager };
+});
+
+// S-mobile-once-36: manual watched/unwatched posts go through this door;
+// stubbed so the screen never reaches the real axios client.
+jest.mock('../../api/PlaybackManager', () => {
+  const playbackManager = {
+    markWatched: jest.fn(async () => undefined),
+    markUnwatched: jest.fn(async () => undefined),
+  };
+  // S-mobile-once-36b: the watched-mark legs drive these exact handles.
+  return { playbackManager, __playbackManager: playbackManager };
+});
 
 jest.mock('../../api/FavoritesManager', () => {
   const favoritesManager = {
@@ -769,5 +787,221 @@ describe('MediaDetailScreen — book/audiobook honest gating (phlix-mobile-once-
 
     expect(findButton(tree, 'Download')).not.toBeNull();
     expect(textOf(tree)).not.toContain(MOBILE_UNSUPPORTED_LABEL);
+  });
+});
+
+// ── S-mobile-once-36b (finding phlix-mobile-once-036, priorities 1 + 3) ────
+//
+// Part-1 landed the wiring; these are the screen-level behavioral legs the
+// acceptance demands ("each priority has a live call site + mocked unit
+// tests") — the toggle's optimistic/revert/busy contract through the REAL
+// handleToggleWatched, and the detail extras through the REAL generation-
+// guarded effect. Handles come back via the __-prefixed factory exports.
+
+type MarkDoor = {
+  markWatched: jest.Mock;
+  markUnwatched: jest.Mock;
+};
+const mockPlayback = (
+  jest.requireMock('../../api/PlaybackManager') as {
+    __playbackManager: MarkDoor;
+  }
+).__playbackManager;
+
+type ExtrasDoor = {
+  getTrailers: jest.Mock;
+  getSimilar: jest.Mock;
+};
+const mockUserApi = (
+  jest.requireMock('../../api/UserManager') as { __userManager: ExtrasDoor }
+).__userManager;
+
+const watchedToggle = (tree: unknown): El | null =>
+  findButton(tree, 'Mark as watched') ??
+  findButton(tree, 'Mark as unwatched');
+
+describe('MediaDetailScreen — manual watched marking (S-mobile-once-36 priority 1)', () => {
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+    mockPlayback.markWatched.mockReset().mockResolvedValue(undefined);
+    mockPlayback.markUnwatched.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('seeds the toggle from the server watched flag (unwatched leg)', async () => {
+    const { tree } = await boot();
+    const button = watchedToggle(tree);
+    expect(button).not.toBeNull();
+    expect(button!.props.accessibilityLabel).toBe('Mark as watched');
+    expect(button!.props.accessibilityState).toEqual({ selected: false });
+  });
+
+  it('seeds the toggle as marked when user_data.watched is true', async () => {
+    mockMedia.item = {
+      ...MOVIE,
+      user_data: { ...MOVIE.user_data, watched: true },
+    };
+    const { tree } = await boot();
+    const button = watchedToggle(tree);
+    expect(button!.props.accessibilityLabel).toBe('Mark as unwatched');
+    expect(button!.props.accessibilityState).toEqual({ selected: true });
+  });
+
+  it('marks watched: optimistic flip while the POST is in flight, busy-armed, one call', async () => {
+    const { h, tree } = await boot();
+    let release!: () => void;
+    mockPlayback.markWatched.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    );
+
+    (watchedToggle(tree)!.props.onPress as () => void)();
+    const inflight = h.rerender();
+
+    // Optimistic door: the tree already reads marked BEFORE the response.
+    expect(
+      findButton(inflight, 'Mark as unwatched')
+    ).not.toBeNull();
+    expect(mockPlayback.markWatched).toHaveBeenCalledTimes(1);
+    expect(mockPlayback.markWatched).toHaveBeenCalledWith('m-1');
+    expect(mockPlayback.markUnwatched).not.toHaveBeenCalled();
+
+    // Busy door: while in flight the button is disabled and its own closure
+    // refuses a second dispatch (never reached here as RN disables presses —
+    // the direct call proves the guard lives in the handler, not the prop).
+    const busyButton = findButton(inflight, 'Mark as unwatched')!;
+    expect(busyButton.props.disabled).toBe(true);
+    (busyButton.props.onPress as () => void)();
+    expect(mockPlayback.markWatched).toHaveBeenCalledTimes(1);
+
+    release();
+    await flush();
+    const settled = h.rerender();
+    expect(findButton(settled, 'Mark as unwatched')).not.toBeNull();
+    expect(RNAlert.alert).not.toHaveBeenCalled();
+    expect(findButton(settled, 'Mark as unwatched')!.props.disabled).toBe(
+      false
+    );
+  });
+
+  it('un-marks through the sibling door (POST /unwatched) and flips back', async () => {
+    mockMedia.item = {
+      ...MOVIE,
+      user_data: { ...MOVIE.user_data, watched: true },
+    };
+    const { h, tree } = await boot();
+
+    (watchedToggle(tree)!.props.onPress as () => void)();
+    await flush();
+    const settled = h.rerender();
+
+    expect(mockPlayback.markUnwatched).toHaveBeenCalledWith('m-1');
+    expect(mockPlayback.markWatched).not.toHaveBeenCalled();
+    expect(findButton(settled, 'Mark as watched')).not.toBeNull();
+    expect(RNAlert.alert).not.toHaveBeenCalled();
+  });
+
+  it('reverts the optimistic flip and surfaces the failure on a rejected mark', async () => {
+    const { h, tree } = await boot();
+    mockPlayback.markWatched.mockRejectedValueOnce(
+      new Error('network down')
+    );
+
+    (watchedToggle(tree)!.props.onPress as () => void)();
+    await flush();
+    const settled = h.rerender();
+
+    // Back to the seed value — the failed mark never lands.
+    expect(findButton(settled, 'Mark as watched')).not.toBeNull();
+    expect(
+      findButton(settled, 'Mark as unwatched')
+    ).toBeNull();
+    const alert = lastAlert();
+    expect(alert.title).toBe('Watched Failed');
+    expect(alert.message).toBe('network down');
+  });
+});
+
+describe('MediaDetailScreen — detail extras: Trailers / Similar (S-mobile-once-36 priority 3)', () => {
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+    mockUserApi.getTrailers.mockReset().mockResolvedValue([]);
+    mockUserApi.getSimilar.mockReset().mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('renders nothing for either section while both lists are empty', async () => {
+    const { tree } = await boot();
+    expect(mockUserApi.getTrailers).toHaveBeenCalledWith('m-1');
+    expect(mockUserApi.getSimilar).toHaveBeenCalledWith('m-1');
+    expect(textOf(tree)).not.toContain('Trailers');
+    expect(textOf(tree)).not.toContain('Similar Titles');
+  });
+
+  it('paints informational trailer cards and navigable similar cards', async () => {
+    mockUserApi.getTrailers.mockResolvedValue([
+      {
+        id: 't-1',
+        title: 'Official Trailer',
+        source: 'youtube',
+        quality: '1080p',
+        url: 'https://youtu.be/x',
+      },
+    ]);
+    mockUserApi.getSimilar.mockResolvedValue([
+      { id: 's-1', title: 'Similar One', year: 2020, posterUrl: null },
+    ]);
+
+    const { tree } = await boot();
+
+    // Trailers are informational: title + source/quality meta, external url
+    // is never mounted as a touch target.
+    expect(textOf(tree)).toContain('Trailers');
+    expect(textOf(tree)).toContain('Official Trailer');
+    expect(textOf(tree)).toContain('youtube · 1080p');
+
+    // Similar rows are navigable cards — camelCase posterUrl is the wire
+    // truth; the press doors straight back into MediaDetail with the row id.
+    expect(textOf(tree)).toContain('Similar Titles');
+    const card = findButton(tree, 'Open similar title Similar One');
+    expect(card).not.toBeNull();
+    (card!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('MediaDetail', {
+      itemId: 's-1',
+    });
+  });
+
+  it('hides both sections gracefully when a rail rejects (best-effort effect)', async () => {
+    mockUserApi.getTrailers.mockRejectedValueOnce(new Error('boom'));
+    mockUserApi.getSimilar.mockResolvedValue([
+      { id: 's-1', title: 'Similar One', year: 2020, posterUrl: null },
+    ]);
+
+    const { tree } = await boot();
+
+    // A rejected rail swallows to []: the survivor still paints, nothing
+    // Alerts, the failure never reaches the user.
+    expect(textOf(tree)).not.toContain('Trailers');
+    expect(textOf(tree)).toContain('Similar Titles');
+    expect(RNAlert.alert).not.toHaveBeenCalled();
   });
 });

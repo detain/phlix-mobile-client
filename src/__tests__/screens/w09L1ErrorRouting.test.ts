@@ -75,7 +75,13 @@ describe('MW-045 — download failures are mapped before they reach the store', 
   });
 
   it('the JS-side beginDownload catch rides apiErrorMessage', () => {
-    expect(service).toContain("import { apiErrorMessage } from '../api/client';");
+    // CI-sweep-1208 pin rotation: the S-data-23b era widened this exact
+    // import statement to also pull absolutizeApiPathAsync (:25). The law
+    // is unchanged — apiErrorMessage must still enter from the api client —
+    // so the pin now asserts membership in the named-import list instead of
+    // byte-equality on the whole statement. The catch arm below still pins
+    // beginDownload's failure path verbatim (:617).
+    expect(service).toMatch(/import \{[^}]*\bapiErrorMessage\b[^}]*\} from '\.\.\/api\/client';/);
     expect(service).toMatch(
       /updateTaskStatus\(taskId, 'failed', apiErrorMessage\(err, '[^']+'\)\)/,
     );

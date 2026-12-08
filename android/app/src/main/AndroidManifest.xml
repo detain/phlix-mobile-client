@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -9,6 +10,18 @@
          silently never appeared on Android. fs-pinned by
          src/__tests__/androidPermissions.gate.test.ts. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- S-native-13 (phlix-mobile-native-012): WorkManager's
+         SystemForegroundService runs downloads as a dataSync foreground
+         service on Android 14+ — the platform refuses the transition
+         without this type permission. The service CLASS registration is
+         contributed by the androidx.work library's manifest merge; this
+         file only carries the permission plus a tools:node="merge"
+         element that adds android:foregroundServiceType="dataSync" to
+         the library's service entry (the documented WorkManager recipe —
+         see the note inside <application>). The merged manifest under
+         the app's build intermediates is the acceptance evidence for
+         the single entry carrying the type. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- M-MOBILE-13 (review mobile__crossfe): the legacy READ/WRITE_EXTERNAL_STORAGE
          pair is retired. Nothing in this app reads or writes shared storage
          through the deprecated APIs — zero MediaStore/Environment usage in
@@ -97,5 +110,19 @@
                 <data android:scheme="phlix" />
             </intent-filter>
         </activity>
+        <!-- S-native-13 (phlix-mobile-native-012): Android 14+ requires the
+             foreground-service TYPE to be declared on the SERVICE component
+             that calls startForeground(). The service class itself is
+             registered by the androidx.work library's manifest merge; this
+             tools:node="merge" element adds the dataSync type to that same
+             entry (the documented WorkManager recipe) instead of
+             re-registering the class, so there is no merger collision. The
+             merged manifest under build/intermediates carries the attribute
+             onto the single SystemForegroundService entry — that is the
+             acceptance evidence. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
     </application>
 </manifest>

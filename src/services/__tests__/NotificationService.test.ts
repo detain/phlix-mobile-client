@@ -190,3 +190,220 @@ describe('NotificationService — M-MOBILE-06 download_complete press routing', 
     }
   });
 });
+
+// ── S-mobile-once-56 (finding phlix-mobile-once-057): the INTERIM local
+// new-arrivals notification (full push is a documented deliberate skip).
+// Sequential by nature — the high-water mark is singleton state and the whole
+// law IS the sequence (baseline → silence → announce → silence). The singleton
+// reaches here untouched: no earlier describe in this file calls
+// notifyRecentlyAdded, and HomeScreen (the only production caller) is not
+// loaded by this suite.
+describe('NotificationService — S-mobile-once-56 notifyRecentlyAdded high-water law', () => {
+  const notificationService = require('../NotificationService').notificationService;
+  const notifee = require('@notifee/react-native');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const item = (id: string, name: string) => ({ id, name });
+
+  it('first observation establishes the baseline silently — library history is not news', () => {
+    notificationService.notifyRecentlyAdded([
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('an unchanged rail head repeats silently', () => {
+    notificationService.notifyRecentlyAdded([
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('rows above the mark announce once, general channel, new_content, stable id', () => {
+    notificationService.notifyRecentlyAdded([
+      item('x', 'Brand New One'),
+      item('y', 'Brand New Two'),
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'phlix-new-arrivals',
+        title: 'New on Phlix',
+        body: '2 titles were recently added to your library.',
+        data: { type: 'new_content' },
+        android: expect.objectContaining({
+          channelId: 'phlix-general',
+          importance: 4, // AndroidImportance.HIGH
+        }),
+      })
+    );
+  });
+
+  it('the same head never re-announces', () => {
+    notificationService.notifyRecentlyAdded([
+      item('x', 'Brand New One'),
+      item('y', 'Brand New Two'),
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('a single arrival names the title', () => {
+    notificationService.notifyRecentlyAdded([
+      item('z', 'Lone Arrival'),
+      item('x', 'Brand New One'),
+      item('y', 'Brand New Two'),
+      item('a', 'Old Add'),
+      item('b', 'Older Add'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: '"Lone Arrival" was recently added to your library.',
+      })
+    );
+  });
+
+  it('a mark scrolled out of the window announces the whole visible page', () => {
+    // More than a page of arrivals pushed the mark off the fetched rail —
+    // everything visible is newer than anything ever seen.
+    notificationService.notifyRecentlyAdded([
+      item('p1', 'P1'),
+      item('p2', 'P2'),
+      item('p3', 'P3'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: '3 titles were recently added to your library.',
+      })
+    );
+  });
+
+  it('an emptied rail announces nothing and keeps the mark', () => {
+    notificationService.notifyRecentlyAdded([]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+
+    // Control 1: the mark survived the empty page — the same head sighted
+    // again is still history.
+    notificationService.notifyRecentlyAdded([
+      item('p1', 'P1'),
+      item('p2', 'P2'),
+      item('p3', 'P3'),
+    ]);
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+
+    // Control 2: a real arrival above the kept mark is still news.
+    notificationService.notifyRecentlyAdded([
+      item('q1', 'Q1'),
+      item('p1', 'P1'),
+      item('p2', 'P2'),
+      item('p3', 'P3'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+  });
+
+  // S-mobile-once-56 r1 (review MAJOR): the documented "re-enabling
+  // RE-BASELINES silently" behavior must actually ship. HomeScreen's
+  // disable-edge wiring is structurally pinned in
+  // src/__tests__/screens/recentlyAddedPollPins.test.ts; what this suite
+  // owns is the SEQUENCE the reset exists to serve.
+  it('a disable-edge reset re-baselines silently — the OFF-period backlog never announces', () => {
+    // ON period, live baseline (mark is 'q1' from the sequence above): a
+    // title lands while the poll runs and IS announced.
+    notificationService.notifyRecentlyAdded([
+      item('n1', 'Landed During ON'),
+      item('q1', 'Q1'),
+      item('p1', 'P1'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+
+    // The user flips **Notifications** OFF: HomeScreen's effect calls the
+    // service's reset (this line is the r1 cure — without it the singleton
+    // watermark freezes at 'n1' across the OFF window).
+    notificationService.resetNewArrivalsBaseline();
+
+    // Time passes OFF-period; the library grows. The switch flips back ON
+    // and the first post-re-enable observation is the GROWN rail.
+    jest.clearAllMocks();
+    notificationService.notifyRecentlyAdded([
+      item('g2', 'Grew During OFF 2'),
+      item('g1', 'Grew During OFF 1'),
+      item('n1', 'Landed During ON'),
+      item('q1', 'Q1'),
+    ]);
+    // RED without the reset: the stale mark finds g2/g1 above it and
+    // displays the "New on Phlix" summary for the OFF-period backlog.
+    expect(notifee.displayNotification).not.toHaveBeenCalled();
+
+    // Control: the reset is a SILENT RE-BASELINE, not amnesia — an arrival
+    // after the new baseline is still news.
+    jest.clearAllMocks();
+    notificationService.notifyRecentlyAdded([
+      item('n2', 'Landed After Re-enable'),
+      item('g2', 'Grew During OFF 2'),
+      item('g1', 'Grew During OFF 1'),
+      item('n1', 'Landed During ON'),
+    ]);
+    expect(notifee.displayNotification).toHaveBeenCalledTimes(1);
+    expect(notifee.displayNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'phlix-new-arrivals',
+        body: '"Landed After Re-enable" was recently added to your library.',
+      })
+    );
+  });
+});
+
+// ── S-native-22 (finding phlix-mobile-native-024): the import-time contract,
+// pinned. The constructor used to run `void configure()` — so merely
+// REQUIRING this module (the boot graph did: App, screens, and until this
+// step useAuthStore's top-level import) created the Android channels and
+// registered the foreground handler before first paint. Import must now be
+// inert; ensureStarted() is the arm point; configure()'s own guard must make
+// repeat ensures free. Fresh-isolate pattern per the sibling DownloadService
+// harness (doMock is not hoisted — referencing the closure's fns is legal).
+describe('NotificationService — S-native-22 lazy boot law', () => {
+  it('module import performs no bridge work; ensureStarted configures exactly once', async () => {
+    // The isolate re-runs the jest.setup notifee factory, so the service binds
+    // a FRESH mock record — capture THAT exact record (same-isolate require)
+    // instead of fighting the setup-level mock with doMock. The counts below
+    // are immune to every earlier test's calls on the file-level singleton.
+    let service!: { ensureStarted: () => void };
+    let createChannel!: jest.Mock;
+    let onForegroundEvent!: jest.Mock;
+    jest.isolateModules(() => {
+      service = require('../NotificationService').notificationService;
+      const notifeeModule = require('@notifee/react-native');
+      const bound = notifeeModule.default ?? notifeeModule;
+      createChannel = bound.createChannel;
+      onForegroundEvent = bound.onForegroundEvent;
+    });
+
+    // (1) Requiring the module touched the bridge ZERO times — red under the
+    // old constructor law, which configured during evaluation.
+    expect(createChannel).not.toHaveBeenCalled();
+    expect(onForegroundEvent).not.toHaveBeenCalled();
+
+    // (2) The deliberate arm configures exactly once. onForegroundEvent is
+    // registered branch-independently in configure(), so it is the platform-
+    // stable leg; the Android channel creations behind it are env-branch
+    // determined and not count-pinned here.
+    service.ensureStarted();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(onForegroundEvent).toHaveBeenCalledTimes(1);
+
+    // (3) Repeat arms are free — ensureStarted rides configure()'s guard, so
+    // the public-method backstops can never re-register the handler.
+    service.ensureStarted();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(onForegroundEvent).toHaveBeenCalledTimes(1);
+  });
+});

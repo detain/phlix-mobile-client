@@ -205,3 +205,63 @@ export interface Library {
   series_per_directory?: boolean;
   options?: { series_per_directory?: boolean } & Record<string, unknown>;
 }
+
+/**
+ * A trailer entry from `GET /api/v1/media/{id}/trailers`
+ * (`ExtrasController::getTrailers` — the server's `Trailer::toArray`).
+ *
+ * Wire truth is snake_case with the FULL field set (id, media_item_id, title,
+ * source, url, duration, quality, is_local, file_path) — do not trim it to a
+ * bespoke shape. `url` may be an EXTERNAL link (YouTube); local trailers carry
+ * `file_path` instead. The mobile player streams server media items by id and
+ * has no external-browser wiring, so trailer rows are presented as
+ * informational cards, not play targets.
+ */
+export interface Trailer {
+  id: string;
+  media_item_id?: string;
+  title?: string;
+  /** Provider label, e.g. "tmdb" / "youtube". */
+  source?: string;
+  url?: string;
+  duration?: number;
+  quality?: string;
+  is_local?: boolean;
+  file_path?: string;
+}
+
+/**
+ * A similarity row from `GET /api/v1/media/{id}/similar`
+ * (`WebPortalRouter::getSimilarItems`).
+ *
+ * NOTE the CAMEL-CASE `posterUrl`: this endpoint's rows are NOT shaped by
+ * `MediaItemShaper` — the server builds them by hand and the key really is
+ * `posterUrl` on the wire (verified against `phlix-server`). Every other
+ * endpoint in this client is snake_case; do not "fix" this one to match.
+ * `id` is a real media item id, so rows are navigable to detail.
+ */
+export interface SimilarItem {
+  id: string;
+  title: string;
+  posterUrl?: string | null;
+  year?: number | null;
+  /** Server-side similarity score (ordering is already applied). */
+  score?: number | null;
+  /** Human-readable why-this recommendation, when the server has one. */
+  reason?: string | null;
+}
+
+/**
+ * A token session from `GET /api/v1/auth/sessions` (CP-029/D-1a
+ * session-family revocation). `current` marks the session the request's own
+ * token belongs to; revoking it is allowed server-side (the device logs
+ * itself out), so the UI must treat that row's Revoke as a logout path.
+ */
+export interface AuthSession {
+  id: string;
+  current?: boolean;
+  created_at?: string | null;
+  last_used_at?: string | null;
+  device_type?: string | null;
+  device_name?: string | null;
+}

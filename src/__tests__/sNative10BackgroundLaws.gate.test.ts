@@ -65,21 +65,36 @@
 //       and the failed-pause (nil resume data) arm settles destination +
 //       ledger before emitting its honest kError, so Foundation's follow-up
 //       cancel echo cannot double-emit over it.
+//   (8) S-native-10c Info.plist background-transfer declaration — the
+//       UIBackgroundModes audio+fetch presence and documented-value law
+//       live in iosInfoPlist.gate.test.ts (the plist-key file); relaunch
+//       itself is daemon-driven, so the entry is the plan's declared-mode
+//       mandate, not the mechanism, and no invented transfer value may
+//       ever appear in the array.
 //
 // Measured figures: battery alone 17/17 GREEN (jest --runInBand); full suite
-// at this lane: 182 suites / 2620 pass + 5 fail (all three foreign red
-// families only: textScalePolicy, mediaCardMemoSurvival, keyboardAndSkeleton
-// — known-red roster), npx tsc --noEmit exit 0.
+// at the S-native-10c lane: 185 suites / 2656 pass + 8 fail + 1 skip (four
+// foreign red families only: textScalePolicy, mediaCardMemoSurvival,
+// keyboardAndSkeleton, sequencedLoaders — known-red roster), npx tsc --noEmit
+// exit 0. The (8) plist leg itself runs in iosInfoPlist.gate.test.ts (8/8
+// GREEN with it); mutation trials on Info.plist: deleting the fetch string
+// reddens ONLY the presence pin [1 failed]; replacing it with the invented
+// background-downloads value reddens presence AND documented-value pins
+// [2 failed] — both non-vacuous, file restored md5-verified.
 // Mutation self-proofs (each run in the shared tree against this battery,
 // file restored md5-verified after): deleting the AppDelegate handoff
 // (signature + selector lookup) reddens (1)+(2) [2 failed]; re-inserting the
 // pause-nil kPaused lie reddens both pause tests [2 failed]; moving
 // isExcludedFromBackupKey above moveItem reddens (5) [1 failed]; stripping
 // the didFinish '?? downloadTask.taskDescription' relaunch fallback reddens
-// (4) [1 failed]; S-native-10b era: stripping the rebuildTaskMaps() call
-// reddens (7a) [1 failed]; deleting the resolver's ledger-anchor guard
-// reddens (7b) [1 failed]; reverting didWriteData to the map-only lookup
-// reddens (7c) [1 failed] — each with zero collateral.
+// (4) [1 failed]. r1 addition: neutering the size-gate source at line 622
+// (`let expected = -1`, which disables the gate entirely) reddens (5a)
+// [1 failed] — conviction measured in the r1 replay clone; the reviewer's
+// r1 verdict proved the shape-only pin survived that mutation, so the pin
+// now names the source property verbatim. S-native-10b era: stripping the
+// rebuildTaskMaps() call reddens (7a) [1 failed]; deleting the resolver's
+// ledger-anchor guard reddens (7b) [1 failed]; reverting didWriteData to
+// the map-only lookup reddens (7c) [1 failed] — each with zero collateral.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -275,6 +290,15 @@ describe('PhlixDownloader.swift — honest completion + backup exclusion (S-nati
     expect(finish).toContain('(200...299).contains(status)');
     expect(finish).toContain('attributesOfItem(atPath: location.path)');
     expect(finish).toContain('guard size > 0, expected == 0 || size == expected');
+    // The SOURCE of `expected` is part of the law: a stale JS hint, a
+    // hardcoded constant, or a wrong property silently kills the size gate
+    // and revives the completion-lie class this leg exists to prevent.
+    // countOfBytesExpectedToReceive is the real Foundation task property
+    // (the S-native-09 crown correction swapped out the nonexistent
+    // ...ExpectedToWrite name) and tracks the full lifetime size across
+    // resume stitches, so the equality check above only means anything
+    // while it stays sourced here.
+    expect(finish).toContain('let expected = max(0, downloadTask.countOfBytesExpectedToReceive)');
     // Ordering is the whole law: gate first, move second.
     const statusGate = finish.indexOf('(200...299).contains(status)');
     const sizeGate = finish.indexOf('guard size > 0');

@@ -13,6 +13,10 @@ export {
   type RegisterResponse,
   type RegisterPending,
   type User,
+  // S-mobile-once-33: the Quick-Connect approver wire types (server state
+  // enum verbatim — the barrel is their only import path for screens).
+  type QuickConnectState,
+  type QuickConnectStatus,
 } from './AuthManager';
 export {
   default as libraryManager,

@@ -70,4 +70,61 @@ describe('UserManager', () => {
 
     expect(mockedClient.delete).toHaveBeenCalledWith('/users/me/history');
   });
+
+  // S-mobile-once-36: rails/detail/sessions tail — each wire shape pinned.
+
+  it('getNextUp GETs /users/me/next-up with limit and unwraps { items }', async () => {
+    mockedClient.get.mockResolvedValue({ items: [{ id: 'e1', position_ticks: 7 }] });
+
+    const items = await userManager.getNextUp();
+
+    expect(mockedClient.get).toHaveBeenCalledWith('/users/me/next-up', { limit: 20 });
+    expect(items[0].id).toBe('e1');
+  });
+
+  it('getMostWatched GETs /media/most-watched with limit and unwraps { items }', async () => {
+    mockedClient.get.mockResolvedValue({ items: [{ id: 'm9' }], total: 1 });
+
+    const items = await userManager.getMostWatched(10);
+
+    expect(mockedClient.get).toHaveBeenCalledWith('/media/most-watched', { limit: 10 });
+    expect(items[0].id).toBe('m9');
+  });
+
+  it('getTrailers GETs /media/{id}/trailers (no params) and unwraps { trailers }', async () => {
+    mockedClient.get.mockResolvedValue({ trailers: [{ id: 't1', title: 'Teaser' }], count: 1 });
+
+    const trailers = await userManager.getTrailers('m1');
+
+    expect(mockedClient.get).toHaveBeenCalledWith('/media/m1/trailers');
+    expect(trailers[0].title).toBe('Teaser');
+  });
+
+  it('getSimilar GETs /media/{id}/similar with limit; camel posterUrl is wire truth', async () => {
+    mockedClient.get.mockResolvedValue({
+      items: [{ id: 'm2', title: 'Similar', posterUrl: 'http://p/2.jpg' }],
+    });
+
+    const items = await userManager.getSimilar('m1');
+
+    expect(mockedClient.get).toHaveBeenCalledWith('/media/m1/similar', { limit: 10 });
+    expect(items[0].posterUrl).toBe('http://p/2.jpg');
+  });
+
+  it('listAuthSessions GETs /auth/sessions and unwraps { sessions }', async () => {
+    mockedClient.get.mockResolvedValue({ sessions: [{ id: 's1', current: true }] });
+
+    const sessions = await userManager.listAuthSessions();
+
+    expect(mockedClient.get).toHaveBeenCalledWith('/auth/sessions');
+    expect(sessions[0].current).toBe(true);
+  });
+
+  it('revokeAuthSession DELETEs /auth/sessions/{id} (id escaped)', async () => {
+    mockedClient.delete.mockResolvedValue(undefined);
+
+    await userManager.revokeAuthSession('a/b');
+
+    expect(mockedClient.delete).toHaveBeenCalledWith('/auth/sessions/a%2Fb');
+  });
 });

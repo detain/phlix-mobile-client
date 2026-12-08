@@ -91,7 +91,6 @@ interface Site {
  * New request-issuing file appears → this list or the pin must change → RED.
  */
 const EXCLUDED_FILES: Record<string, string> = {
-  'src/api/hubAwareClient.ts': 'passthrough wrapper; forwards caller-supplied `url` variables (server-addressed callers are scanned; hub-addressed callers live under src/hub/)',
   'src/hub/HubAuthService.ts': 'hub-addressed axios instance (baseURL = hub root): /api/v1/auth/login|refresh proxied by the hub, /api/v1/me/servers is HUB-only',
   'src/hub/RelayTokenProvider.ts': 'hub-addressed fetch: POST /api/v1/me/servers/{id}/relay-token is minted by the HUB (S298/S2a)',
 };
@@ -170,7 +169,11 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // (4) + single-job fetch (1) + ... all AdminManager additions; every new
   // tuple verified against the vendored server manifest before rotating.
   'src/api/AdminManager.ts': 75,
-  'src/api/AuthManager.ts': 4,
+  // 4 → 6 2026-12-03 S-mobile-once-33: Quick-Connect approver leg — the two
+  // template-literal calls (GET …/{code}/status, POST …/{code}/approve) are
+  // tuple-exact against the vendored manifest; rotated from the gate's own
+  // measured red, per this file's rotation ritual.
+  'src/api/AuthManager.ts': 6,
   'src/api/CastManager.ts': 24,
   'src/api/CollectionManager.ts': 10,
   'src/api/FavoritesManager.ts': 6,
@@ -182,7 +185,7 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   'src/api/PhotoManager.ts': 5,
   // C17 (review mobile__gameux): +1 = the completeSession POST /sessions/{id}/complete
   // site (watch finalize / history feed); manifest tuple check passes on it.
-  'src/api/PlaybackManager.ts': 4,
+  'src/api/PlaybackManager.ts': 6,
   'src/api/ProfileManager.ts': 7,
   // m11 (review mobile__asphp Minor 11): 4→3 — the dead REST leaveRoom was
   // deleted (the WS lane's leaveGroup is the live path; both shared one
@@ -191,8 +194,13 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // POST /syncplay/groups/{id}/leave, NOT DELETE (an old mobile revision
   // called DELETE and failed).
   'src/api/SyncPlayManager.ts': 3,
+  // +1 2026-12-05 S-mobile-once-38: the theme gallery leg — GET /themes from
+  // ThemeManager.listThemes(), tuple-exact against the vendored manifest
+  // (server AuthMiddleware group); rotated from the gate's own measured red,
+  // per this file's rotation ritual.
+  'src/api/ThemeManager.ts': 1,
   'src/api/TranscodeManager.ts': 2,
-  'src/api/UserManager.ts': 6,
+  'src/api/UserManager.ts': 12,
   'src/api/WebAuthnManager.ts': 6,
   'src/api/client.ts': 1,
   // S280 finding: one screen mints a request URL directly (bypassing the api

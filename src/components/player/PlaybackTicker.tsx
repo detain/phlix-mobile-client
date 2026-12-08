@@ -1,3 +1,10 @@
+/**
+ * Phlix Mobile client.
+ *
+ * @copyright 2026 Joe Huss <detain@interserver.net>
+ * @license   MIT
+ */
+
 // PlaybackTicker — the 1 Hz position island for PlayerScreen (S-ui-07).
 //
 // The native player reports playback position about once per second. When that

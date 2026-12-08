@@ -220,6 +220,27 @@ describe('registeredRoutesGuard — ParentalControls reachable end to end', () =
   });
 });
 
+describe('registeredRoutesGuard — QuickConnect reachable end to end (S-mobile-once-33)', () => {
+  it('declared, registered, and present in the linking table', () => {
+    expect(declaredKeys('RootStackParamList')).toContain('QuickConnect');
+    expect(registeredNames('Stack')).toContain('QuickConnect');
+    expect(CONFIG.screens).toHaveProperty('QuickConnect');
+  });
+
+  it('phlix://quick-connect resolves to the QuickConnect leaf', () => {
+    const state = resolvePhlixUrl(
+      'phlix://quick-connect',
+      libraryResolver
+    ) as { routes?: { name?: string }[]; index?: number } | undefined;
+    expect(state).toBeDefined();
+    const routes = state?.routes ?? [];
+    // v7 appends the matched route AFTER the initialRouteName branch —
+    // follow index, not routes[0] (linking.test.ts leafOf law).
+    const active = routes[state?.index ?? routes.length - 1];
+    expect(active?.name).toBe('QuickConnect');
+  });
+});
+
 describe('registeredRoutesGuard — SeasonDetail phantom stays extinct here (once-059)', () => {
   it('no param-list declares SeasonDetail and no linking key names it', () => {
     expect(types).not.toMatch(/^ {2}SeasonDetail:/m);

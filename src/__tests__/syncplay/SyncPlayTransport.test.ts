@@ -112,6 +112,10 @@ interface SharedStore {
   setIsHost: jest.Mock;
   updatePlaybackState: jest.Mock;
   setPlaybackQueue: jest.Mock;
+  // S-mobile-once-35 fix1: the store contract gained the chat rails
+  // (setMemberTyping et al.); the leave arm now touches this action, so the
+  // fake must carry it or the guard would swallow a TypeError.
+  setMemberTyping: jest.Mock;
   setTimeSyncStatus: jest.Mock;
   setIsConnected: jest.Mock;
   setIsConnecting: jest.Mock;
@@ -137,6 +141,7 @@ function makeSharedStore(): SharedStore {
     }
   });
   store.setPlaybackQueue = jest.fn();
+  store.setMemberTyping = jest.fn();
   store.setTimeSyncStatus = jest.fn();
   store.setIsConnected = jest.fn((value: boolean) => {
     store.isConnected = value;
@@ -267,7 +272,15 @@ describe('SyncPlayTransport — two-socket delegated protocol (S-mobile-once-34)
     memberSocket.deliver(stateFrame('b'));
   });
 
-  afterAll(() => {
+  // S-mobile-once-34b (teardown law): quiesce the pair AFTER EACH TEST, not in
+  // an afterAll. beforeEach builds a fresh real-timer instance pair every
+  // test, and an afterAll can only ever see the LAST pair — every earlier pair
+  // leaks its 30 s SYNC_INTERVAL_MS watchdog past the file boundary, where the
+  // zombie-socket rail fires (the fake peer never pongs) as "Cannot log after
+  // tests are done" for the remainder of the run. disconnect() clears every
+  // timer the instance owns (the M-MOBILE-16 law already binding this suite's
+  // singleton sibling).
+  afterEach(() => {
     host?.disconnect();
     member?.disconnect();
   });

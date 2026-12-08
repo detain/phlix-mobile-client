@@ -54,6 +54,28 @@ export interface PhlixPlayerViewProps {
 }
 
 /**
+ * S-mobile-once-55 (finding phlix-mobile-once-056): how the video fills the
+ * surface. These ARE the wire values for the `setVideoGravity` command —
+ * the native arms (LIVE since S-mobile-once-55b) map them per platform:
+ * iOS AVPlayerLayerVideoGravity resizeAspect / resizeAspectFill / resize;
+ * Android Media3 AspectRatioFrameLayout RESIZE_MODE_FIT / RESIZE_MODE_ZOOM /
+ * RESIZE_MODE_FILL. NOTE(devices): like every other native rendering leg in
+ * this repo the visual result is UNTESTED in CI (no device/simulator build
+ * runs here); the JS wiring, typing, and roster law are what this program
+ * can prove.
+ */
+export type AspectMode = 'fit' | 'fill' | 'stretch';
+
+/** Selector order: the default first, then the two "zoom in" stances. */
+export const ASPECT_MODES: readonly AspectMode[] = ['fit', 'fill', 'stretch'];
+
+export const ASPECT_MODE_LABELS: Record<AspectMode, string> = {
+  fit: 'Fit screen',
+  fill: 'Fill screen',
+  stretch: 'Stretch',
+};
+
+/**
  * S-native-01 (findings mobile-native-001/029/030): the single honest
  * declaration of the player view's COMMAND surface. The retired
  * PhlixPlayerInterface declared NativeModule METHODS (play/pause/…/
@@ -62,23 +84,32 @@ export interface PhlixPlayerViewProps {
  * UIManager.dispatchViewManagerCommand(nodeHandle, name, args) with exactly
  * these names.
  *
- * Names MUST match the native managers byte-for-byte:
+ * LIVE names MUST match the native managers byte-for-byte:
  *   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — RCT_EXTERN_METHOD,
  *     each taking `reactTag:` as its first argument (the bridge/interop layer
  *     prepends the view tag when routing a dispatched command).
  *   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
  *     — receiveCommand branches.
- * Cross-platform commands are the shared eight: setPlaybackRate joined the
- * set at S-mobile-once-12 (finding mobile-once-012), and the startPiP/stopPiP
- * pair joined at S-mobile-once-13 (finding mobile-once-031) — Android's
- * receiveCommand grew the PiP arms, MainActivity.enterPhlixPictureInPicture
- * is the activity entry, and the manifest declares
- * android:supportsPictureInPicture. iOS PiP rests on
- * AVPictureInPictureController (PhlixPlayerView.swift); both bridges decline
- * quietly where the platform cannot float.
+ * The declared surface is the union of the LIVE names (already on at least one
+ * bridge) and the PENDING names enumerated in PHLIX_PLAYER_PENDING_COMMANDS
+ * (interface provisioned ahead of the native arms, on NEITHER manager yet).
+ * Cross-platform commands are the shared eleven (setBrightness + setVideoGravity
+ * graduated at S-mobile-once-55b: both bridges carry the screen-brightness arm
+ * and the resize-gravity arm; the startPiP/stopPiP pair graduated at
+ * S-mobile-once-13 — finding mobile-once-031: Android's receiveCommand grew
+ * the PiP arms (PhlixPlayerView.kt startPiP/stopPiP → MainActivity.
+ * enterPhlixPictureInPicture + manifest supportsPictureInPicture), and
+ * PlayerScreen renders the control on both platforms). setPlaybackRate joined the shared set at
+ * S-mobile-once-12 (finding mobile-once-012): both bridges carry a
+ * 0.5..3.0 rate arm (AVPlayer.rate / Media3 PlaybackParameters). setAudioTrack
+ * graduated at S-mobile-once-10b (finding mobile-once-010): both bridges now
+ * implement the audio-rendition switch (AVPlayer selectMediaOption on the
+ * audible AVMediaSelectionGroup / Media3 setTrackSelectionOverride).
  *
- * NativeAudioSelectionBoundary.test.ts asserts this runtime surface against
- * both managers — the typed interface cannot fabricate commands.
+ * NativeAudioSelectionBoundary.test.ts asserts declared === live-on-bridges ∪
+ * pending against both managers — the typed interface cannot fabricate
+ * commands, and a pending name that graduates onto the bridges without being
+ * retired from PHLIX_PLAYER_PENDING_COMMANDS reddens the same tripwire.
  */
 export const PHLIX_PLAYER_COMMANDS = {
   play: 'play',
@@ -96,13 +127,55 @@ export const PHLIX_PLAYER_COMMANDS = {
   // supportsPictureInPicture declaration; args stay empty on both bridges.
   startPiP: 'startPiP',
   stopPiP: 'stopPiP',
+  // S-mobile-once-10 (finding mobile-once-010) staged this name; S-mobile-once-
+  // 10b landed the arms (AVPlayer selectMediaOption on the audible group /
+  // Media3 setTrackSelectionOverride). The single argument is the track's
+  // NUMBERIC per-type ordinal `index` — the server's media_a{index}.m3u8
+  // numbering, which matches the audio rendition order inside the master
+  // playlist. It is deliberately NOT the wire `id`: that is a media_streams DB
+  // uuid which never appears in the manifest, so the ordinal is the only join
+  // key the JS rails and both natives share. Out-of-range indices are ignored
+  // view-side (a stale selection must never break a working player).
+  setAudioTrack: 'setAudioTrack',
+  // S-mobile-once-55 (finding phlix-mobile-once-056) STAGED these two names;
+  // S-mobile-once-55b LANDED the arms (iOS UIScreen.main.brightness +
+  // AVPlayerLayerVideoGravity; Android WindowManager screenBrightness +
+  // AspectRatioFrameLayout.RESIZE_MODE_*) and graduated both. Both take ONE
+  // argument: setBrightness a number 0..1 (screen-level override — app-window-
+  // scoped on Android, system-wide on iOS: documented divergence),
+  // setVideoGravity an AspectMode wire string ('fit' | 'fill' | 'stretch').
+  // A future re-stage re-enters PHLIX_PLAYER_PENDING_COMMANDS.
+  setBrightness: 'setBrightness',
+  setVideoGravity: 'setVideoGravity',
 } as const;
 
 /** Every command name any supported bridge can receive. */
 export type PhlixPlayerCommandName =
   (typeof PHLIX_PLAYER_COMMANDS)[keyof typeof PHLIX_PLAYER_COMMANDS];
 
-/** Commands implemented on BOTH bridges (safe to dispatch unconditionally). */
+/**
+ * Commands declared on the interface but implemented on NEITHER bridge yet —
+ * the native legs are deferred work with a named owning step. Never dispatch a
+ * pending name: dispatchPlayerCommand fails fast on it, and
+ * NativeAudioSelectionBoundary.test.ts pins both the pending list's contents
+ * and its absence from both managers. A pending name graduates by MOVING out
+ * of this list into the live expectations (and, once on both platforms, into
+ * PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS) in the same step that lands its arms.
+ *
+ * Current roster: EMPTY. S-mobile-once-55b landed the arms for the duo
+ * S-mobile-once-55 had staged (finding phlix-mobile-once-056), retiring the
+ * names exactly as the graduation law demands. The MECHANISM stays: the next
+ * staged name enters this list and graduates by moving into the live
+ * expectations in the step that lands its arms.
+ */
+export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = [];
+
+/**
+ * Commands implemented on BOTH bridges (safe to dispatch unconditionally).
+ * setAudioTrack graduated in S-mobile-once-10b, setBrightness +
+ * setVideoGravity in S-mobile-once-55b, and the startPiP/stopPiP pair in
+ * S-mobile-once-13 (finding mobile-once-031), making the shared set eleven.
+ */
 export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandName[] = [
   'play',
   'pause',
@@ -112,6 +185,9 @@ export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandNa
   'setPlaybackRate',
   'startPiP',
   'stopPiP',
+  'setAudioTrack',
+  'setBrightness',
+  'setVideoGravity',
 ];
 
 /** Commands iOS exports but Android's receiveCommand has no branch for. */

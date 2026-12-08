@@ -187,6 +187,24 @@ jest.mock('../../stores/useCollectionStore', () => ({
     selector(mockCollectionStore.current),
 }));
 
+// CI-sweep-1208: LibraryScreen's filter era grew the library-store seam
+// (:100-101 `useLibraryStore((s) => s.filters / s.setFilters)`, feeding
+// useMediaFilterControls + buildBrowseParams). A REAL zustand hook cannot run
+// inside the HookHost — the host's jest.mock('react') provides no
+// useSyncExternalStore, so the real one dies on the null dispatcher. The
+// store enters as a selector-applied double per the Favorites/History/
+// Collection idiom above; `filters: {}` mirrors the store's own seed
+// (useLibraryStore.ts:75 `filters: {} as MediaFilters`), so hasActiveFilters
+// is false and the memo-suvival law is exercised on the same tree it was
+// authored against — no assertion weakens.
+const mockLibraryStore: { current: Record<string, unknown> } = {
+  current: { filters: {}, setFilters: jest.fn() },
+};
+jest.mock('../../stores/useLibraryStore', () => ({
+  useLibraryStore: (selector: (s: Record<string, unknown>) => unknown) =>
+    selector(mockLibraryStore.current),
+}));
+
 // REST error door: fallback copy only (catalog pinned in api tests).
 jest.mock('../../api/client', () => ({
   apiErrorMessage: (_err: unknown, fallback: string) => fallback,
@@ -198,6 +216,13 @@ jest.mock('../../api/LibraryManager', () => ({
   libraryManager: {
     getLibraries: (...a: unknown[]) => mockGetLibraries(...a),
     getLibraryItems: (...a: unknown[]) => mockGetLibraryItems(...a),
+    // CI-sweep-1208: the S-mobile-once-54 filter wave moved LibraryScreen's
+    // grid load from getLibraryItems to the browse surface (browseMedia with
+    // server-side filter params; src/screens/LibraryScreen.tsx:177). The
+    // memo-survival law is about the RENDER path, not the transport, so the
+    // double serves the same seeded {items,total} response through the new
+    // method — the seeding at :402 and every assertion stay untouched.
+    browseMedia: (...a: unknown[]) => mockGetLibraryItems(...a),
   },
 }));
 
