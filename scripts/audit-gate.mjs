@@ -91,6 +91,25 @@
  *             its mirror fixture + the census row dropped in the SAME commit
  *             (ritual above); deepmerge stays — true no-patch.
  *
+ * 2026-12-08  The deepmerge entry DIED by its own removal ritual (contracts
+ *             re-pin wave; owner-authorized estate pin sweep): the advisory
+ *             is GONE FROM THE AUDIT REPORT while deepmerge@4.3.1 stays
+ *             installed — an upstream advisory retraction/removal, not a
+ *             version clear (4.3.1 remains the last version deepmerge ever
+ *             published). The entry + its mirror-fixture blocks + the census
+ *             row dropped in the SAME commit (ritual above). The minimatch
+ *             entry's record was TRUTH-ROTATED same-commit: the flagged
+ *             10.2.6 copy's sole declaring parent moved from
+ *             typescript-estree (now ^11.0.1, clean) to test-exclude@7.0.2
+ *             (^10.2.2), and the measured fixAvailable is now a
+ *             babel-jest@30.4.1 downgrade-major. A SECOND minimatch alert
+ *             (moderate, same flagged 10.2.6 node; id withheld from THIS
+ *             file by the census law — its record rides the lane register
+ *             and CHANGELOG) remains UNALLOWLISTED pending OWNER
+ *             adjudication: the 10.x lineage head 10.2.6 predates every
+ *             patched line, so in-range fixing is structurally impossible
+ *             and this is a parent-cap decision, not a lane decision.
+ *
  * ADDING AN ENTRY (only on an owner-adjudicated decision, never to un-redden
  * a build casually) — ALL mandatory:
  *   1. the advisory must be UNFIXABLE without a major version change (dev
@@ -127,62 +146,38 @@ export const EXIT_STRUCTURE_ERROR = 2;
  */
 export const ALLOWED_ADVISORIES = new Map([
   [
-    // MEASURED 2026-11-08 (w12 L10, review w07L4 DD #3 / MW-100):
+    // MEASURED 2026-11-08 (w12 L10, review w07L4 DD #3 / MW-100); flagged-copy
+    // lineage RE-ANCHORED 2026-12-08 (CI-sweep re-pin wave, npm audit on the
+    // re-resolved tree):
     // GHSA-g3hv-75wg-m249 — minimatch '>=7.0.0 <11.0.1' (MODERATE, CWE-405):
     // resource-consumption DoS via crafted brace-heavy patterns amplified
     // across repeated expansion (minimatch 9/10 lack the optimisation added
-    // in 11.0.1). FLAGGED COPY (re-anchored 2026-11-11): hoisted
-    // minimatch@10.2.6, dev=true — the LEGACY 3.1.x line is NOT in the
-    // advisory range, so the flagged copies are precisely the 10.x+
-    // materialisations, and since the 2026-11-11 override bump exactly ONE
-    // declaring parent remains: @typescript-eslint/typescript-estree
-    // "^10.2.2" (its nested 10.2.6 is the hoisted flagged copy). The former
-    // coupling partner glob moved to 14.0.5, which declares minimatch
-    // "^11.0.5" and materialises a clean 11.0.8 NESTED under glob.
-    // UNFIXABLE-WITHIN-RANGE MEASURED 2026-11-11 on the bumped tree: patched
-    // 11.0.1+ sits ABOVE typescript-estree's declared range (@latest release
-    // still caps at ^10.2.2); npm's fixAvailable for the flagged copy is a
-    // react-native@0.88.1 major (rejected lineage).
-    // DEV-CHAIN-ONLY EXPOSURE: lint/typecheck/test tooling matching
-    // repo-authored patterns; no production surface, no attacker input.
-    // REMOVAL PLAN: when @typescript-eslint/typescript-estree's declared
-    // minimatch range admits >=11.0.1 (follow @typescript-eslint releases —
-    // the glob half of the former two-parent coupling was cured 2026-11-11),
-    // re-run the gate; it reports CLEARED; drop this entry IN THAT COMMIT
-    // together with its fixture and the census row.
+    // in 11.0.1). FLAGGED COPY: hoisted minimatch@10.2.6, dev=true — the
+    // LEGACY 3.1.x line is NOT in the advisory range, so the flagged copies
+    // are precisely the 10.x+ materialisations. As of the 2026-12-08
+    // re-anchor the SOLE declaring parent of the flagged copy is
+    // test-exclude@7.0.2 "^10.2.2" (chain: babel-jest -> babel-plugin-
+    // istanbul -> test-exclude; @latest test-exclude 8.0.0 still declares
+    // ^10.2.2 — probe-measured). The 2026-11-11 parent, typescript-estree,
+    // moved to "^11.0.1" and now materialises a clean 11.0.11; glob's line
+    // resolves clean nested (cured 2026-11-11).
+    // UNFIXABLE-WITHIN-RANGE MEASURED 2026-12-08: patched 11.0.1+ sits ABOVE
+    // test-exclude's declared ^10.2.2, and the 10.x LINEAGE HEAD IS 10.2.6
+    // — no patched release exists inside the range. npm's measured
+    // fixAvailable is a babel-jest@30.4.1 DOWNGRADE-major (jest pins exact
+    // versions — rejected lineage).
+    // DEV-CHAIN-ONLY EXPOSURE: coverage/babel tooling matching repo-authored
+    // patterns; no production surface, no attacker input.
+    // REMOVAL PLAN: when test-exclude's declared minimatch range admits
+    // >=11.0.1 (follow @istanbuljs/test-exclude releases), re-run the gate;
+    // it reports CLEARED; drop this entry IN THAT COMMIT together with its
+    // fixture and the census row.
     // RE-VERIFY BY: 2027-02-04 (the parent-range probe above).
     'GHSA-g3hv-75wg-m249',
     {
       package: 'minimatch',
       justification:
-        'dev-chain only (hoisted minimatch@10.2.6 = @typescript-eslint/typescript-estree\'s nested copy, dev=true; lint/typecheck tooling matches repo-authored patterns — the 3.1.x legacy copies are outside the advisory range); patched 11.0.1 above the remaining declaring parent\'s range (@typescript-eslint/typescript-estree ^10.2.2; the glob half was cured 2026-11-11 by the override bump to ^14.0.5, whose own minimatch resolves clean 11.0.8 nested); in-range clear MEASURED impossible on the bumped tree; fixAvailable is a react-native@0.88.1 major (rejected lineage); removal requires typescript-estree to admit >=11.0.1 — same-advisory family the windows gate adjudicated 2026-11-06',
-    },
-  ],
-  [
-    // MEASURED 2026-11-08 (w12 L10, review w07L4 DD #3 / MW-100):
-    // GHSA-gcqx-w48m-w2h4 — deepmerge '>=4.2.0 <=4.3.1' (LOW, CWE-1321):
-    // prototype poisoning via crafted merge input. FLAGGED COPY: hoisted
-    // deepmerge@4.3.1, dev=true (declaring parents: @react-native-community
-    // cli/-config/-doctor "^4.3.0" + jest-config "^4.2.2").
-    // TRUE NO-PATCH ADVISORY (the hp3w-class precedent): 4.3.1 is the LAST
-    // version deepmerge has EVER published (registry version list ends
-    // ...4.3.0, 4.3.1 — upstream dormant since 2023); the advisory names no
-    // patched version; npm fixAvailable is a @react-native-community/cli
-    // 11.4.1 DOWNGRADE-major (rejected lineage — no dev-chain major swaps
-    // for a LOW advisory, per this same estate analysis).
-    // DEV-CHAIN-ONLY EXPOSURE: config-merge paths (jest config, RN CLI
-    // config merge); merged objects are repo-authored config files with no
-    // attacker input surface; dev=true — nothing ships in the app bundle.
-    // REMOVAL PLAN: none is possible while upstream ships nothing newer —
-    // re-verify whether deepmerge (or its fork) publishes 4.3.2+; when it
-    // does, the gate reports CLEARED and the entry + fixture + census row
-    // drop together in that commit.
-    // RE-VERIFY BY: 2027-02-04 (registry probe ritual above).
-    'GHSA-gcqx-w48m-w2h4',
-    {
-      package: 'deepmerge',
-      justification:
-        'LOW; dev-chain only (hoisted deepmerge@4.3.1, dev=true; jest/RN-CLI config merging of repo-authored config, no attacker input, ships nothing in the app bundle); 4.3.1 is the LAST version published EVER — true no-patch advisory, upstream dormant; fixAvailable = @react-native-community/cli 11.4.1 downgrade-major (rejected lineage); removal only when upstream publishes a patched release',
+        'dev-chain only (hoisted minimatch@10.2.6, dev=true — 2026-12-08 re-anchor: sole declaring parent test-exclude@7.0.2 (babel-jest -> babel-plugin-istanbul -> test-exclude; @latest 8.0.0 also caps at ^10.2.2); former parents typescript-estree (now ^11.0.1, clean 11.0.11) and glob (cured 2026-11-11) resolved out; the 3.1.x legacy copies are outside the advisory range); patched 11.0.1 above the parent range and the 10.x lineage head is 10.2.6 — no in-range fix MEASURED; fixAvailable = babel-jest@30.4.1 downgrade-major (rejected lineage); removal requires test-exclude to admit >=11.0.1 — same-advisory family the windows gate adjudicated 2026-11-06',
     },
   ],
 ]);

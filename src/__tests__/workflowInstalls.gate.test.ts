@@ -164,17 +164,22 @@ describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
 
   it('the allowlist carries EXACTLY the reviewed advisory set (rotate deliberately)', () => {
     // Measured residuals after the in-range clears landed (w12 L10, 2026-11-08):
-    // the 6 highs + every other moderate cleared in-range; these two sit
-    // beyond their declaring parents' ranges (typescript-estree's minimatch
-    // cap + deepmerge no-patch). The glob row dropped 2026-11-11 by its own
-    // removal ritual — override bumped to ^14.0.5 with the full battery green.
+    // the 6 highs + every other moderate cleared in-range; the minimatch one
+    // sits beyond its declaring parent's range (test-exclude caps at ^10.2.2
+    // since the 2026-12-08 re-anchor — typescript-estree moved to ^11.0.1 and
+    // resolved clean). The glob row dropped 2026-11-11 and the deepmerge row
+    // dropped 2026-12-08, each by its own removal ritual (override bump with
+    // the battery green / advisory gone from the report with the package
+    // unmoved — entry + fixture + census row in the same commit). A SECOND
+    // minimatch alert (GHSA-c859-jr93-m5j4, same flagged 10.2.6 node) stays
+    // UNALLOWLISTED pending owner adjudication — record: CHANGELOG 2026-12-08
+    // + lane register.
     // The ids' justifications/removal plans live in the
     // gate header records — a silent add or silent drop both redden this pin.
     const gate = fs.readFileSync(GATE, 'utf8');
     const ids = Array.from(new Set(gate.match(/GHSA-[0-9a-z]+(-[0-9a-z]+){2,3}/g) ?? [])).sort();
     expect(ids).toEqual([
-      'GHSA-g3hv-75wg-m249', // minimatch (moderate, dev-chain, typescript-estree-capped)
-      'GHSA-gcqx-w48m-w2h4', // deepmerge (low, dev-chain, no-patch-ever)
+      'GHSA-g3hv-75wg-m249', // minimatch (moderate, dev-chain, test-exclude-capped)
     ]);
   });
 
