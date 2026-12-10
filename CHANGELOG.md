@@ -36,6 +36,11 @@ Recurring estate shorthand, defined once here:
 
 - The carrier `12dc7afe` swept four of the step's five file tokens but the audit's grep-gate leg still failed at HEAD: `src/__tests__/syncplay/SyncPlayService.test.ts` narrated the frozen `#v0.1.5` pin in literal (current pin is the v0.1.8 era). The comment is restamped to era-narration form (no `#` literal), matching the `syncplayErrors.ts` house style for historical pins; zero behavior change, `#v0.1.5`/`#v0.5.3` census outside CHANGELOG now measures zero.
 
+### Changed — doc pins match package.json; drift law made executable (S-mobile-once-18, phlix-mobile-once-013) — 2026-12-10
+
+- The 2026-12-08 pin wave (`#v0.5.8` → `#v0.5.9`) rotated package.json without a doc rotation, re-opening the finding this step closed once: `CLAUDE.md` claimed contracts `#v0.5.8`; same stale literal also lived in `AGENTS.md` and `DEVELOPER.md` (same-claim twins, disclosed collateral). All three re-anchored to `#v0.5.9`.
+- The step's optional gate is funded: new `src/__tests__/docPinsCurrency.test.ts` fails loud whenever any managed doc narrates a `github:detain/…#<ref>` literal that differs from the package.json pin (anti-vacuity: empty-pin-roster arm included; red measured against the stale docs, green after rotation).
+
 ### Added — profile switching made real: server-verified PIN sheet + scoped-token switch (S-mobile-once-09, S-mobile-once-09b) — 2026-12-10
 
 - Reland of the closed work from dangling carrier `92826e3b366c1e32ff5536da32f9c594d0cfd25e` (2026-12-03): its push was refused by denyCurrentBranch and the object never entered the master lineage — the audit convicted both split steps as unlanded. Content re-applied onto the current tree (routeManifest census conflict resolved by keeping the later era's PlaybackManager row and taking the carrier's ProfileManager 7 → 9 rotation).
