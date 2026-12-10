@@ -32,6 +32,11 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Changed — vendored route manifest advanced to contracts regen #42 (436 tuples @ server 90b1dd4b) (S-mobile-once-58) — 2026-12-11
+
+- `src/api/test/server-route-manifest.json` re-vendored byte-for-byte from phlix-contracts master `febbeac` dist (md5 `8c1bc531…`, regen #42 @ serverSha `90b1dd4b…`: Application 395 / WebPortal 43 / shared 2). The prior vendored era (`413765b6`, 418 tuples, 2026-11-11 lag cure) had never moved despite three contracts regens; the step convicted that stagnation.
+- The advance is additions-only: every tuple mobile issues still matches tuple-exact, so the measured red at re-vendor was EXACTLY the gate's provenance pins (`routeManifest.gate.test.ts`), rotated red-first with a new-era narration line above the preserved 418-era history. The manifest SSOT is contracts' scheduled route-currency gate; mobile deliberately does NOT outrun the published artifact (server tip `d5a06d02` awaits regen #43 there). Sibling consumers (ui/tizen/roku/console) vendor older eras — closeout plate rows.
+
 ### Added — subtitle appearance controls: size/color/background/position persisted and forwarded via a setSubtitleStyle bridge command (S-mobile-once-14, S-mobile-once-14b) — 2026-12-11
 
 - The finding convicted the whole surface as MISSING: zero `setSubtitleStyle` (or any appearance knob) anywhere in the store, Settings, PlayerScreen, the typed bridge or either native. The plan's own device-verification carve-out stands (rendered look is device-only); every leg that CI can reach is real and pinned.

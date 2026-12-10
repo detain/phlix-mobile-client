@@ -218,7 +218,20 @@ const TOTAL_SITES = Object.values(PER_MODULE_COVERAGE).reduce((a, b) => a + b, 0
 export const CS46_CURRENCY_TOKEN = 'CS46CURRENCYPINX9X1';
 
 describe('S280 route gate — vendored manifest integrity', () => {
-  it('is the contracts artifact derived from phlix-server 413765b6', () => {
+  it('is the contracts artifact derived from phlix-server 90b1dd4b', () => {
+    // S-mobile-once-58 (2026-12-11): re-vendor to contracts master
+    // `febbeac8370370f767893a164204166eb962fe1a` dist artifact (md5
+    // 8c1bc53169a8bcb02766257ad460e02d — regen #42 @ serverSha 90b1dd4b:
+    // 436 tuples, Application 395 / WebPortal 43 / shared 2). The advance is
+    // additions-only across regens #40-#42 (8bd6a271-era 419 → 434 → 436);
+    // every tuple mobile issues stayed tuple-exact, so the ONLY conviction at
+    // re-vendor was this era's provenance pins (measured red, then rotated).
+    // The server tip has since moved again (d5a06d02 era, 2026-12-10); the
+    // manifest SSOT is contracts' scheduled route-currency gate, and mobile
+    // vendoring beyond contracts' published regen would fork the artifact —
+    // so 90b1dd4b is the estate-current pin, not a stale choice. Sibling
+    // consumers (ui/tizen/roku/console) vendor older eras — lag rows for the
+    // closeout plate. Prior era, verbatim below.
     // Byte-for-byte copy of @phlix/contracts dist/server-route-manifest.json
     // at UNTAGGED master `6335d818…` (md5 c2111cd37f2d1f3148c7ff741e214570 —
     // regen @ serverSha 413765b6: 418 tuples), taken by the 5-client lag cure
@@ -240,9 +253,9 @@ describe('S280 route gate — vendored manifest integrity', () => {
     // (POST /auth/logout, GET/DELETE /auth/sessions) are never issued from
     // this tree: additions-only, every other leg of this gate unchanged.
     // Provenance below is the artifact's own, never re-derived here.
-    expect(manifest.provenance.serverSha).toBe('413765b6d4385a3445ac1dddbc4ced16e0e281f6');
-    expect(manifest.provenance.total).toBe(418);
-    expect(manifest.routes).toHaveLength(418);
+    expect(manifest.provenance.serverSha).toBe('90b1dd4b45ab89906b8dbee6b7a24de075017708');
+    expect(manifest.provenance.total).toBe(436);
+    expect(manifest.routes).toHaveLength(436);
     expect(manifest.provenance.generator).toBe('scripts/generate-server-route-manifest.mjs');
   });
 });
