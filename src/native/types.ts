@@ -147,6 +147,14 @@ export const PHLIX_PLAYER_COMMANDS = {
   // A future re-stage re-enters PHLIX_PLAYER_PENDING_COMMANDS.
   setBrightness: 'setBrightness',
   setVideoGravity: 'setVideoGravity',
+  // S-mobile-once-14/14b (finding phlix-mobile-once-032): the subtitle
+  // appearance arm — ONE dictionary argument {fontSizeFraction, fontColor,
+  // backgroundMode, offsetFraction}. LIVE on the Android bridge (Media3
+  // SubtitleView.Style); labeled ANDROID_ONLY below because iOS renders
+  // subtitles through AVPlayer's own WebVTT layer, which exposes no public
+  // styling API. PlayerScreen never dispatches it on iOS (Platform guard),
+  // so the silently-dropped dispatch the pending law fears cannot occur.
+  setSubtitleStyle: 'setSubtitleStyle',
 } as const;
 
 /** Every command name any supported bridge can receive. */
@@ -198,6 +206,90 @@ export const PHLIX_PLAYER_IOS_ONLY_COMMANDS: readonly PhlixPlayerCommandName[] =
   // NativeAudioSelectionBoundary.test.ts derives this set from the real
   // managers, so any drift reddens the suite.
 ];
+
+/**
+ * S-mobile-once-14/14b (finding phlix-mobile-once-032): the mirror roster —
+ * commands Android's receiveCommand branches on but the iOS manager does NOT
+ * export. The honest label for setSubtitleStyle: iOS renders subtitles inside
+ * AVPlayer's own WebVTT layer, and Apple exposes NO public styling API for it
+ * (AVTextStyleSettings is private — shipping against it is an App-Review
+ * rejection class; the user-global Media Accessibility captions are outside an
+ * app's control by design). A fake iOS arm would be exactly the M-MOBILE-33
+ * theater this estate deletes on sight, so the name stays real on the platform
+ * that can honor it and PlayerScreen gates the dispatch behind
+ * Platform.OS === 'android' (the pre-once-13 PiP-control precedent, inverted).
+ * NativeAudioSelectionBoundary.test.ts DERIVES this set from the real managers
+ * (android ∖ ios), so a graduation onto iOS without retiring the name here —
+ * or a hand-edited roster that drifts from the bridges — reddens the suite.
+ */
+export const PHLIX_PLAYER_ANDROID_ONLY_COMMANDS: readonly PhlixPlayerCommandName[] = [
+  'setSubtitleStyle',
+];
+
+/**
+ * Subtitle appearance vocabulary — S-mobile-once-14 (finding
+ * phlix-mobile-once-032). SINGLE SOURCE for the Settings pickers, the store's
+ * sanitize door, and the PlayerScreen bridge payload; the Android arm maps
+ * these onto Media3 SubtitleView.Style (S-mobile-once-14b).
+ *
+ * textHeightFraction is the Media3 fractional size (text height as a fraction
+ * of the video view's height); 0.0533 mirrors SubtitleView's own default so
+ * 'normal' is a no-op against the stock rendering.
+ */
+export const SUBTITLE_FONT_SIZE_OPTIONS = [
+  { value: 'small', label: 'Small', textHeightFraction: 0.04 },
+  { value: 'normal', label: 'Normal', textHeightFraction: 0.0533 },
+  { value: 'large', label: 'Large', textHeightFraction: 0.07 },
+  { value: 'xlarge', label: 'Extra large', textHeightFraction: 0.09 },
+] as const;
+
+export type SubtitleFontSize =
+  (typeof SUBTITLE_FONT_SIZE_OPTIONS)[number]['value'];
+
+export const SUBTITLE_FONT_SIZE_VALUES: readonly string[] =
+  SUBTITLE_FONT_SIZE_OPTIONS.map((option) => option.value);
+
+/** Cue backdrop: none = transparent, shadow = edge stroke, box = the window
+ * behind the cue block (Media3 windowColor). */
+export const SUBTITLE_BACKGROUND_MODES = ['none', 'shadow', 'box'] as const;
+
+export type SubtitleBackgroundMode =
+  (typeof SUBTITLE_BACKGROUND_MODES)[number];
+
+/** Picker palette (device-local text colors, hex — android.graphics.Color
+ * parses these directly; the store whitelists the SHAPE, not the roster, so a
+ * cross-device-synced odd-but-valid hex survives while garbage drops). */
+export const SUBTITLE_COLOR_OPTIONS = [
+  { value: '#FFFFFF', label: 'White' },
+  { value: '#FFE100', label: 'Yellow' },
+  { value: '#7FE7FF', label: 'Sky blue' },
+  { value: '#FF9BD2', label: 'Pink' },
+] as const;
+
+export const SUBTITLE_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Vertical offset as a fraction of the video-view height (0 = flush). */
+export const SUBTITLE_OFFSET_OPTIONS = [
+  { value: 0, label: 'None' },
+  { value: 0.06, label: 'A little' },
+  { value: 0.12, label: 'Medium' },
+  { value: 0.2, label: 'High' },
+] as const;
+
+export const SUBTITLE_OFFSET_MAX = 0.25;
+
+/** Neutral defaults — persisted state starts here; sanitize rejects drop back
+ * to these exact values (reused by the store and the settings rows). */
+export const DEFAULT_SUBTITLE_APPEARANCE = {
+  subtitleFontSize: 'normal' as SubtitleFontSize,
+  subtitleFontColor: '#FFFFFF',
+  subtitleBackgroundMode: 'none' as SubtitleBackgroundMode,
+  subtitleOffset: 0,
+};
+
+/** The four persisted appearance slots (store keys). */
+export type SubtitleAppearanceFields =
+  | keyof typeof DEFAULT_SUBTITLE_APPEARANCE;
 
 /**
  * Native download module surface. Method signatures + event names + payload keys

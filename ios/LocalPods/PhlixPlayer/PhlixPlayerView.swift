@@ -167,6 +167,13 @@ class PhlixPlayerViewWrapper: UIView {
             // (merge external WebVTT as a text track) or AVAssetResourceLoaderDelegate.
             // Apply to the live asset on change; device-verified only (no
             // Xcode target on this venue).
+            // S-mobile-once-14b: the APPEARANCE command (setSubtitleStyle) is
+            // deliberately NOT exported here. AVPlayer's own WebVTT renderer
+            // has no public styling API (AVTextStyleSettings is private), and
+            // this sidecar path has no app-owned renderer yet either — an iOS
+            // arm would be theater, so the name rides the labeled
+            // PHLIX_PLAYER_ANDROID_ONLY_COMMANDS roster and PlayerScreen
+            // never dispatches it on this platform.
             if oldValue != subtitleUrl {
                 applySubtitleSelection()
             }

@@ -2,6 +2,7 @@
 package com.phlixmobile.player
 
 import android.content.Context
+import android.graphics.Color
 import android.net.Uri
 import android.util.Rational
 import android.view.LayoutInflater
@@ -25,6 +26,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.ReactContext
@@ -59,6 +61,18 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private var currentPlaybackRate: Float = 1.0f
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, or "" for off.
     private var currentSubtitleUrl: String = ""
+    // S-mobile-once-14/14b (finding phlix-mobile-once-032): subtitle
+    // appearance received via the setSubtitleStyle command. Stored view-side
+    // (like currentPlaybackRate) so setupPlayerView() RE-ADOPTS the style
+    // when the PlayerView is recreated. subtitleStyleApplied stays false
+    // until the user has actually chosen — stock rendering is then untouched
+    // (no style is the honest default, same law as the stored-rate arm).
+    private var subtitleStyleApplied = false
+    private var subtitleTextSizeFraction = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+    private var subtitleForegroundColor = Color.WHITE
+    private var subtitleWindowColor = Color.TRANSPARENT
+    private var subtitleEdgeType = SubtitleView.EDGE_TYPE_NONE
+    private var subtitleOffsetFraction = 0f
     // S-mobile-once-10b (finding mobile-once-010): selected audio rendition by
     // PER-TYPE ordinal index (the server's media_a{index}.m3u8 numbering — the
     // wire AudioTrack.index), or null for "no manual pick" (let Media3's
@@ -283,6 +297,9 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
             )
         }
         addView(playerView)
+        // S-mobile-once-14/14b: a recreated PlayerView re-adopts the stored
+        // appearance (no-op until the user has chosen one).
+        applySubtitleStyle()
     }
 
     private fun initializePlayer() {
@@ -385,6 +402,72 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         player?.prepare()
         if (position > 0) {
             player?.seekTo(position)
+        }
+    }
+
+    /**
+     * S-mobile-once-14/14b (finding phlix-mobile-once-032): apply the user's
+     * subtitle appearance — the Android arm of the setSubtitleStyle command
+     * (the labeled ANDROID_ONLY roster in src/native/types.ts says why iOS
+     * has no twin: AVPlayer's embedded WebVTT layer ships no public styling
+     * API). ONE dictionary arrives from JS: fontSizeFraction (text height as
+     * a fraction of the video view — already mapped from the picker enum),
+     * fontColor (#RRGGBB), backgroundMode (none|shadow|box), offsetFraction
+     * (vertical lift, fraction of view height). Embedded-stream styling is
+     * switched OFF deliberately: the user's choice outranks the VTT's own
+     * CSS — that IS the feature. Views-side re-clamps make a hand-crafted
+     * bridge payload untrusted input.
+     * E3-native: compile is CI-gated (Build Android), untested on device.
+     */
+    fun setSubtitleStyle(
+        fontSizeFraction: Double,
+        fontColor: String,
+        backgroundMode: String,
+        offsetFraction: Double,
+    ) {
+        subtitleTextSizeFraction = fontSizeFraction.toFloat().coerceIn(0.02f, 0.25f)
+        subtitleForegroundColor = try {
+            Color.parseColor(fontColor)
+        } catch (_: IllegalArgumentException) {
+            Color.WHITE
+        }
+        when (backgroundMode) {
+            "box" -> {
+                subtitleWindowColor = 0xB3000000.toInt() // 70% black window
+                subtitleEdgeType = SubtitleView.EDGE_TYPE_NONE
+            }
+            "shadow" -> {
+                subtitleWindowColor = Color.TRANSPARENT
+                subtitleEdgeType = SubtitleView.EDGE_TYPE_DROP_SHADOW
+            }
+            else -> {
+                subtitleWindowColor = Color.TRANSPARENT
+                subtitleEdgeType = SubtitleView.EDGE_TYPE_NONE
+            }
+        }
+        subtitleOffsetFraction = offsetFraction.toFloat().coerceIn(0f, 0.25f)
+        subtitleStyleApplied = true
+        applySubtitleStyle()
+    }
+
+    private fun applySubtitleStyle() {
+        if (!subtitleStyleApplied) return
+        val subtitleView = playerView?.subtitleView ?: return
+        val style = SubtitleView.Style().apply {
+            setApplyEmbeddedStyles(false)
+            setApplyEmbeddedFontSizes(false)
+            setFractionalTextSize(subtitleTextSizeFraction, false)
+            setForegroundColor(subtitleForegroundColor)
+            setWindowColor(subtitleWindowColor)
+            setEdgeType(subtitleEdgeType)
+        }
+        subtitleView.setStyle(style)
+        // The vertical offset rides translationY (plain View API — the
+        // subtitle layout owns its internal padding). Applied via post{} so
+        // the fraction resolves against the MEASURED height; height is 0
+        // before first layout, and the next style change or re-adopt fixes it.
+        subtitleView.post {
+            subtitleView.translationY = -subtitleOffsetFraction * subtitleView.height
         }
     }
 

@@ -10,6 +10,16 @@ import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors } from '../theme/tokens';
 import type { MobilePalette } from '../theme/serverTheme';
+import {
+  DEFAULT_SUBTITLE_APPEARANCE,
+  SUBTITLE_FONT_SIZE_VALUES,
+  SUBTITLE_BACKGROUND_MODES,
+  SUBTITLE_COLOR_RE,
+  SUBTITLE_OFFSET_MAX,
+  type SubtitleAppearanceFields,
+  type SubtitleBackgroundMode,
+  type SubtitleFontSize,
+} from '../native/types';
 
 interface SettingsState {
   // Playback settings
@@ -18,6 +28,16 @@ interface SettingsState {
   autoPlayNextEpisode: boolean;
   defaultSubtitleLanguage: string;
   defaultAudioLanguage: string;
+  // S-mobile-once-14 (finding phlix-mobile-once-032): subtitle APPEARANCE —
+  // device-local persisted style, forwarded to the live bridge arm
+  // (setSubtitleStyle, S-mobile-once-14b — Android; the honest iOS divergence
+  // is labeled in src/native/types.ts). Deliberately NOT server-mirrored
+  // like the two language fields above: the /users/me/settings wire carries
+  // no appearance keys, and inventing one breaches the contracts door.
+  subtitleFontSize: SubtitleFontSize;
+  subtitleFontColor: string;
+  subtitleBackgroundMode: SubtitleBackgroundMode;
+  subtitleOffset: number;
 
   // Download settings
   downloadQuality: string;
@@ -83,6 +103,13 @@ interface SettingsState {
   setAutoPlayNextEpisode: (autoplay: boolean) => void;
   setDefaultSubtitleLanguage: (language: string) => void;
   setDefaultAudioLanguage: (language: string) => void;
+  // S-mobile-once-14: the single write door for the appearance fields —
+  // patches a subset and persists through saveSettings itself. Awaitable
+  // (unlike the sync void siblings) because the bridge-forwarding lane and
+  // its tests must be able to observe the disk state.
+  setSubtitleAppearance: (
+    patch: Partial<Pick<SettingsState, SubtitleAppearanceFields>>,
+  ) => Promise<void>;
   setDownloadQuality: (quality: string) => void;
   setDownloadPath: (path: string) => void;
   setDownloadOverWifiOnly: (enabled: boolean) => void;
@@ -136,6 +163,34 @@ function sanitizeSettings(parsed: unknown): Partial<typeof defaultSettings> {
     if (key === 'theme' && !THEME_VALUES.includes(value as string)) {
       continue;
     }
+    // S-mobile-once-14: the appearance fields ride the same whitelist door
+    // as `theme` — enums are closed sets, colors are strict #RRGGBB, and the
+    // offset is a bounded finite number (generic typeof passes NaN/Infinity).
+    if (
+      key === 'subtitleFontSize' &&
+      !SUBTITLE_FONT_SIZE_VALUES.includes(value as string)
+    ) {
+      continue;
+    }
+    if (
+      key === 'subtitleBackgroundMode' &&
+      !(SUBTITLE_BACKGROUND_MODES as readonly string[]).includes(
+        value as string,
+      )
+    ) {
+      continue;
+    }
+    if (key === 'subtitleFontColor' && !SUBTITLE_COLOR_RE.test(value as string)) {
+      continue;
+    }
+    if (
+      key === 'subtitleOffset' &&
+      (!Number.isFinite(value as number) ||
+        (value as number) < 0 ||
+        (value as number) > SUBTITLE_OFFSET_MAX)
+    ) {
+      continue;
+    }
     safe[key] = value;
   }
   return safe as Partial<typeof defaultSettings>;
@@ -147,6 +202,12 @@ const defaultSettings = {
   autoPlayNextEpisode: true,
   defaultSubtitleLanguage: 'en',
   defaultAudioLanguage: 'en',
+  // S-mobile-once-14: subtitle appearance slots (device-local; the sanitize
+  // door whitelists enums/hex/bounded number, M-MOBILE-31 doctrine).
+  subtitleFontSize: DEFAULT_SUBTITLE_APPEARANCE.subtitleFontSize,
+  subtitleFontColor: DEFAULT_SUBTITLE_APPEARANCE.subtitleFontColor,
+  subtitleBackgroundMode: DEFAULT_SUBTITLE_APPEARANCE.subtitleBackgroundMode,
+  subtitleOffset: DEFAULT_SUBTITLE_APPEARANCE.subtitleOffset,
   downloadQuality: 'high',
   // The former "Download over Wi-Fi only" key was REMOVED here (review
   // mobile__casualgamer #1, MAJORS queue M-MOBILE-01): zero consumers in the
@@ -202,6 +263,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setDefaultAudioLanguage: (language) => {
     set({ defaultAudioLanguage: language });
     get().saveSettings();
+  },
+  // S-mobile-once-14: the single appearance write door — patch a subset,
+  // persist through the shared saveSettings path, surface persist failures
+  // exactly like every other setter does (S-data-04 error slot).
+  setSubtitleAppearance: async (patch) => {
+    set({ ...patch });
+    await get().saveSettings();
   },
   setDownloadQuality: (quality) => {
     set({ downloadQuality: quality });
@@ -281,6 +349,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         autoPlayNextEpisode: state.autoPlayNextEpisode,
         defaultSubtitleLanguage: state.defaultSubtitleLanguage,
         defaultAudioLanguage: state.defaultAudioLanguage,
+        // S-mobile-once-14: appearance fields are explicit persisted keys —
+        // the saveSettings field list is the write door (see the S-data-04
+        // docblock above: never a blob-wide spread).
+        subtitleFontSize: state.subtitleFontSize,
+        subtitleFontColor: state.subtitleFontColor,
+        subtitleBackgroundMode: state.subtitleBackgroundMode,
+        subtitleOffset: state.subtitleOffset,
         downloadQuality: state.downloadQuality,
         downloadOverWifiOnly: state.downloadOverWifiOnly,
         downloadPath: state.downloadPath,

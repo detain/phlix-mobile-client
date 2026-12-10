@@ -32,6 +32,13 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Added — subtitle appearance controls: size/color/background/position persisted and forwarded via a setSubtitleStyle bridge command (S-mobile-once-14, S-mobile-once-14b) — 2026-12-11
+
+- The finding convicted the whole surface as MISSING: zero `setSubtitleStyle` (or any appearance knob) anywhere in the store, Settings, PlayerScreen, the typed bridge or either native. The plan's own device-verification carve-out stands (rendered look is device-only); every leg that CI can reach is real and pinned.
+- `src/native/types.ts` gains the shared appearance vocabulary (size ladder with the Android `textHeightFraction` mapping, color roster, background modes, offset roster, `DEFAULT_SUBTITLE_APPEARANCE`) and the `setSubtitleStyle` command name. Android's `PhlixPlayerView` lands the arm for real — `SubtitleView.Style` with embedded-styles OFF, fractional text size, foreground color, window-color box, drop-shadow edge, and a height-proportional translation for the offset; the manager's `receiveCommand` parses the four-field payload.
+- iOS divergence is LABELED, not faked: AVPlayer renders embedded HLS WebVTT with no public styling API (the only lever, `AVTextStyleSettings`, is private/forbidden), so `setSubtitleStyle` joins a new honest `PHLIX_PLAYER_ANDROID_ONLY_COMMANDS` roster (mirror of the existing iOS-only mechanism) and `PlayerScreen.forwardSubtitleStyle` dispatches only on Android — no silently dropped command, no theater arm. `NativeAudioSelectionBoundary.test.ts` was re-anchored red-first to derive the roster from the real managers.
+- `useSettingsStore`: four device-local fields (`subtitleFontSize`/`subtitleFontColor`/`subtitleBackgroundMode`/`subtitleOffset`) with whitelist sanitize arms, a `setSubtitleAppearance` partial-patch door, and save/restore in the settings blob. `SettingsScreen` gains the Subtitle appearance section — four sheets reusing the language sheet's shape; `PlayerScreen` re-forwards the persisted style whenever it changes.
+
 ### Fixed — stale pin narration swept: the last `#v0.1.5` literal outside the verbatim-history CHANGELOG removed (S-data-31 completion) — 2026-12-10
 
 - The carrier `12dc7afe` swept four of the step's five file tokens but the audit's grep-gate leg still failed at HEAD: `src/__tests__/syncplay/SyncPlayService.test.ts` narrated the frozen `#v0.1.5` pin in literal (current pin is the v0.1.8 era). The comment is restamped to era-narration form (no `#` literal), matching the `syncplayErrors.ts` house style for historical pins; zero behavior change, `#v0.1.5`/`#v0.5.3` census outside CHANGELOG now measures zero.

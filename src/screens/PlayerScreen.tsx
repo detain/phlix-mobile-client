@@ -77,6 +77,8 @@ import {
   ASPECT_MODE_LABELS,
   PHLIX_PLAYER_COMMANDS,
   PHLIX_PLAYER_PENDING_COMMANDS,
+  SUBTITLE_FONT_SIZE_OPTIONS,
+  SUBTITLE_OFFSET_MAX,
 } from '../native/types';
 import {
   syncPlayService,
@@ -693,6 +695,43 @@ const PlayerScreen: React.FC = () => {
     dispatchPlayerCommand(playerRef, 'setPlaybackRate', [clamped]);
     setShowSpeedMenu(false);
   }, []);
+
+  // ── S-mobile-once-14/14b (finding phlix-mobile-once-032): subtitle
+  // appearance forwarding. The store owns persistence; this seam owns the
+  // bridge. The Android view stores the style and re-adopts it across a
+  // PlayerView recreation (PhlixPlayerView.kt applySubtitleStyle), so ONE
+  // forward per change is the whole contract — no ready-event re-arm needed
+  // (unlike the rate arm, which rides the player INSTANCE, not the view).
+  const subtitleFontSize = useSettingsStore((state) => state.subtitleFontSize);
+  const subtitleFontColor = useSettingsStore((state) => state.subtitleFontColor);
+  const subtitleBackgroundMode = useSettingsStore(
+    (state) => state.subtitleBackgroundMode,
+  );
+  const subtitleOffset = useSettingsStore((state) => state.subtitleOffset);
+  const forwardSubtitleStyle = useCallback(() => {
+    // The command is the labeled ANDROID_ONLY roster in native/types.ts —
+    // dispatching it on iOS would be the silently-dropped class the pending
+    // law exists to prevent, so this guard is load-bearing (the tripwire
+    // pins the guarded shape).
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const matched = SUBTITLE_FONT_SIZE_OPTIONS.find(
+      (option) => option.value === subtitleFontSize,
+    );
+    dispatchPlayerCommand(playerRef, 'setSubtitleStyle', [
+      {
+        fontSizeFraction: matched?.textHeightFraction ?? 0.0533,
+        fontColor: subtitleFontColor,
+        backgroundMode: subtitleBackgroundMode,
+        offsetFraction: Math.max(0, Math.min(SUBTITLE_OFFSET_MAX, subtitleOffset)),
+      },
+    ]);
+  }, [subtitleFontSize, subtitleFontColor, subtitleBackgroundMode, subtitleOffset]);
+
+  useEffect(() => {
+    forwardSubtitleStyle();
+  }, [forwardSubtitleStyle]);
 
   // ── S-mobile-once-55 (finding phlix-mobile-once-056): slide gestures +
   // aspect selector ──────────────────────────────────────────────────────────

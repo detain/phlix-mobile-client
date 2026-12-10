@@ -65,6 +65,7 @@ import {
   PHLIX_PLAYER_PENDING_COMMANDS,
   PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS,
   PHLIX_PLAYER_IOS_ONLY_COMMANDS,
+  PHLIX_PLAYER_ANDROID_ONLY_COMMANDS,
 } from '../../native/types';
 
 const IOS_MANAGER = path.join(
@@ -242,6 +243,10 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(src).toMatch(/func setVideoGravity\(_ mode: String\)/);
     expect(src).toMatch(/case "fill": return \.resizeAspectFill/);
     expect(src).toMatch(/case "stretch": return \.resize/);
+    // S-mobile-once-14/14b honest-divergence note: the iOS side documents WHY
+    // setSubtitleStyle is the labeled Android-only command (AVPlayer's own
+    // WebVTT renderer exposes no public styling API).
+    expect(src).toMatch(/no public styling API/);
 
     // Android-only API tokens must not leak into the iOS side (the two
     // platforms share the command NAME, not the mechanism).
@@ -257,7 +262,7 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity|startPiP|stopPiP', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity|startPiP|stopPiP|setSubtitleStyle', () => {
     const android = androidCommandNames();
     expect(android).toEqual([
       'pause',
@@ -267,6 +272,10 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
       'setBrightness',
       'setMuted',
       'setPlaybackRate',
+      // S-mobile-once-14/14b: subtitle appearance — LIVE on the Android
+      // bridge only (Media3 SubtitleView.Style); the labeled divergence is
+      // pinned by the ANDROID_ONLY roster test below.
+      'setSubtitleStyle',
       'setVideoGravity',
       'setVolume',
       // S-mobile-once-13 (finding mobile-once-031): the PiP pair graduated —
@@ -278,16 +287,28 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(android.filter((c) => AUDIO_SELECTION_RE.test(c))).toEqual(['setAudioTrack']);
   });
 
-  it('iOS and Android command names are UNIFIED — the sets fully coincide (S-native-01, S-mobile-once-13)', () => {
+  it('iOS and Android command names are UNIFIED except the labeled ANDROID_ONLY roster (S-native-01, S-mobile-once-13, S-mobile-once-14)', () => {
     const ios = iosCommandNames();
     const android = androidCommandNames();
-    // Every Android command exists on iOS under the SAME name — the old
-    // updateVolume/updateMuted drift is the defect this pins shut.
+    const androidOnly: string[] = [...PHLIX_PLAYER_ANDROID_ONLY_COMMANDS];
+    // Every Android command exists on iOS under the SAME name OR is honestly
+    // labeled Android-only. The old updateVolume/updateMuted drift is the
+    // defect this pins shut; the pre-14 shape of this law (strict contain)
+    // gained its mirror roster when setSubtitleStyle landed Android-only
+    // (iOS AVPlayer exposes no public subtitle-styling API — see the roster
+    // docblock in src/native/types.ts).
     for (const command of android) {
-      expect(ios).toContain(command);
+      expect(ios.includes(command) || androidOnly.includes(command)).toBe(true);
     }
+    // The labeled roster is EXACTLY the Android-side extras — a name that
+    // later graduates onto iOS without being retired from the roster reddens
+    // this, mirroring how the IOS_ONLY list guards the other direction.
+    expect(sortedUnique(android.filter((c) => !ios.includes(c)))).toEqual(
+      sortedUnique(androidOnly),
+    );
     // S-mobile-once-13: the PiP pair's Android arms landed (finding
-    // mobile-once-031), so there are NO iOS extras left — the sets coincide.
+    // mobile-once-031), so there are still NO iOS extras — that half of the
+    // sets coincides.
     expect(ios.filter((c) => !android.includes(c)).sort()).toEqual([]);
   });
 
@@ -343,6 +364,12 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect([...PHLIX_PLAYER_IOS_ONLY_COMMANDS].sort()).toEqual(
       iosCommandNames().filter((c) => !androidCommandNames().includes(c)).sort(),
     );
+    // S-mobile-once-14/14b: the mirror roster — Android-only names are
+    // derived from the real managers too, never hand-maintained.
+    expect([...PHLIX_PLAYER_ANDROID_ONLY_COMMANDS].sort()).toEqual(
+      androidCommandNames().filter((c) => !iosCommandNames().includes(c)).sort(),
+    );
+    expect(PHLIX_PLAYER_ANDROID_ONLY_COMMANDS).toContain('setSubtitleStyle');
 
     // Graduated law (inverts the pre-10b pending-only rule): every
     // audio-selection-ish declared name must be LIVE on BOTH bridges and
@@ -377,6 +404,21 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     // The subtitle side-load is the OBSERVABLE arm — it must exist, else this
     // file's premise silently changed under S407.
     expect(src).toMatch(/setSubtitleUrl/);
+    // S-mobile-once-14/14b: the subtitle-appearance arm is REAL — a stored
+    // payload, Media3 Style application with embedded styling turned OFF (the
+    // user's choice outranks the stream's own VTT CSS), and a stored-style
+    // re-adopt when the PlayerView is recreated.
+    expect(src).toMatch(/fun setSubtitleStyle\(/);
+    expect(src).toMatch(/SubtitleView\.Style\(\)/);
+    expect(src).toMatch(/setApplyEmbeddedStyles\(false\)/);
+    expect(src).toMatch(/setApplyEmbeddedFontSizes\(false\)/);
+    expect(src).toMatch(/setFractionalTextSize\(/);
+    expect(src).toMatch(/setForegroundColor\(/);
+    expect(src).toMatch(/setWindowColor\(/);
+    expect(src).toMatch(/setEdgeType\(/);
+    expect(src).toMatch(/translationY = /);
+    expect(src).toMatch(/applySubtitleStyle\(\)/);
+    expect(src).toMatch(/subtitleStyleApplied/);
   });
 
   it('PlayerScreen dispatches ONLY live bridge commands and drives the graduated audio switch by ordinal', () => {
@@ -417,6 +459,18 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
       /dispatchStagedPlayerCommand\(\s*playerRef,\s*PHLIX_PLAYER_COMMANDS\.setVideoGravity,/,
     );
     expect(screenSrc).not.toMatch(/dispatchPlayerCommand\([^,]+,\s*'set(Brightness|VideoGravity)'/);
+    // S-mobile-once-14/14b: the appearance forward rides the ANDROID_ONLY
+    // command, so the call-site MUST sit behind a Platform guard — an iOS
+    // dispatch of an Android-only name would be the silently-dropped failure
+    // mode the pending law exists to prevent. Pin the guarded shape: the
+    // helper returns on non-Android before the raw dispatch, and the payload
+    // carries the four appearance fields by their bridge names.
+    expect(screenSrc).toMatch(
+      /const forwardSubtitleStyle[\s\S]{0,500}if \(Platform\.OS !== 'android'\) \{[\s\S]{0,200}return;[\s\S]{0,400}dispatchPlayerCommand\(playerRef, 'setSubtitleStyle', \[/,
+    );
+    expect(screenSrc).toMatch(/fontSizeFraction/);
+    expect(screenSrc).toMatch(/offsetFraction/);
+    expect(screenSrc).toMatch(/backgroundMode/);
     // The switch rides the ORDINAL join key (wire `index` — the value the
     // server's media_a{index}.m3u8 rendition numbering speaks), never the
     // DB-uuid `id` the manifest never contains.

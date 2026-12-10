@@ -117,6 +117,23 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setVideoGravity(args.getString(0) ?: "")
                 }
             }
+            // S-mobile-once-14/14b (finding phlix-mobile-once-032): subtitle
+            // appearance — the ANDROID_ONLY arm (the iOS manager has NO
+            // twin by honest design; see PHLIX_PLAYER_ANDROID_ONLY_COMMANDS
+            // in src/native/types.ts). Single dictionary payload:
+            // {fontSizeFraction, fontColor, backgroundMode, offsetFraction};
+            // the view re-clamps everything (bridge input is untrusted).
+            "setSubtitleStyle" -> {
+                val style = if (args != null && args.size() > 0) args.getMap(0) else null
+                if (style != null) {
+                    view.setSubtitleStyle(
+                        style.getDouble("fontSizeFraction"),
+                        style.getString("fontColor") ?: "#FFFFFF",
+                        style.getString("backgroundMode") ?: "none",
+                        style.getDouble("offsetFraction"),
+                    )
+                }
+            }
             // S-mobile-once-13 (finding mobile-once-031): PiP arms — iOS
             // PhlixPlayerViewManager.m startPiP/stopPiP parity (no args cross
             // the bridge; the view resolves the activity itself). Declared

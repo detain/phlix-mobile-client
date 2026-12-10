@@ -24,6 +24,16 @@ import { SafeContainer } from '../components/layout';
 import ModalSheet from '../components/ui/ModalSheet'; // MW-116
 import { useAuthStore } from '../stores/useAuthStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
+// S-mobile-once-14 (finding phlix-mobile-once-032): the appearance vocabulary
+// is the shared single source (store sanitize door + bridge payload).
+import {
+  SUBTITLE_FONT_SIZE_OPTIONS,
+  SUBTITLE_COLOR_OPTIONS,
+  SUBTITLE_OFFSET_OPTIONS,
+  SUBTITLE_BACKGROUND_MODES,
+  type SubtitleBackgroundMode,
+  type SubtitleFontSize,
+} from '../native/types';
 import { useHubStore } from '../store/hubStore';
 import { useShallow } from 'zustand/react/shallow';
 import { apiErrorMessage } from '../api/client';
@@ -104,6 +114,11 @@ const SettingsScreen: React.FC = () => {
     setDefaultAudioLanguage,
     defaultSubtitleLanguage,
     setDefaultSubtitleLanguage,
+    subtitleFontSize,
+    subtitleFontColor,
+    subtitleBackgroundMode,
+    subtitleOffset,
+    setSubtitleAppearance,
     serverTheme,
     serverThemeNote,
     setServerThemeState,
@@ -127,6 +142,11 @@ const SettingsScreen: React.FC = () => {
       setDefaultAudioLanguage: state.setDefaultAudioLanguage,
       defaultSubtitleLanguage: state.defaultSubtitleLanguage,
       setDefaultSubtitleLanguage: state.setDefaultSubtitleLanguage,
+      subtitleFontSize: state.subtitleFontSize,
+      subtitleFontColor: state.subtitleFontColor,
+      subtitleBackgroundMode: state.subtitleBackgroundMode,
+      subtitleOffset: state.subtitleOffset,
+      setSubtitleAppearance: state.setSubtitleAppearance,
       serverTheme: state.serverTheme,
       serverThemeNote: state.serverThemeNote,
       setServerThemeState: state.setServerThemeState,
@@ -191,6 +211,11 @@ const SettingsScreen: React.FC = () => {
   const [showAudioLanguagePicker, setShowAudioLanguagePicker] = useState(false);
   const [showSubtitleLanguagePicker, setShowSubtitleLanguagePicker] =
     useState(false);
+  // S-mobile-once-14 (finding phlix-mobile-once-032): which subtitle-appearance
+  // sheet is open (null = none). Size/color/background/offset pickers.
+  const [subtitleAppearancePicker, setSubtitleAppearancePicker] = useState<
+    'size' | 'color' | 'background' | 'offset' | null
+  >(null);
   // S-mobile-once-38: theme picker sheet + the theme gallery backing its
   // labels and plugin options.
   const [showThemePicker, setShowThemePicker] = useState(false);
@@ -602,6 +627,131 @@ const SettingsScreen: React.FC = () => {
                 <TouchableOpacity
                   style={styles.hubCancelButton}
                   accessibilityLabel={`language-${kind}-cancel`}
+                  onPress={hide}
+                >
+                  <Text style={styles.hubCancelButtonText}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </ModalSheet>
+          </TouchableOpacity>
+        )}
+      </Modal>
+    );
+  };
+
+  // S-mobile-once-14 (finding phlix-mobile-once-032): the four subtitle-
+  // appearance sheets reuse the language sheet's shape. Every write goes
+  // through the store's single door (persist + sanitize); PlayerScreen
+  // forwards the persisted style to the Android setSubtitleStyle bridge arm.
+  // On iOS the sheet still persists the choice, but rendered subtitles
+  // follow AVPlayer's embedded/system styling (no public styling API) — the
+  // divergence is labeled in PHLIX_PLAYER_ANDROID_ONLY_COMMANDS, not hidden.
+  const BACKGROUND_MODE_LABELS: Record<SubtitleBackgroundMode, string> = {
+    none: 'None',
+    shadow: 'Shadow',
+    box: 'Box',
+  };
+
+  const renderAppearancePicker = (
+    kind: 'size' | 'color' | 'background' | 'offset',
+    visible: boolean,
+    hide: () => void
+  ) => {
+    const options =
+      kind === 'size'
+        ? SUBTITLE_FONT_SIZE_OPTIONS.map((option) => ({
+            value: option.value,
+            label: option.label,
+          }))
+        : kind === 'color'
+          ? SUBTITLE_COLOR_OPTIONS.map((option) => ({
+              value: option.value,
+              label: option.label,
+            }))
+          : kind === 'background'
+            ? SUBTITLE_BACKGROUND_MODES.map((mode) => ({
+                value: mode,
+                label: BACKGROUND_MODE_LABELS[mode],
+              }))
+            : SUBTITLE_OFFSET_OPTIONS.map((option) => ({
+                value: String(option.value),
+                label: option.label,
+              }));
+    const current =
+      kind === 'size'
+        ? subtitleFontSize
+        : kind === 'color'
+          ? subtitleFontColor
+          : kind === 'background'
+            ? subtitleBackgroundMode
+            : String(subtitleOffset);
+    const title =
+      kind === 'size'
+        ? 'Subtitle size'
+        : kind === 'color'
+          ? 'Subtitle color'
+          : kind === 'background'
+            ? 'Subtitle background'
+            : 'Subtitle position';
+    const applyAppearance = (value: string) => {
+      if (kind === 'size') {
+        setSubtitleAppearance({ subtitleFontSize: value as SubtitleFontSize });
+      } else if (kind === 'color') {
+        setSubtitleAppearance({ subtitleFontColor: value });
+      } else if (kind === 'background') {
+        setSubtitleAppearance({
+          subtitleBackgroundMode: value as SubtitleBackgroundMode,
+        });
+      } else {
+        setSubtitleAppearance({ subtitleOffset: Number(value) });
+      }
+      hide();
+    };
+    return (
+      <Modal
+        visible={visible}
+        transparent
+        animationType="fade"
+        onRequestClose={hide}
+      >
+        {visible && (
+          <TouchableOpacity
+            style={styles.modalOverlay}
+            activeOpacity={1}
+            onPress={hide}
+          >
+            <ModalSheet>
+              <View
+                style={styles.hubSignInModal}
+                onStartShouldSetResponder={() => true}
+              >
+                <Text style={styles.hubSignInTitle}>{title}</Text>
+                {options.map((option) => (
+                  <TouchableOpacity
+                    key={option.value}
+                    style={styles.qualityOptionRow}
+                    accessibilityLabel={`appearance-${kind}-${option.value}`}
+                    onPress={() => {
+                      applyAppearance(option.value);
+                      hide();
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.qualityOptionText,
+                        option.value === current && styles.qualityOptionActive,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                    {option.value === current && (
+                      <Text style={styles.qualityOptionActive}>✓</Text>
+                    )}
+                  </TouchableOpacity>
+                ))}
+                <TouchableOpacity
+                  style={styles.hubCancelButton}
+                  accessibilityLabel={`appearance-${kind}-cancel`}
                   onPress={hide}
                 >
                   <Text style={styles.hubCancelButtonText}>Cancel</Text>
@@ -1091,6 +1241,68 @@ const SettingsScreen: React.FC = () => {
           </View>
         )}
 
+        {/* S-mobile-once-14 (finding phlix-mobile-once-032): Subtitle
+            appearance — device-local knobs (NOT user-gated: nothing here
+            touches the server; the values persist in the settings store and
+            PlayerScreen forwards them to the bridge). On Android the style
+            reaches the renderer via the setSubtitleStyle command; on iOS
+            rendered subtitles follow AVPlayer's embedded/system styling
+            (no public styling API) — the divergence is labeled in
+            PHLIX_PLAYER_ANDROID_ONLY_COMMANDS, not hidden. */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Subtitle appearance
+          </Text>
+          <View style={styles.card}>
+            {renderSettingRow(
+              'Subtitle size',
+              <View style={styles.activeServerInfo}>
+                <Text style={styles.activeServerName}>
+                  {SUBTITLE_FONT_SIZE_OPTIONS.find(
+                    (option) => option.value === subtitleFontSize
+                  )?.label ?? subtitleFontSize}
+                </Text>
+                <Text style={styles.chevron}>›</Text>
+              </View>,
+              () => setSubtitleAppearancePicker('size')
+            )}
+            {renderSettingRow(
+              'Subtitle color',
+              <View style={styles.activeServerInfo}>
+                <Text style={styles.activeServerName}>
+                  {SUBTITLE_COLOR_OPTIONS.find(
+                    (option) => option.value === subtitleFontColor
+                  )?.label ?? subtitleFontColor}
+                </Text>
+                <Text style={styles.chevron}>›</Text>
+              </View>,
+              () => setSubtitleAppearancePicker('color')
+            )}
+            {renderSettingRow(
+              'Subtitle background',
+              <View style={styles.activeServerInfo}>
+                <Text style={styles.activeServerName}>
+                  {BACKGROUND_MODE_LABELS[subtitleBackgroundMode]}
+                </Text>
+                <Text style={styles.chevron}>›</Text>
+              </View>,
+              () => setSubtitleAppearancePicker('background')
+            )}
+            {renderSettingRow(
+              'Subtitle position',
+              <View style={styles.activeServerInfo}>
+                <Text style={styles.activeServerName}>
+                  {SUBTITLE_OFFSET_OPTIONS.find(
+                    (option) => option.value === subtitleOffset
+                  )?.label ?? 'Custom'}
+                </Text>
+                <Text style={styles.chevron}>›</Text>
+              </View>,
+              () => setSubtitleAppearancePicker('offset')
+            )}
+          </View>
+        </View>
+
         {/* Downloads Section — M3 (deferred lane). The ORIGINAL era of this
             row was theater (M-MOBILE-01: no network API existed to read);
             with netinfo in the lock the gate is real — DownloadService holds
@@ -1371,6 +1583,28 @@ const SettingsScreen: React.FC = () => {
         'subtitle',
         showSubtitleLanguagePicker,
         () => setShowSubtitleLanguagePicker(false)
+      )}
+
+      {/* S-mobile-once-14: the four subtitle-appearance sheets. */}
+      {renderAppearancePicker(
+        'size',
+        subtitleAppearancePicker === 'size',
+        () => setSubtitleAppearancePicker(null)
+      )}
+      {renderAppearancePicker(
+        'color',
+        subtitleAppearancePicker === 'color',
+        () => setSubtitleAppearancePicker(null)
+      )}
+      {renderAppearancePicker(
+        'background',
+        subtitleAppearancePicker === 'background',
+        () => setSubtitleAppearancePicker(null)
+      )}
+      {renderAppearancePicker(
+        'offset',
+        subtitleAppearancePicker === 'offset',
+        () => setSubtitleAppearancePicker(null)
       )}
 
       {/* S-mobile-once-38: theme picker sheet — same shape as the language
