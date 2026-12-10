@@ -32,6 +32,12 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — docPins gate shorthand coverage + anti-vacuity probe (S-mobile-once-18 follow-on, r1 review) — 2026-12-11
+
+- The r1 review convicted the gate with a plant: a stale `@phlix/syncplay#v0.1.7` claim written into CLAUDE.md LEFT THE GATE GREEN, because GITHUB_PIN_RE scanned only the `github:detain/phlix-…#ref` literal form while the docs also carry shorthand `@phlix/<pkg>#<ref>` claims (CLAUDE.md:45's live `@phlix/syncplay#v0.1.8` clause). The header comment that claimed the shorthand form was covered was corrected to state what the regex then proved.
+- A second regex matching `@phlix/<pkg>#<ref>` shorthand claims (ref must start with a digit, which keeps non-version fragments like `#main` out of reach, matching the github-arm scope) + a shared pure scanner (`scanDocPinClaims`, messages canonicalized to the v-prefixed ref so both claim forms report identically) now cover both forms on all four managed surfaces.
+- Anti-vacuity probe added to the same suite: a planted stale shorthand pin in an in-memory copy of the real doc convicts exactly (v-form, no-v-form, and unknown-package datasets) while the control scan of the real CLAUDE.md stays clean — the gate can no longer pass vacuously. Docs themselves untouched (the single live shorthand claim is current and passes); jest 6/6 RC=0, tsc RC=0, eslint RC=0.
+
 ### Changed — vendored route manifest advanced to contracts regen #42 (436 tuples @ server 90b1dd4b) (S-mobile-once-58) — 2026-12-11
 
 - `src/api/test/server-route-manifest.json` re-vendored byte-for-byte from phlix-contracts master `febbeac` dist (md5 `8c1bc531…`, regen #42 @ serverSha `90b1dd4b…`: Application 395 / WebPortal 43 / shared 2). The prior vendored era (`413765b6`, 418 tuples, 2026-11-11 lag cure) had never moved despite three contracts regens; the step convicted that stagnation.
