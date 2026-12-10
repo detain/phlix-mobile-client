@@ -186,7 +186,11 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // C17 (review mobile__gameux): +1 = the completeSession POST /sessions/{id}/complete
   // site (watch finalize / history feed); manifest tuple check passes on it.
   'src/api/PlaybackManager.ts': 6,
-  'src/api/ProfileManager.ts': 7,
+  // 7 → 9 (+2) 2026-12-03 S-mobile-once-09: profile switching made real —
+  // POST /profiles/{id}/pin/verify + POST /profiles/{id}/switch call sites.
+  // Both tuples were already vendored in the server manifest (the tuple-exact
+  // leg above passes); only the coverage census moved.
+  'src/api/ProfileManager.ts': 9,
   // m11 (review mobile__asphp Minor 11): 4→3 — the dead REST leaveRoom was
   // deleted (the WS lane's leaveGroup is the live path; both shared one
   // server-side member map per S289, so the REST twin was pure drift-trap).

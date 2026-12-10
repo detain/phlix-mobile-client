@@ -110,6 +110,56 @@ describe('ProfileManager (self-service /profiles lane)', () => {
     expect(mockedClient.delete).toHaveBeenCalledWith('/profiles/p1/pin');
   });
 
+  // S-mobile-once-09 (phlix-mobile-once-009): the two legs that make profile
+  // switching REAL. Both paths exist in server-route-manifest.json already;
+  // these pins keep the wire shape honest (the routeManifest gate proves the
+  // call sites consume manifest tuples, not invented routes).
+
+  it('verifyPin POSTs /profiles/{id}/pin/verify with { pin } and reads the server verdict', async () => {
+    mockedClient.post.mockResolvedValue({ verified: true });
+
+    await expect(profileManager.verifyPin('p1', '1234')).resolves.toBe(true);
+
+    expect(mockedClient.post).toHaveBeenCalledWith('/profiles/p1/pin/verify', {
+      pin: '1234',
+    });
+  });
+
+  it('verifyPin returns false only when the server says verified is not true', async () => {
+    // Defensive: the 200 arm emits {verified:true}; any other body must NOT
+    // be coerced into a pass (no truthiness guessing at the gate).
+    mockedClient.post.mockResolvedValue({ verified: false });
+
+    await expect(profileManager.verifyPin('p1', '0000')).resolves.toBe(false);
+  });
+
+  it('verifyPin propagates the server refusal (403/409/429) untouched', async () => {
+    // The store's catch arm renders the code-first copy; the manager must
+    // not swallow the failure into a boolean.
+    mockedClient.post.mockRejectedValue(
+      new Error('profile.pin_mismatch')
+    );
+
+    await expect(profileManager.verifyPin('p1', '0000')).rejects.toThrow(
+      'profile.pin_mismatch'
+    );
+  });
+
+  it('switchProfile POSTs /profiles/{id}/switch and hands back the scoped envelope', async () => {
+    const envelope = {
+      access_token: 'access-kid',
+      refresh_token: 'refresh-kid',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      profile_id: 'p2',
+    };
+    mockedClient.post.mockResolvedValue(envelope);
+
+    await expect(profileManager.switchProfile('p2')).resolves.toEqual(envelope);
+
+    expect(mockedClient.post).toHaveBeenCalledWith('/profiles/p2/switch');
+  });
+
   it('never puts an admin path or a userId segment on the wire', async () => {
     // The M-MOBILE-07 law: this manager is the SELF-SERVICE lane. A regression
     // back to `/admin/...` (or a `{userId}` path) re-gates family management

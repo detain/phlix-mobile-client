@@ -11,13 +11,21 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileManager } from '../api/ProfileManager';
 // S-data-21 (phlix-mobile-data-006): error slots go through the code-first
 // apiErrorMessage choke point (MW-022 law), never raw Error.message passthrough.
-import { apiErrorMessage } from '../api/client';
+// S-mobile-once-09 adds getApiBaseUrl: the profile-switch token pair is
+// re-vaulted under the SAME host pin storeTokens has always used.
+import { apiErrorMessage, getApiBaseUrl } from '../api/client';
+// S-mobile-once-09: selecting a profile now CONSUMES the scoped credentials
+// POST /profiles/{id}/switch mints, written through the same vault seam
+// (SecureStorage.storeTokens → keychain/keystore) AuthManager.saveCredentials uses.
+import { secureStorage } from '../services/SecureStorage';
 import type { Profile, CreateProfileInput, UpdateProfileInput } from '../types/profile';
 
 interface ProfileState {
   profiles: Profile[];
   activeProfile: Profile | null;
-  /** Persisted id of the last-selected profile; rehydrated on `loadProfiles`. */
+  /** Last-selected profile id (disk-pinned mirror of `activeProfile.id`).
+   * On `loadProfiles` it rehydrates only as a FALLBACK behind the server's
+   * `is_active` row — see the MOB-38 ordering note there (S-mobile-once-09). */
   activeProfileId: string | null;
   isLoading: boolean;
   error: string | null;
@@ -31,15 +39,31 @@ interface ProfileState {
   deleteProfile: (id: string) => Promise<void>;
   setPin: (id: string, pin: string) => Promise<void>;
   clearPin: (id: string) => Promise<void>;
-  selectProfile: (profile: Profile) => void;
+  /**
+   * S-mobile-once-09: selecting is now a REAL switch. The store first calls
+   * `POST /profiles/{id}/switch`; the scoped token pair it returns is written
+   * to the vault BEFORE the in-memory selection flips, so a rejected switch
+   * leaves the previous profile fully in force. There is no local-only
+   * selection path anymore.
+   */
+  selectProfile: (profile: Profile) => Promise<void>;
+  /**
+   * Server-side PIN check for the PIN-gate flow (S-mobile-once-09): returns
+   * true only when `POST /profiles/{id}/pin/verify` says `verified:true`.
+   * A wrong/absent PIN or a rate-limit comes back false with the reason
+   * mirrored into `error` (code-first copy via apiErrorMessage).
+   */
+  verifyPin: (profileId: string, pin: string) => Promise<boolean>;
   clearActiveProfile: () => void;
   /**
    * Drop the loaded profiles and the active selection (M-MOBILE-18): profile
    * rows AND their ids are minted by the CURRENT server, so a hub server
    * switch invalidates this whole view. The persisted `phlix_active_profile_id`
    * stays on disk — it is the user's remembered choice; `loadProfiles`
-   * rehydrates it only when a NEW-server profile actually carries that id
-   * (`.find() ?? null`), so a foreign id can never activate anything.
+   * consults it only as a FALLBACK behind the server's own `is_active` row
+   * (S-mobile-once-09 MOB-38 law), and only when a NEW-server profile actually
+   * carries that id (`.find() ?? null`), so a foreign id can never activate
+   * anything.
    */
   reset: () => void;
 }
@@ -71,10 +95,19 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
     try {
       const profiles = await profileManager.listProfiles();
 
-      // Rehydrate the active profile from the persisted id if not already set.
+      // S-mobile-once-09 (MOB-38): the server's `is_active` row is the
+      // account's real scoped profile — switch/creation set it server-side and
+      // a freshly-minted login token carries it in its claim, so the
+      // CONTENT FILTER follows `is_active`, not the disk pin. The persisted id
+      // stays the fallback for the multi-device case where this client
+      // selected after another device switched (the pin remembers where the
+      // bearer token still verifies; the filter follows the server either
+      // way). The pin must therefore never out-vote the server truth.
       const persistedId = get().activeProfileId ?? (await AsyncStorage.getItem(ACTIVE_PROFILE_KEY));
+      const serverActive = profiles.find((p) => p.is_active) ?? null;
       const activeProfile =
         get().activeProfile ??
+        serverActive ??
         (persistedId ? profiles.find((p) => p.id === persistedId) ?? null : null);
 
       set({
@@ -168,12 +201,36 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
     }
   },
 
-  selectProfile: (profile: Profile) => {
-    // MOB-2/MOB-3: local display selection only — NOT a security boundary.
-    // The PIN prompt is a courtesy lock; no real-PIN flow until server
-    // per-profile scoping (POST /profiles/{id}/switch) lands.
-    persistActiveProfileId(profile.id);
-    set({ activeProfile: profile, activeProfileId: profile.id });
+  selectProfile: async (profile: Profile) => {
+    // S-mobile-once-09: this is the switch — no longer a local display pick.
+    // The server re-mints the auth pair scoped to the target profile; the
+    // pair goes into the vault (same host-pinned seam AuthManager uses)
+    // BEFORE the selection state flips, so a refused switch (404/403 — e.g.
+    // the profile vanished server-side) keeps the previous profile fully in
+    // force and the UI shows the reason instead of a silently cosmetic pick.
+    set({ error: null });
+    try {
+      const scoped = await profileManager.switchProfile(profile.id);
+      await secureStorage.storeTokens(scoped.access_token, scoped.refresh_token, getApiBaseUrl());
+      persistActiveProfileId(profile.id);
+      set({ activeProfile: profile, activeProfileId: profile.id });
+    } catch (error) {
+      set({ error: apiErrorMessage(error, 'Failed to switch profile') });
+      throw error;
+    }
+  },
+
+  verifyPin: async (profileId: string, pin: string) => {
+    // Server-side gate (S-mobile-once-09): 403 profile.pin_mismatch /
+    // 409 profile.no_pin / 429 rate-limit all arrive as failures; the
+    // catalog-mirrored copy lands in `error` for the sheet to render.
+    set({ error: null });
+    try {
+      return await profileManager.verifyPin(profileId, pin);
+    } catch (error) {
+      set({ error: apiErrorMessage(error, 'PIN verification failed') });
+      return false;
+    }
   },
 
   clearActiveProfile: () => {

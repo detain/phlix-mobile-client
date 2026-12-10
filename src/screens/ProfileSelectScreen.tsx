@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import { SafeContainer, STACK_EDGES } from '../components/layout';
 import ModalSheet from '../components/ui/ModalSheet'; // MW-116
+import ProfilePinSheet from '../components/ui/ProfilePinSheet'; // S-mobile-once-09: server-verified PIN gate
 import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useProfileStore } from '../stores/useProfileStore';
@@ -41,9 +42,6 @@ const RATING_OPTIONS: ContentRatingLabel[] = [
   'UNRATED',
 ];
 
-/** A 4- or 6-digit numeric PIN. */
-const isValidPin = (pin: string): boolean => /^(\d{4}|\d{6})$/.test(pin);
-
 const ProfileSelectScreen: React.FC = () => {
   const user = useAuthStore((state) => state.user);
   const userId = user?.id;
@@ -57,6 +55,7 @@ const ProfileSelectScreen: React.FC = () => {
   const updateProfile = useProfileStore((state) => state.updateProfile);
   const deleteProfile = useProfileStore((state) => state.deleteProfile);
   const selectProfile = useProfileStore((state) => state.selectProfile);
+  const verifyPin = useProfileStore((state) => state.verifyPin);
 
   // Editor modal (create or rename + rating)
   const [editorVisible, setEditorVisible] = useState(false);
@@ -65,10 +64,10 @@ const ProfileSelectScreen: React.FC = () => {
   const [draftRating, setDraftRating] = useState<ContentRatingLabel>('UNRATED');
   const [submitting, setSubmitting] = useState(false);
 
-  // PIN entry modal (when selecting a PIN-gated profile)
+  // PIN entry sheet (server-verified, S-mobile-once-09): the sheet owns the
+  // typed digits; the screen only tracks which profile is being unlocked.
   const [pinVisible, setPinVisible] = useState(false);
   const [pinProfile, setPinProfile] = useState<Profile | null>(null);
-  const [pinValue, setPinValue] = useState('');
 
   const refresh = useCallback(() => {
     // M-MOBILE-07: profiles are SELF-SERVICE now (identity is the bearer
@@ -154,31 +153,41 @@ const ProfileSelectScreen: React.FC = () => {
   const handleSelect = (profile: Profile) => {
     if (profile.settings?.pin_required_for_admin) {
       setPinProfile(profile);
-      setPinValue('');
       setPinVisible(true);
       return;
     }
-    selectProfile(profile);
+    // S-mobile-once-09: selection IS a server switch now (scoped token pair
+    // consumed into the vault before the pick flips) — a refusal is surfaced,
+    // never swallowed into a cosmetic "Active" badge.
+    selectProfile(profile).catch((err) => {
+      Alert.alert('Switch failed', apiErrorMessage(err, 'Could not switch profile.'));
+    });
   };
 
-  const handleConfirmPin = () => {
-    if (!isValidPin(pinValue)) {
-      Alert.alert('Invalid PIN', 'Enter a 4- or 6-digit numeric PIN.');
-      return;
+  /**
+   * ProfilePinSheet's submit leg (S-mobile-once-09, phlix-mobile-once-009):
+   * the PIN is checked by the SERVER (`POST /profiles/{id}/pin/verify`) and
+   * the switch runs only after `verified:true`. The old flow form-checked the
+   * digits on-device and switched regardless (M-MOBILE-66 disclosure) — that
+   * path is gone; nothing below the sheet verifies locally-only anymore.
+   */
+  const handlePinSubmit = async (pin: string): Promise<string | null> => {
+    if (!pinProfile) {
+      return 'That profile is no longer selected. Try again.';
     }
-    if (pinProfile) {
-      // M-MOBILE-66 (review mobile__exploiter Major 5): this form-check
-      // is ALL the gate does on-device. The server scopes nothing per profile
-      // until `POST /profiles/{id}/switch` is adopted (see ProfileManager
-      // docblock — deliberately unadopted), so the session keeps the parent's
-      // full-rights token and content filtering does not follow the selection.
-      // The modal discloses that plainly; never re-add wording that claims the
-      // server validated this selection.
-      selectProfile(pinProfile);
+    const verified = await verifyPin(pinProfile.id, pin);
+    if (!verified) {
+      // verifyPin mirrors the server's reason (catalog-first) into the store.
+      return useProfileStore.getState().error ?? 'That PIN was not accepted.';
+    }
+    try {
+      await selectProfile(pinProfile);
+    } catch (err) {
+      return apiErrorMessage(err, 'The PIN verified, but switching failed.');
     }
     setPinVisible(false);
     setPinProfile(null);
-    setPinValue('');
+    return null;
   };
 
   const renderProfile = ({ item }: { item: Profile }) => {
@@ -203,12 +212,15 @@ const ProfileSelectScreen: React.FC = () => {
             <Text style={styles.profileMeta}>
               {ratingToLabel(labelToRating(item.settings?.content_rating ?? 'UNRATED'))}
               {item.is_admin ? ' · Admin' : ''}
-              {item.settings?.pin_required_for_admin ? ' · 🔒 Courtesy PIN' : ''}
+              {item.settings?.pin_required_for_admin ? ' · 🔒 PIN protected' : ''}
             </Text>
           </View>
-          {/* MOB-2: "Active" is a local display choice only; the session token
-              and content filtering are not scoped to this profile yet. */}
-          {isActive && <Text style={styles.activeBadge}>Active (this device)</Text>}
+          {/* S-mobile-once-09: this badge now means the session IS scoped —
+              selecting called POST /profiles/{id}/switch and the vault holds
+              the returned profile-token pair, so the server's rating filter
+              follows the selection. (The old MOB-2 "display only" caveat is
+              fulfilled-and-retired.) */}
+          {isActive && <Text style={styles.activeBadge}>Active</Text>}
         </TouchableOpacity>
         <View style={styles.profileActions}>
           <TouchableOpacity
@@ -349,54 +361,18 @@ const ProfileSelectScreen: React.FC = () => {
         </TouchableOpacity>
       </Modal>
 
-      {/* PIN entry modal */}
-      <Modal
+      {/* S-mobile-once-09: server-verified PIN gate (replaces the on-device
+          "Courtesy PIN" modal, whose honest disclosure said the check was
+          local-only — that gap was phlix-mobile-once-009). */}
+      <ProfilePinSheet
         visible={pinVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPinVisible(false)}
-      >
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={() => setPinVisible(false)}
-        >
-          {/* MW-116: single-source keyboard padding for this sheet. */}
-          <ModalSheet>
-          <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
-            <Text style={styles.modalTitle}>Courtesy PIN</Text>
-            <Text style={styles.modalSubtitle}>
-              {pinProfile?.name} has a courtesy PIN on this device.
-            </Text>
-            <Text style={styles.modalNote}>
-              The app checks the PIN on-device only — it is a courtesy lock.
-              Selecting the profile does not restrict what your signed-in
-              session can load; server-side profile enforcement is not applied
-              yet.
-            </Text>
-            <TextInput
-              style={[styles.input, styles.pinInput]}
-              placeholder="••••"
-              placeholderTextColor="#888"
-              value={pinValue}
-              onChangeText={(t) => setPinValue(t.replace(/\D/g, ''))}
-              keyboardType="number-pad"
-              secureTextEntry
-              maxLength={6}
-            />
-            <TouchableOpacity style={styles.submitButton} onPress={handleConfirmPin}>
-              <Text style={styles.submitButtonText}>Continue</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.cancelButton}
-              onPress={() => setPinVisible(false)}
-            >
-              <Text style={styles.cancelButtonText}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-          </ModalSheet>
-        </TouchableOpacity>
-      </Modal>
+        profileName={pinProfile?.name ?? ''}
+        onSubmit={handlePinSubmit}
+        onCancel={() => {
+          setPinVisible(false);
+          setPinProfile(null);
+        }}
+      />
     </SafeContainer>
   );
 };
@@ -528,19 +504,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     textAlign: 'center',
   },
-  modalSubtitle: {
-    color: '#888',
-    fontSize: 14,
-    marginBottom: 16,
-    textAlign: 'center',
-  },
-  modalNote: {
-    color: '#999',
-    fontSize: 12,
-    lineHeight: 17,
-    marginBottom: 16,
-    textAlign: 'center',
-  },
   input: {
     backgroundColor: '#2d2d44',
     borderRadius: 8,
@@ -548,11 +511,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     color: '#fff',
     fontSize: 16,
-  },
-  pinInput: {
-    textAlign: 'center',
-    letterSpacing: 8,
-    fontSize: 24,
   },
   fieldLabel: {
     color: '#888',

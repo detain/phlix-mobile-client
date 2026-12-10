@@ -9,6 +9,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useProfileStore } from '../useProfileStore';
 import { profileManager } from '../../api/ProfileManager';
+import { secureStorage } from '../../services/SecureStorage';
 import type { Profile } from '../../types/profile';
 
 jest.mock('../../api/ProfileManager', () => ({
@@ -20,10 +21,22 @@ jest.mock('../../api/ProfileManager', () => ({
     deleteProfile: jest.fn(),
     setPin: jest.fn(),
     clearPin: jest.fn(),
+    // S-mobile-once-09: the real switch + server PIN verify legs.
+    verifyPin: jest.fn(),
+    switchProfile: jest.fn(),
   },
 }));
 
+// The vault is the observable seam: selecting a profile must WRITE the scoped
+// pair returned by /switch through storeTokens (same call shape AuthManager
+// uses at login), so "browse differs per profile" is provable at request-time
+// without a live server: the token that rides every later request differs.
+jest.mock('../../services/SecureStorage', () => ({
+  secureStorage: { storeTokens: jest.fn() },
+}));
+
 const mockedManager = profileManager as jest.Mocked<typeof profileManager>;
+const mockedVault = secureStorage as jest.Mocked<typeof secureStorage>;
 
 const makeProfile = (overrides: Partial<Profile> = {}): Profile => ({
   id: 'p1',
@@ -35,6 +48,15 @@ const makeProfile = (overrides: Partial<Profile> = {}): Profile => ({
   created_at: null,
   updated_at: null,
   ...overrides,
+});
+
+/** The envelope the server's POST /profiles/{id}/switch returns (subset). */
+const makeScoped = (tag: string) => ({
+  access_token: `access-${tag}`,
+  refresh_token: `refresh-${tag}`,
+  token_type: 'Bearer',
+  expires_in: 3600,
+  profile_id: tag,
 });
 
 const resetStore = () => {
@@ -52,10 +74,13 @@ describe('useProfileStore', () => {
     jest.clearAllMocks();
     await AsyncStorage.clear();
     resetStore();
+    // Selection is a switch now; default the happy-path envelope so older
+    // tests that just pick a profile keep working after they await.
+    mockedManager.switchProfile.mockResolvedValue(makeScoped('p1'));
   });
 
   it('loadProfiles populates profiles and clears loading', async () => {
-    const profiles = [makeProfile(), makeProfile({ id: 'p2', name: 'Kids' })];
+    const profiles = [makeProfile(), makeProfile({ id: 'p2', name: 'Kids', is_active: false })];
     mockedManager.listProfiles.mockResolvedValue(profiles);
 
     await useProfileStore.getState().loadProfiles();
@@ -77,9 +102,12 @@ describe('useProfileStore', () => {
     expect(state.isLoading).toBe(false);
   });
 
-  it('loadProfiles rehydrates the active profile from a persisted id', async () => {
+  it('loadProfiles falls back to a persisted id when the server marks nothing active', async () => {
     await AsyncStorage.setItem('phlix_active_profile_id', 'p2');
-    const profiles = [makeProfile(), makeProfile({ id: 'p2', name: 'Kids' })];
+    const profiles = [
+      makeProfile({ is_active: false }),
+      makeProfile({ id: 'p2', name: 'Kids', is_active: false }),
+    ];
     mockedManager.listProfiles.mockResolvedValue(profiles);
 
     await useProfileStore.getState().loadProfiles();
@@ -87,19 +115,84 @@ describe('useProfileStore', () => {
     expect(useProfileStore.getState().activeProfile?.id).toBe('p2');
   });
 
-  it('selectProfile sets the active profile and persists its id', async () => {
+  it('S-mobile-once-09: server is_active outranks a stale persisted pin', async () => {
+    // This device last picked p1, but the account switched to p2 elsewhere
+    // (the server filter now follows the account's active row, not the pin).
+    await AsyncStorage.setItem('phlix_active_profile_id', 'p1');
+    const profiles = [
+      makeProfile({ is_active: false }),
+      makeProfile({ id: 'p2', name: 'Kids', is_active: true }),
+    ];
+    mockedManager.listProfiles.mockResolvedValue(profiles);
+
+    await useProfileStore.getState().loadProfiles();
+
+    expect(useProfileStore.getState().activeProfile?.id).toBe('p2');
+  });
+
+  it('selectProfile switches server-side and persists the id', async () => {
     const profile = makeProfile({ id: 'p3' });
+    mockedManager.switchProfile.mockResolvedValue(makeScoped('p3'));
 
-    useProfileStore.getState().selectProfile(profile);
+    await useProfileStore.getState().selectProfile(profile);
 
+    expect(mockedManager.switchProfile).toHaveBeenCalledWith('p3');
+    expect(mockedVault.storeTokens).toHaveBeenCalledWith(
+      'access-p3',
+      'refresh-p3',
+      expect.any(String)
+    );
     expect(useProfileStore.getState().activeProfile?.id).toBe('p3');
     expect(useProfileStore.getState().activeProfileId).toBe('p3');
-    await Promise.resolve();
     expect(await AsyncStorage.getItem('phlix_active_profile_id')).toBe('p3');
   });
 
+  it('S-mobile-once-09: kids vs adult selection vaults DIFFERENT scoped tokens', async () => {
+    // The acceptance lens: browse requests ride whatever token is in the
+    // vault, and the server derives the rating filter from that token's
+    // profile. Different selection => different minted pair. No live server
+    // here, so the filtered-response claim is asserted as request-shape only
+    // (the step's documented could-not-verify boundary).
+    const adult = makeProfile({ id: 'p1' });
+    const kid = makeProfile({ id: 'p2', name: 'Kids', is_active: false });
+    mockedManager.switchProfile.mockResolvedValueOnce(makeScoped('p1'));
+    mockedManager.switchProfile.mockResolvedValueOnce(makeScoped('p2'));
+
+    await useProfileStore.getState().selectProfile(adult);
+    await useProfileStore.getState().selectProfile(kid);
+
+    expect(mockedVault.storeTokens).toHaveBeenNthCalledWith(
+      1,
+      'access-p1',
+      'refresh-p1',
+      expect.any(String)
+    );
+    expect(mockedVault.storeTokens).toHaveBeenNthCalledWith(
+      2,
+      'access-p2',
+      'refresh-p2',
+      expect.any(String)
+    );
+    expect(useProfileStore.getState().activeProfile?.id).toBe('p2');
+  });
+
+  it('S-mobile-once-09: a refused switch changes nothing (no vault, no pin, no flip)', async () => {
+    const kid = makeProfile({ id: 'p2', name: 'Kids', is_active: false });
+    mockedManager.switchProfile.mockRejectedValue(new Error('Profile not found'));
+
+    await expect(useProfileStore.getState().selectProfile(kid)).rejects.toThrow(
+      'Profile not found'
+    );
+
+    expect(mockedVault.storeTokens).not.toHaveBeenCalled();
+    await expect(AsyncStorage.getItem('phlix_active_profile_id')).resolves.toBeNull();
+    expect(useProfileStore.getState().activeProfile).toBeNull();
+    expect(useProfileStore.getState().activeProfileId).toBeNull();
+    expect(useProfileStore.getState().error).toBe('Profile not found');
+  });
+
   it('clearActiveProfile resets state and removes the persisted id', async () => {
-    useProfileStore.getState().selectProfile(makeProfile());
+    await useProfileStore.getState().selectProfile(makeProfile());
 
     useProfileStore.getState().clearActiveProfile();
 
@@ -134,7 +227,7 @@ describe('useProfileStore', () => {
   it('deleteProfile removes the profile and clears it if active', async () => {
     const profile = makeProfile({ id: 'p1' });
     useProfileStore.setState({ profiles: [profile] });
-    useProfileStore.getState().selectProfile(profile);
+    await useProfileStore.getState().selectProfile(profile);
     mockedManager.deleteProfile.mockResolvedValue(undefined);
 
     await useProfileStore.getState().deleteProfile('p1');
@@ -153,6 +246,27 @@ describe('useProfileStore', () => {
 
     expect(mockedManager.setPin).toHaveBeenCalledWith('p1', '123456');
     expect(mockedManager.clearPin).toHaveBeenCalledWith('p1');
+  });
+
+  it('S-mobile-once-09: verifyPin returns true only on a server verification', async () => {
+    mockedManager.verifyPin.mockResolvedValue(true);
+
+    await expect(useProfileStore.getState().verifyPin('p1', '1234')).resolves.toBe(true);
+
+    expect(mockedManager.verifyPin).toHaveBeenCalledWith('p1', '1234');
+    expect(useProfileStore.getState().error).toBeNull();
+  });
+
+  it('S-mobile-once-09: a wrong PIN verifies false with the server reason surfaced', async () => {
+    mockedManager.verifyPin.mockRejectedValue({
+      response: { data: { error: 'That PIN does not match.', code: 'profile.pin_mismatch' } },
+    });
+
+    await expect(useProfileStore.getState().verifyPin('p1', '0000')).resolves.toBe(false);
+
+    // Code-first catalog copy (client.ts REST_ERROR_USER_MESSAGES), not
+    // the raw server prose.
+    expect(useProfileStore.getState().error).toBe('That PIN is not correct.');
   });
 
   it('createProfile rethrows and sets error on failure', async () => {

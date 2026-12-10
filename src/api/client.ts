@@ -440,6 +440,12 @@ const REST_ERROR_USER_MESSAGES: Readonly<Record<string, string>> = {
   'hub.token_required': 'Sign in to Hub first.',
   'hub.not_enrolled': 'This Hub account is not enrolled for that operation.',
   'hub.protocol_unsupported': 'This Hub version does not support that operation.',
+  // S-mobile-once-09: the server's profile PIN gate emits these two codes on
+  // POST /profiles/{id}/pin/verify (both live in the contracts registry).
+  // Without a catalog entry the user would see the quarantined server prose
+  // instead of owned copy — 'That PIN was not accepted.' is the honest shape.
+  'profile.pin_mismatch': 'That PIN is not correct.',
+  'profile.no_pin': 'This profile has no PIN set on the server.',
 };
 
 /** Wire-code shape: dotted lowercase snake tokens (plus legacy SCREAMING

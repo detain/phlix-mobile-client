@@ -14,6 +14,20 @@ import type {
 } from '../types/profile';
 
 /**
+ * Wire envelope returned by `POST /profiles/{id}/switch` — the same shape as
+ * the login response (AuthManager's LoginResponse) minus `user`, which the
+ * mobile client ignores here because the account identity does not change on
+ * a profile switch; only the token's profile scoping does.
+ */
+export interface SwitchProfileResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+  profile_id: string;
+}
+
+/**
  * Multi-user profile management (slice E5, repointed by review M-MOBILE-07).
  *
  * All legs here use the server's SELF-SERVICE routes (registered under
@@ -28,12 +42,19 @@ import type {
  * Envelopes are BARE (no `{success,data}` wrapper); each method unwraps the
  * named key the server returns.
  *
- * Activation seam: the server also offers `POST /api/v1/profiles/{id}/switch`
- * (returns a fresh auth-response token pair scoped to the profile). Mobile
- * selection stays local (the store persists the chosen profile id) until that
- * token-scoping flow is deliberately adopted — switching mid-session without
- * consuming the returned credentials would desync identity, so mobile does
- * not call the route at all rather than call it half-way.
+ * Activation seam: ADOPTED by S-mobile-once-09. Selecting a profile now calls
+ * `POST /api/v1/profiles/{id}/switch` and CONSUMES the returned auth envelope
+ * (the scoped token pair is written to the secure vault before the store
+ * flips), so every later request carries a token whose `profile_id` claim
+ * drives the server's rating gate. That was the precondition the old docblock
+ * said was missing — calling switch without consuming the credentials (or
+ * vice-versa) is what desynced identity; the pair is consumed atomically now.
+ *
+ * PIN gate: `verifyPin` calls `POST /api/v1/profiles/{id}/pin/verify` — the
+ * server checks the stored PIN (403 `profile.pin_mismatch`, 409
+ * `profile.no_pin`, 429 rate-limited). Selection of a PIN-required profile is
+ * refused unless that call verifies first, so the PIN is no longer an
+ * on-device courtesy.
  */
 class ProfileManager {
   // GET /api/v1/profiles → { profiles } (the caller's own)
@@ -77,6 +98,26 @@ class ProfileManager {
   // DELETE /api/v1/profiles/{profileId}/pin → { message }
   async clearPin(id: string): Promise<void> {
     await apiClient.delete<{ message: string }>(`/profiles/${encodeURIComponent(id)}/pin`);
+  }
+
+  // POST /api/v1/profiles/{profileId}/pin/verify → 200 { verified: true }
+  // (server-side check; the route THROWS on 403 profile.pin_mismatch, 409
+  // profile.no_pin and 429 rate-limit — the store surfaces those verbatim via
+  // apiErrorMessage). Returns the server's verified flag, never a guess.
+  async verifyPin(id: string, pin: string): Promise<boolean> {
+    const res = await apiClient.post<{ verified: boolean }>(
+      `/profiles/${encodeURIComponent(id)}/pin/verify`,
+      { pin }
+    );
+    return res.verified === true;
+  }
+
+  // POST /api/v1/profiles/{profileId}/switch → 200 full auth envelope
+  // ({ access_token, refresh_token, token_type, expires_in, profile_id, user })
+  // scoped to the target profile; 404 when the caller does not own it. The
+  // consumer MUST store the returned pair (see useProfileStore.selectProfile).
+  async switchProfile(id: string): Promise<SwitchProfileResponse> {
+    return apiClient.post<SwitchProfileResponse>(`/profiles/${encodeURIComponent(id)}/switch`);
   }
 }
 
