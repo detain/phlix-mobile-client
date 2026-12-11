@@ -19,6 +19,21 @@
             "CWE-400"
           ],
           "range": ">=7.0.0 <11.0.1"
+        },
+        {
+          "source": 1251034,
+          "name": "minimatch",
+          "dependencyPath": [
+            0,
+            1
+          ],
+          "title": "minimatch: minimatch.escape() output matches more or less than the literal input",
+          "url": "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-116"
+          ],
+          "range": ">=7.4.0 <=11.0.7"
         }
       ],
       "effects": [
@@ -29,7 +44,7 @@
   },
   "metadata": {
     "vulnerabilities": {
-      "total": 1
+      "total": 2
     }
   }
 }

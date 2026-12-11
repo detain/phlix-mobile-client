@@ -32,6 +32,47 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — GHSA-c859-jr93-m5j4 sanctioned onto the audit allow-list; iOS subtitle-appearance divergence documented (plate-wave P5) — 2026-12-11
+
+- The owner ruled the withheld second minimatch advisory (GHSA-c859-jr93-m5j4,
+  moderate, CWE-116, CVSS 5.4, `>=7.4.0 <=11.0.7`, first patched 11.0.8)
+  SANCTIONED onto `scripts/audit-gate.mjs`'s reviewed allow-list — the
+  windows/website precedent ritual. Evidence lives in the entry's review
+  record: the sole flagged copy is nested minimatch@10.2.6 under
+  test-exclude@7.0.2 (jest-cli → jest-config → babel-jest →
+  babel-plugin-istanbul → test-exclude chain); no patched 10.x exists (10.x
+  head 10.2.6, full enumeration) and test-exclude @latest 8.0.0 still caps
+  `^10.2.2`, so the range is unfixable in-place; the npm `fixAvailable`
+  babel-jest@30.4.1 downgrade-major is rejected (jest exact-pin lockstep) and
+  overrides are refused per the S430/ch52 precedent. Dev-chain-only exposure
+  (coverage/glob over repo-authored patterns). Removal lands when
+  test-exclude admits `>=11.0.8` — BOTH minimatch ids then clear in one
+  family-clear commit (entries + fixtures + census rows together).
+  RE-VERIFY BY 2027-03-10.
+- The GHSA-g3hv-75wg-m249 record truth-rotated alongside: its removal floor
+  moves from `11.0.1` to the shared `>=11.0.8` family floor (its own advisory
+  still closes at 11.0.1), with the earlier 2027-03-10 family probe noted on
+  its re-verify line (2027-02-04 individual duty unchanged).
+- `allowed-mirror.json` gained the c859 via entry (mirror law: the fixture
+  carries EXACTLY the production list); the GHSA-id census rotated to the
+  two-id set; a new bond pin asserts the mirror fixture and the gate file
+  carry the same id set so the exact-mirror case can never quietly degrade
+  to a subset case (`allowed-subset.json` stays g3hv-only — it IS the subset
+  law's fixture). The gate went 1 → 0 red-first on the live report before
+  the entry landed (`npm run audit:gate` rc1 naming the unallowlisted id,
+  proof on record in the lane register); targeted jest green on the two
+  touched suites; `package.json`/`package-lock.json` byte-identical — zero
+  dependency movement.
+- `DEVELOPER.md` now documents the `setSubtitleStyle` platform divergence as
+  the repo's disclosed-and-accepted iOS-Swift/Android-Kt parity class
+  (Android-only styling arm, no public AVPlayer WebVTT styling API, dispatch
+  gated + roster-labeled) per the estate review rows S-mobile-once-14/14b —
+  documentation only, no native change. The Build-iOS red from Apple-SDK
+  removals (`URLResourceValues.isExcludedFromBackupKey`, `AVAsset.select`) is
+  a macOS-venue environmental residual (byte-identical error set across four
+  prior tips; Android build leg green), tracked for the hosted-runner era,
+  not cured repo-side.
+
 ### Fixed — docPins gate shorthand coverage + anti-vacuity probe (S-mobile-once-18 follow-on, r1 review) — 2026-12-11
 
 - The r1 review convicted the gate with a plant: a stale `@phlix/syncplay#v0.1.7` claim written into CLAUDE.md LEFT THE GATE GREEN, because GITHUB_PIN_RE scanned only the `github:detain/phlix-…#ref` literal form while the docs also carry shorthand `@phlix/<pkg>#<ref>` claims (CLAUDE.md:45's live `@phlix/syncplay#v0.1.8` clause). The header comment that claimed the shorthand form was covered was corrected to state what the regex then proved.

@@ -138,6 +138,11 @@ function gateExit(fixtureName: string): number {
   }
 }
 
+/** Every distinct GHSA-* advisory id appearing in a text, sorted (census/bond law). */
+function idSet(text: string): string[] {
+  return Array.from(new Set(text.match(/GHSA-[0-9a-z]+(-[0-9a-z]+){2,3}/g) ?? [])).sort();
+}
+
 describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
   it('test.yml runs the gate as its own named leg', () => {
     const yml = read('test.yml');
@@ -164,23 +169,37 @@ describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
 
   it('the allowlist carries EXACTLY the reviewed advisory set (rotate deliberately)', () => {
     // Measured residuals after the in-range clears landed (w12 L10, 2026-11-08):
-    // the 6 highs + every other moderate cleared in-range; the minimatch one
-    // sits beyond its declaring parent's range (test-exclude caps at ^10.2.2
+    // the 6 highs + every other moderate cleared in-range; the minimatch rows
+    // sit beyond their declaring parent's range (test-exclude caps at ^10.2.2
     // since the 2026-12-08 re-anchor — typescript-estree moved to ^11.0.1 and
     // resolved clean). The glob row dropped 2026-11-11 and the deepmerge row
     // dropped 2026-12-08, each by its own removal ritual (override bump with
     // the battery green / advisory gone from the report with the package
-    // unmoved — entry + fixture + census row in the same commit). A SECOND
-    // minimatch alert (GHSA-c859-jr93-m5j4, same flagged 10.2.6 node) stays
-    // UNALLOWLISTED pending owner adjudication — record: CHANGELOG 2026-12-08
-    // + lane register.
+    // unmoved — entry + fixture + census row in the same commit). The SECOND
+    // minimatch alert (GHSA-c859-jr93-m5j4, same flagged 10.2.6 node) was
+    // OWNER-SANCTIONED onto the list 2026-12-11 (plate-wave P5; packet:
+    // CHANGELOG + sync-wave register — no patched 10.x exists, parents cap
+    // below 11.x, dev-chain-only exposure, re-verify 2027-03-10).
     // The ids' justifications/removal plans live in the
     // gate header records — a silent add or silent drop both redden this pin.
-    const gate = fs.readFileSync(GATE, 'utf8');
-    const ids = Array.from(new Set(gate.match(/GHSA-[0-9a-z]+(-[0-9a-z]+){2,3}/g) ?? [])).sort();
-    expect(ids).toEqual([
+    expect(
+      idSet(fs.readFileSync(GATE, 'utf8'))
+    ).toEqual([
+      'GHSA-c859-jr93-m5j4', // minimatch (moderate, dev-chain, escape() semantics — sanctioned 2026-12-11)
       'GHSA-g3hv-75wg-m249', // minimatch (moderate, dev-chain, test-exclude-capped)
     ]);
+  });
+
+  it('the mirror fixture carries EXACTLY the allowlist id set (bond law: mirror == list)', () => {
+    // 'report carrying exactly the allowlist -> 0' above only proves the
+    // fixture passes the gate; it cannot see the fixture going STALE — if an
+    // entry is added and the mirror not rotated, the mirror quietly degrades
+    // to a subset case and the exact-mirror pin loses its meaning. This
+    // id-set equality binds gate file and fixture; silent drift reddens here.
+    const listed = idSet(fs.readFileSync(GATE, 'utf8'));
+    const mirrored = idSet(fs.readFileSync(path.join(FIXTURES, 'allowed-mirror.json'), 'utf8'));
+    expect(listed.length).toBeGreaterThanOrEqual(1); // non-vacuity: a nameless list binds nothing
+    expect(mirrored).toEqual(listed);
   });
 
   it('the gate itself refuses to run without the seam in CI (npm audit is real there)', () => {

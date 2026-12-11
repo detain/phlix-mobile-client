@@ -161,6 +161,19 @@ ios/LocalPods/PhlixPlayer/
 - Subtitles: the `subtitleUrl` prop is accepted, but native rendering is an
   open `TODO(E3-native)` sidecar seam in `PhlixPlayerView.swift` — no
   AVPlayerLayer subtitle track is wired up yet
+- Subtitle APPEARANCE (size/color/background/position via the
+  `setSubtitleStyle` command, S-mobile-once-14/14b) is a DOCUMENTED PLATFORM
+  DIVERGENCE, not a silent gap: Android lands a real `SubtitleView` styling
+  arm (`PhlixPlayerView.kt` `applySubtitleStyle`, re-adopted across view
+  recreation); AVPlayer exposes no public WebVTT styling API
+  (`AVTextStyleSettings` is private), so there is no iOS renderer arm — not
+  even a theater one — `PlayerScreen` gates the dispatch to Android, and
+  `PHLIX_PLAYER_ANDROID_ONLY_COMMANDS` (`src/native/types.ts`) labels the
+  command. Settings persist device-locally and render styled on Android only;
+  iOS-Swift/Android-Kt native-player parity for this surface is the repo's
+  disclosed-and-accepted divergence class (estate review rows
+  S-mobile-once-14/14b, plate-wave P5 ruling 2026-12-11), not a bug to paper
+  over with a no-op
 - No playback-rate control exists on this bridge
 
 **Integration** — the real `PhlixPlayerViewProps` export (MW-004: this section

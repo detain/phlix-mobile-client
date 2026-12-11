@@ -110,6 +110,21 @@
  *             patched line, so in-range fixing is structurally impossible
  *             and this is a parent-cap decision, not a lane decision.
  *
+ * 2026-12-11  The withheld id was SANCTIONED (plate-wave P5: the owner ruling
+ *             "do all plate items" selected the allow-list path, executed per
+ *             the windows/website reviewed-decision ritual). GHSA-c859-jr93-m5j4
+ *             (minimatch escape() correctness, moderate, dev-chain — same
+ *             flagged 10.2.6 node as g3hv) joined ALLOWED_ADVISORIES with the
+ *             measured no-fix-in-range packet its owner-proposal adjudication
+ *             carried (first-patched 11.0.8; full registry enumeration proves
+ *             10.2.6 is the 10.x lineage head; every parent at @latest still
+ *             caps below 11.x) and a 2027-03-10 re-verify duty. The g3hv
+ *             record was TRUTH-ROTATED in the same commit: the shared node
+ *             clears only when test-exclude admits >=11.0.8, so the two lines
+ *             retire in ONE family-clear. Mirror fixture + census + this
+ *             header rotated together (ritual above), and a new bond pin in
+ *             workflowInstalls.gate.test.ts reddens if fixture and list drift.
+ *
  * ADDING AN ENTRY (only on an owner-adjudicated decision, never to un-redden
  * a build casually) — ALL mandatory:
  *   1. the advisory must be UNFIXABLE without a major version change (dev
@@ -171,16 +186,71 @@ export const ALLOWED_ADVISORIES = new Map([
     // REMOVAL PLAN: when test-exclude's declared minimatch range admits
     // >=11.0.1 (follow @istanbuljs/test-exclude releases), re-run the gate;
     // it reports CLEARED; drop this entry IN THAT COMMIT together with its
-    // fixture and the census row.
-    // RE-VERIFY BY: 2027-02-04 (the parent-range probe above).
+    // fixture and the census row. [TRUTH-ROTATED 2026-12-11: the shared
+    // flagged 10.2.6 node is ALSO inside GHSA-c859-jr93-m5j4's range (first-
+    // patched 11.0.8), so the practical family floor one bump must clear is
+    // >=11.0.8, retiring BOTH minimatch lines together; g3hv on its own
+    // still closes at 11.0.1.]
+    // RE-VERIFY BY: 2027-02-04 (the parent-range probe above; the later
+    // 2027-03-10 c859 duty run discharges the whole family in one probe).
     'GHSA-g3hv-75wg-m249',
     {
       package: 'minimatch',
       justification:
-        'dev-chain only (hoisted minimatch@10.2.6, dev=true — 2026-12-08 re-anchor: sole declaring parent test-exclude@7.0.2 (babel-jest -> babel-plugin-istanbul -> test-exclude; @latest 8.0.0 also caps at ^10.2.2); former parents typescript-estree (now ^11.0.1, clean 11.0.11) and glob (cured 2026-11-11) resolved out; the 3.1.x legacy copies are outside the advisory range); patched 11.0.1 above the parent range and the 10.x lineage head is 10.2.6 — no in-range fix MEASURED; fixAvailable = babel-jest@30.4.1 downgrade-major (rejected lineage); removal requires test-exclude to admit >=11.0.1 — same-advisory family the windows gate adjudicated 2026-11-06',
+        'dev-chain only (hoisted minimatch@10.2.6, dev=true — 2026-12-08 re-anchor: sole declaring parent test-exclude@7.0.2 (babel-jest -> babel-plugin-istanbul -> test-exclude; @latest 8.0.0 also caps at ^10.2.2); former parents typescript-estree (now ^11.0.1, clean 11.0.11) and glob (cured 2026-11-11) resolved out; the 3.1.x legacy copies are outside the advisory range); patched 11.0.1 above the parent range and the 10.x lineage head is 10.2.6 — no in-range fix MEASURED; fixAvailable = babel-jest@30.4.1 downgrade-major (rejected lineage); removal requires test-exclude to admit >=11.0.8 (family floor raised 2026-12-11 by the sanctioned GHSA-c859-jr93-m5j4 line sharing this flagged node — g3hv alone closes at 11.0.1) — same-advisory family the windows gate adjudicated 2026-11-06',
     },
   ],
-]);
+  [
+    // OWNER-SANCTIONED 2026-12-11 (plate-wave P5, owner ruling "do all
+    // plate items"; windows 8469902 / website precedent ritual — an entry
+    // is born only from owner adjudication, and this one rides with the
+    // full packet that adjudication produced):
+    // GHSA-c859-jr93-m5j4 — "minimatch: minimatch.escape() output matches
+    // more or less than the literal input" (MODERATE, CWE-116, CVSS 5.4):
+    // range >=7.4.0 <=11.0.7, FIRST PATCHED 11.0.8 (gh api /advisories,
+    // probed 2026-12-10). FLAGGED COPY: nested minimatch@10.2.6 under
+    // test-exclude@7.0.2, dev=true — the SAME single materialisation the
+    // g3hv line above flags (chain: jest-cli -> jest-config ->
+    // babel-jest@30.5.2 -> babel-plugin-istanbul@8.0.0 -> test-exclude
+    // @7.0.2 -> minimatch ^10.2.2 -> 10.2.6). The hoisted root 11.0.11
+    // (typescript-estree ^11.0.1, glob ^11.0.5) and the 3.1.5 legacy
+    // copies (eslint family + @react-native/jest-preset/test-exclude@6)
+    // sit OUTSIDE the range — one vulnerable materialisation, zero
+    // ambiguity, measured on the live npm-audit report at this lock.
+    // UNFIXABLE-WITHIN-RANGE MEASURED 2026-12-10 (sync-wave dep lane,
+    // full registry enumeration): NO patched 10.x exists — the complete
+    // 10.0.0..10.2.6 sweep proves 10.2.6 is the 10.x LINEAGE HEAD — and
+    // ^10.2.2 can never reach 11.x (cross-major). Parents probed at
+    // @latest: test-exclude 8.0.0 STILL caps minimatch at ^10.2.2;
+    // babel-plugin-istanbul 8.0.1/8.0.2 depend unchanged; babel-jest and
+    // jest are already at latest 30.5.2. npm's own fixAvailable is a
+    // babel-jest@30.4.1 DOWNGRADE-major (jest pins exact versions —
+    // rejected lineage, same refusal the g3hv record carries). A forced
+    // `overrides` line was REFUSED by estate precedent (S430 / windows
+    // ch52: fix-coupled override-forbidden) and would substitute an
+    // untested major API line into coverage tooling.
+    // DEV-CHAIN-ONLY EXPOSURE: escape() correctness (CWE-116) in
+    // coverage/glob pattern handling over REPO-AUTHORED patterns (jest
+    // coveragePathIgnorePatterns etc.); no production surface, no
+    // attacker-controlled input — a strictly lower-severity cousin of the
+    // g3hv DoS line already on this list.
+    // REMOVAL PLAN: when test-exclude's declared minimatch range admits
+    // >=11.0.8, `npm update` + re-run the gate — BOTH minimatch ids report
+    // CLEARED in ONE family-clear; drop BOTH entries + their mirror-
+    // fixture blocks + both census rows IN THAT SAME COMMIT (ritual above;
+    // the g3hv record was truth-rotated to this shared floor the same day
+    // this entry was born).
+    // RE-VERIFY BY: 2027-03-10 (<=3-month duty cap; deliberately placed
+    // AFTER g3hv's 2027-02-04 ritual so ONE later probe run can clear or
+    // sustain the whole family).
+    'GHSA-c859-jr93-m5j4',
+    {
+      package: 'minimatch',
+      justification:
+        'dev-chain only (nested minimatch@10.2.6 under test-exclude@7.0.2, dev=true — same single materialisation as the sanctioned GHSA-g3hv line: jest-cli -> jest-config -> babel-jest -> babel-plugin-istanbul -> test-exclude; the hoisted root 11.0.11 and the legacy 3.1.5 copies sit outside the >=7.4.0 <=11.0.7 range); first-patched 11.0.8 is above the parent cap ^10.2.2 and NO patched 10.x exists (full 10.0.0..10.2.6 registry enumeration 2026-12-10 — 10.2.6 is the lineage head); every parent at @latest still caps below 11.x; npm fixAvailable = babel-jest@30.4.1 downgrade-major (rejected lineage); overrides REFUSED per estate S430 precedent; escape() correctness over repo-authored coverage/glob patterns only — no production surface, no attacker input; removal requires test-exclude to admit >=11.0.8 — one family-clear then drops BOTH minimatch entries + fixtures + census rows in that commit',
+    },
+  ],
+  ]);
 
 const AUDIT_ARGS = ['audit', '--json', '--audit-level=high'];
 const MAX_BUFFER = 64 * 1024 * 1024;
