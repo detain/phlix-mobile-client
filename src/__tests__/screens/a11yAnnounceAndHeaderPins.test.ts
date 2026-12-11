@@ -180,7 +180,14 @@ describe('S-ui-16 / ui-053 — section titles are exposed as headers', () => {
     // (6648ad5 S-mobile-once-37b) and 'Appearance' in SettingsScreen
     // (d76290c S-mobile-once-38). Per-file unmapped==0 arms pass unchanged:
     // the anti-rot law held, only the census grew.
-    expect(seen).toBe(27);
+    // S-mobile-once-49 r1-cure: rotates 27 to 28 for 'Subtitle appearance'
+    // joining SettingsScreen's swept section-title family in 49a6234
+    // (S-mobile-once-14/-14b subtitle-appearance era), landed WITH the header
+    // role — every per-file unmapped==0 arm passed unchanged at tip, so the
+    // law held and only the census grew. Measured attribution at red: the
+    // other four swept files are unchanged 09ff29e->tip (6/4/2/2), and
+    // SettingsScreen alone grew 13 to 14.
+    expect(seen).toBe(28);
   });
 
   it('the MusicScreen artist header and MediaDetailScreen chapter label expose the header role', () => {
