@@ -199,6 +199,49 @@ jobs:
             -derivedDataPath ios/build-device \
             build CODE_SIGNING_ALLOWED=NO
 
+      - name: Check every Release upload slice exists
+        # PLATE2-MOBILE (owner-funded belt on the once-49 r1 I-1 residual):
+        # the upload step's zero-match refusal fires only when the ENTIRE
+        # path list matches nothing, so one dropped slice inside the shared
+        # 3-entry list still uploads silently partial. Test each entry
+        # individually so losing ANY one fails the job here and names the
+        # missing slice. The checked set mirrors the golden gate exactly —
+        # src/__tests__/iosDsymPaths.gate.test.ts:68-72 pins (jsbundle file,
+        # simulator dSYM slice, device dSYM slice). The Debug leg needs no
+        # twin: it is a single-entry list, where the whole-list refusal IS
+        # the per-entry refusal.
+        run: |
+          missing=0
+          check_file() {
+            if [ -f "$1" ]; then
+              echo "slice present: $1"
+            else
+              echo "::error::iOS upload slice missing (zero matches): $1"
+              missing=1
+            fi
+          }
+          check_dsym_slice() {
+            pattern="$1/Build/Products/**/PhlixMobile.app.dSYM/**"
+            if [ ! -d "$1/Build/Products" ]; then
+              echo "::error::iOS upload slice missing (no Build/Products): $pattern"
+              missing=1
+              return
+            fi
+            if [ -n "$(find "$1/Build/Products" -type f -path '*/PhlixMobile.app.dSYM/*' -print -quit 2>/dev/null)" ]; then
+              echo "slice present: $pattern"
+            else
+              echo "::error::iOS upload slice missing (no dSYM files): $pattern"
+              missing=1
+            fi
+          }
+          check_file ios/main.jsbundle.js
+          check_dsym_slice ios/build
+          check_dsym_slice ios/build-device
+          if [ "$missing" -ne 0 ]; then
+            echo 'Refusing to upload a silently-partial ios-build-release artifact.'
+            exit 1
+          fi
+
       - name: Upload Release build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
