@@ -32,6 +32,11 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Changed — tokens re-pin: `#v0.2.3` → `#v0.2.4` (upstream release; pinned shared-literal value unchanged) (dep-wave-1216) — 2026-12-16
+
+- **Pin advanced (lane: mobile dep wave).** `@phlix/tokens` moves to the `v0.2.4` tag (annotated object `6867f7b2`, peel `9b210f9880443e1db1b1bbadecf87a4a3555adcf` — ls-remote-verified). Surgical lock move: root echo line + the tokens node's `version` `0.2.3` → `0.2.4`, `resolved` `cfae43fd…` → `9b210f98…`, and `engines.node` `>=18.0.0` → `>=20.0.0` — zero collateral.
+- **Vendored-literal belt.** The token this repo pins as a shared literal (`--accent: #f5a524`, `src/theme/tokens.ts`) is byte-identical in v0.2.3 and v0.2.4 (checked against the installed `dist/tokens.json`), so `tokens.contract.test` stays green without a fixture rotation — the same-commit docstring in `src/theme/tokens.ts` was refreshed to cite `#v0.2.4`.
+
 ### Changed — syncplay re-pin: `#v0.1.8` → `#v0.1.10` (wire-compatible releases; MessageType enum byte-ident, errorCode catalog unchanged at `@phlix/contracts#v0.5.9`) (dep-wave-1216) — 2026-12-16
 
 - **Pin advanced (lane: mobile dep wave).** `@phlix/syncplay` moves to the `v0.1.10` tag (annotated object `10f8b621`, peel `c2fbc3e8aef504be9371e6ae77a28e7ac4579f0b` — ls-remote-verified). The committed lock moves surgically: the root echo line and the syncplay node's `version` `0.1.8` → `0.1.10`, its `resolved` peel `d3cbfc7a…` → `c2fbc3e8…`, and the subtree's `engines.node` block replaced by `peerDependencies.{"@phlix/contracts": "*"}` (the v0.1.10 packaging change) — zero collateral in the lock.
