@@ -124,6 +124,13 @@
  *             retire in ONE family-clear. Mirror fixture + census + this
  *             header rotated together (ritual above), and a new bond pin in
  *             workflowInstalls.gate.test.ts reddens if fixture and list drift.
+ * 2026-12-16  activesupport (RUBY gem, CocoaPods toolchain — NOT npm-reportable)
+ *             OWNER-SANCTIONED onto the reviewed set as the alert-96 DECISION
+ *             RECORD (mobdiag rider; CVE-2026-126080 HIGH, GHSA-8474-xrp6-wh69;
+ *             patched 8.0.5.2 sits above cocoapods' declared <8 activesupport
+ *             cap and no 7.2 backport exists; dev-tooling-only exposure; census
+ *             + mirror + fixture rotated together, re-verify 2027-03-10 with
+ *             the minimatch family duty).
  *
  * ADDING AN ENTRY (only on an owner-adjudicated decision, never to un-redden
  * a build casually) — ALL mandatory:
@@ -248,6 +255,31 @@ export const ALLOWED_ADVISORIES = new Map([
       package: 'minimatch',
       justification:
         'dev-chain only (nested minimatch@10.2.6 under test-exclude@7.0.2, dev=true — same single materialisation as the sanctioned GHSA-g3hv line: jest-cli -> jest-config -> babel-jest -> babel-plugin-istanbul -> test-exclude; the hoisted root 11.0.11 and the legacy 3.1.5 copies sit outside the >=7.4.0 <=11.0.7 range); first-patched 11.0.8 is above the parent cap ^10.2.2 and NO patched 10.x exists (full 10.0.0..10.2.6 registry enumeration 2026-12-10 — 10.2.6 is the lineage head); every parent at @latest still caps below 11.x; npm fixAvailable = babel-jest@30.4.1 downgrade-major (rejected lineage); overrides REFUSED per estate S430 precedent; escape() correctness over repo-authored coverage/glob patterns only — no production surface, no attacker input; removal requires test-exclude to admit >=11.0.8 — one family-clear then drops BOTH minimatch entries + fixtures + census rows in that commit',
+    },
+  ],
+  // OWNER-SANCTIONED 2026-12-16 (mobdiag rider item 3; alerts3 probed today):
+  // GHSA-8474-xrp6-wh69 — CVE-2026-126080 (HIGH): activesupport — RUBY GEM,
+  // NPM-REPORT-INERT BY CONSTRUCTION (collectAdvisoryIds walks only
+  // report.vulnerabilities via-objects; this id can never appear in an npm
+  // audit report). The entry exists so the estate alert-96 adjudication is
+  // CENSUS-VISIBLE and MIRROR-BOUND, mirroring the windows 8469902
+  // allowlist-with-evidence precedent in shape and rigor.
+  // CHAIN: cocoapods 1.17.0 -> activesupport ~> 7.2 (Gemfile.lock resolves
+  // 7.2.4). Patched 8.0.5.2 sits ABOVE cocoapods' declared <8 cap; no 7.2.x
+  // backport exists (measured 2026-12-16).
+  // EXPOSURE: DEV/TOOLING-ONLY — the pod-install ruby process on macOS CI
+  // legs + dev boxes; nothing ships in the app binary; zero runtime surface.
+  // REMOVAL PLAN: when cocoapods admits activesupport >= 8.0.5.2 or a 7.2.x
+  // backport ships — `bundle update activesupport` + verify, then drop THIS
+  // entry + the mirror-fixture node + the census row IN THAT SAME COMMIT.
+  // RE-VERIFY BY: 2027-03-10 — runs together with the minimatch family duty
+  // probe (same c859 ritual date; one later pass can clear or sustain all).
+  [
+    'GHSA-8474-xrp6-wh69',
+    {
+      package: 'activesupport',
+      justification:
+        'ruby gem (CocoaPods toolchain), npm-report-inert — listed so the estate alert-96 adjudication is census-visible; CVE-2026-126080 (HIGH) patched only at 8.0.5.2, above cocoapods\' declared <8 activesupport cap, no 7.2.x backport (measured 2026-12-16); dev-only pod-install process, zero shipped runtime surface; removal ritual: when activesupport >= 8.0.5.2 resolves under cocoapods, drop entry + fixture node + census row in that same commit',
     },
   ],
   ]);

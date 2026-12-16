@@ -40,11 +40,34 @@
         "minimatch"
       ],
       "fixAvailable": false
+    },
+    "activesupport": {
+      "name": "activesupport",
+      "severity": "high",
+      "via": [
+        {
+          "source": 1,
+          "name": "activesupport",
+          "dependencyPath": [
+            0,
+            1
+          ],
+          "title": "Advisory GHSA-8474-xrp6-wh69",
+          "url": "https://github.com/advisories/GHSA-8474-xrp6-wh69",
+          "severity": "high",
+          "cwe": [],
+          "range": "~> 7.2"
+        }
+      ],
+      "effects": [
+        "activesupport"
+      ],
+      "fixAvailable": false
     }
   },
   "metadata": {
     "vulnerabilities": {
-      "total": 2
+      "total": 3
     }
   }
 }

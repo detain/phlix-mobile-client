@@ -179,12 +179,18 @@ describe('CI audit gate honors the reviewed-allowlist design (MW-100)', () => {
     // minimatch alert (GHSA-c859-jr93-m5j4, same flagged 10.2.6 node) was
     // OWNER-SANCTIONED onto the list 2026-12-11 (plate-wave P5; packet:
     // CHANGELOG + sync-wave register — no patched 10.x exists, parents cap
-    // below 11.x, dev-chain-only exposure, re-verify 2027-03-10).
+    // below 11.x, dev-chain-only exposure, re-verify 2027-03-10). The THIRD
+    // row is NOT an npm advisory at all: GHSA-8474-xrp6-wh69 (activesupport,
+    // ruby gem behind cocoapods 1.17.0 — estate alert-96) is an
+    // OWNER-SANCTIONED DECISION RECORD carried so the adjudication is
+    // census-visible and mirror-bound; the npm gate can never see it in a
+    // live report (the entry is inert there by construction).
     // The ids' justifications/removal plans live in the
     // gate header records — a silent add or silent drop both redden this pin.
     expect(
       idSet(fs.readFileSync(GATE, 'utf8'))
     ).toEqual([
+      'GHSA-8474-xrp6-wh69', // activesupport (HIGH, ruby pod-toolchain; npm-report-inert decision record — sanctioned 2026-12-16)
       'GHSA-c859-jr93-m5j4', // minimatch (moderate, dev-chain, escape() semantics — sanctioned 2026-12-11)
       'GHSA-g3hv-75wg-m249', // minimatch (moderate, dev-chain, test-exclude-capped)
     ]);
