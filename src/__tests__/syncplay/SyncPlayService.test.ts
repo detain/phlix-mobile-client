@@ -1095,7 +1095,26 @@ describe('SyncPlayService - playback_sync', () => {
     expect(frame?.group_id).toBe('sp_abc123');
     expect(frame?.position).toBe(42_500);
     expect(frame?.is_playing).toBe(true);
-    expect(frame?.server_time).toBeGreaterThan(0);
+    // @phlix/syncplay v0.1.10 vendor law: server_time is stamped ONLY once the
+    // clock is synced (isSyncReady gate) — a cold client's sync frame omits it.
+    expect(frame?.server_time).toBeUndefined();
+
+    // Seed one honest ms-band pong (strict match against the open-fired ping),
+    // then report again — the synced frame carries the stamp.
+    const ping = findSentMessage('syncplay_time_ping');
+    expect(typeof ping?.client_time).toBe('number');
+    MockWebSocket.simulateMessage({
+      type: 'syncplay_time_pong',
+      client_time: ping!.client_time as number,
+      server_time: Date.now(),
+    });
+    syncPlayService.reportPosition(43_000);
+    const syncedFrames = MockWebSocket.instance!.send.mock.calls
+      .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+      .filter((msg) => msg.type === 'syncplay_playback_sync');
+    expect(syncedFrames.length).toBe(2);
+    expect(syncedFrames[1].position).toBe(43_000);
+    expect(syncedFrames[1].server_time).toBeGreaterThan(0);
   });
 
   it('consumes the host-stamped rebroadcast as a re-anchor command (S291/§9.1)', async () => {
@@ -1785,7 +1804,7 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     syncPlayService.off('onPlaybackCommand');
   });
 
-  it('leaves the time_pong t2 RAW — pong is ms on BOTH carriers, NOT the mixed-unit field', async () => {
+  it('normalizes a seconds-band time_pong server_time — library sanity band (@phlix/syncplay v0.1.10)', async () => {
     syncPlayService.connect('member-123');
     await pump();
     MockWebSocket.simulateOpen();
@@ -1798,25 +1817,27 @@ describe('SyncPlayService - server_time unit normalization (R-MOBILE-01)', () =>
     expect(typeof ping?.client_time).toBe('number');
     const t1 = ping!.client_time as number;
 
-    // Deliberately NOT a live pong shape: both carriers stamp ms there
-    // (server TimeSync.php `(int)(microtime(true)*1000)`, hub nowMs()). The
-    // seconds-scale vector pins the JURISDICTION boundary — the normalization
-    // belongs to the playback/seek/sync decode family only. A helper that
-    // (mis)shared into handleTimePong would deliver offset ≈ -7e10; the raw
-    // law computes ≈ t2 - t1 + rtt/2 (≈ -1.77e12 here), two orders apart.
-    const t2 = 1_700_000_000;
+    // v0.1.9-era vendor law change: the library itself sanity-bands pong
+    // stamps — ms epochs pass raw, seconds-band values (1e9..4e9) are
+    // converted with serverTimeToMs, nonsense (finite <1e3 or 4e9..<1e13) is
+    // rejected un-sampled. The pre-v0.1.9 RAW-jurisdiction pin this test used
+    // to hold is retired UPSTREAM, not here: a 1_700_000_000 s stamp must now
+    // land as 1_700_000_000_000 ms, putting the offset at t2ms − t1 − oneWay
+    // (oneWay = trunc(rtt/2), the few-ms pump distance since the open ping),
+    // NOT the old raw t2 − t1 ≈ −1.795e12.
+    const t2ms = 1_700_000_000_000;
 
     MockWebSocket.simulateMessage({
       type: 'syncplay_time_pong',
       client_time: t1,
-      server_time: t2,
+      server_time: t2ms / 1000,
     });
 
     const status = syncPlayService.getTimeSyncStatus();
-    // rtt/2 is the few-ms pump distance since the open ping: bracket the raw
-    // law generously (a seconds-scale mis-normalization would sit ±1e12 off).
-    expect(status.offset).toBeGreaterThanOrEqual(t2 - t1 - 5);
-    expect(status.offset).toBeLessThanOrEqual(t2 - t1 + 100);
+    // Bracket the θ law generously (an un-normalized raw seconds vector would
+    // sit ≈ −1.7e12, orders below this window).
+    expect(status.offset).toBeGreaterThanOrEqual(t2ms - t1 - 5);
+    expect(status.offset).toBeLessThanOrEqual(t2ms - t1 + 100);
   });
 });
 
@@ -2019,7 +2040,7 @@ describe('SyncPlayService - TimeSync', () => {
     );
   });
 
-  it('computes offset per the pong law t3=t2: offset = t2 − t1 + rtt/2', async () => {
+  it('computes offset per the θ law t3=t2: offset = t2 − t1 − rtt/2 (S-syncplay-01)', async () => {
     // S-mobile-once-34: pongs are strictly matched against the OUTSTANDING
     // ping (library handleTimePong), so the sample's t1 must be the client_time
     // actually sent. Fake timers make the round trip DETERMINISTIC: t1 = the
@@ -2046,10 +2067,11 @@ describe('SyncPlayService - TimeSync', () => {
 
       const status = syncPlayService.getTimeSyncStatus();
       // Wire law: rtt = t4 − t1 − (t3 − t2) with t3 = t2 ⇒ rtt = 100 ms.
-      // offset = server_time − client_time + rtt/2 = 40 + 50 = 90 ms.
+      // θ law (S-syncplay-01, @phlix/syncplay v0.1.9 vendor): offset =
+      // server_time − client_time − rtt/2 = 40 − 50 = −10 ms.
       // (Pre-fix `t3 = server_time + latency` halved the term twice; the
       // pre-fix getOffset() divisor additionally crushed it to ~1 ms.)
-      expect(status.offset).toBe(90);
+      expect(status.offset).toBe(-10);
       expect(status.latency).toBe(50);
     } finally {
       jest.useRealTimers();
@@ -2078,7 +2100,7 @@ describe('SyncPlayService - TimeSync', () => {
         server_time: t1 + 40,
       });
       const before = syncPlayService.getTimeSyncStatus().offset;
-      expect(before).toBe(90);
+      expect(before).toBe(-10); // θ law: 40 − rtt/2 (see the S-syncplay-01 test above)
 
       // One honest sample first (above); now a step-back under a live ping.
       jest.advanceTimersByTime(2000); // clear the 1 s single-flight window

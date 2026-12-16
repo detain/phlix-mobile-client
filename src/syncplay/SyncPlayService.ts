@@ -57,8 +57,11 @@
  * ## TimeSync Protocol (SPEC §5, server TimeSync.php — library-owned)
  *
  * The library's `TimeSync` runs the same NTP law the server does (t3 = t2,
- * offset = t2 − t1 + rtt/2, `MAX_ACCEPTABLE_RTT` rejection, rolling weighted
- * mean, stability variance). One strictness arrives with the delegation: a
+ * offset = t2 − t1 − rtt/2 — the θ form, S-syncplay-01; `MAX_ACCEPTABLE_RTT`
+ * rejection, rolling weighted mean, stability variance), and since the v0.1.9
+ * vendor it also sanity-bands pong stamps: ms epochs pass raw, seconds-band
+ * values are converted, nonsense is rejected un-sampled. One strictness
+ * arrives with the delegation: a
  * pong is only honored against the OUTSTANDING ping (`client_time` equality,
  * an omitted `client_time` auto-matches); bare pongs drop silently — the pong
  * watchdog arms off the actual ping egress, so the zombie-socket rail keeps
