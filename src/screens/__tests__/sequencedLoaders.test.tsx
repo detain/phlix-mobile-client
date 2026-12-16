@@ -111,6 +111,21 @@ class HookHost {
     return this.commit();
   }
 
+  // Unmount semantics ported verbatim from the direct hook test's host
+  // (src/__tests__/utils/useAppActiveInterval.test.ts): run every effect
+  // cleanup, then drop the slots. Without it, a screen that mounts
+  // useAppActiveInterval leaves its REAL setInterval scheduled after the
+  // suite ends — the leak --detectOpenHandles named as the cause of the
+  // chronic "Jest did not exit" on the 60 s Recently-Added poll.
+  unmount(): void {
+    for (const slot of this.slots) {
+      const cleanup = (slot as EffectSlot | undefined)?.cleanup;
+      if (typeof cleanup === 'function') cleanup();
+    }
+    this.slots = [];
+    this.renderFn = null;
+  }
+
   private commit(): unknown {
     this.cursor = 0;
     this.pending = [];
@@ -314,6 +329,11 @@ beforeEach(() => {
 
 afterEach(() => {
   (console.error as jest.Mock).mockRestore();
+
+  // Host unmount (see HookHost.unmount): tears down the AppState
+  // subscription AND clears the live poll interval HomeScreen arms at
+  // mount — the handle that kept the jest process alive after 202/3048 green.
+  host?.unmount();
 });
 
 // ── HomeScreen: mount vs focus-refetch overlap ─────────────────────────────
