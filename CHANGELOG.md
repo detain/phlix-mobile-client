@@ -32,6 +32,10 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Changed — ruby toolchain: concurrent-ruby floor raised `< 1.3.4` → `~> 1.3, >= 1.3.8` (PR #106 substance at the current latest) (dep-wave-1216) — 2026-12-16
+
+- **Supersedes PR #106 (dependabot, 1.3.3 → 1.3.7 with a `< 1.3.8` ceiling):** per the estate latest-secure rule the current rubygems release `1.3.8` governs (registry-checked same-day). The Gemfile's 1.3.4-regression ceiling becomes an above-the-regression floor; `Gemfile.lock` moves only the concurrent-ruby version line, its DEPENDENCIES echo, and its sha256 — the rest of the iOS toolchain set is untouched. Toolchain sanity proven in-venue: `bundle install` rc=0 and `bundle exec pod --version` prints 1.17.0 under concurrent-ruby 1.3.8.
+
 ### Changed — tokens re-pin: `#v0.2.3` → `#v0.2.4` (upstream release; pinned shared-literal value unchanged) (dep-wave-1216) — 2026-12-16
 
 - **Pin advanced (lane: mobile dep wave).** `@phlix/tokens` moves to the `v0.2.4` tag (annotated object `6867f7b2`, peel `9b210f9880443e1db1b1bbadecf87a4a3555adcf` — ls-remote-verified). Surgical lock move: root echo line + the tokens node's `version` `0.2.3` → `0.2.4`, `resolved` `cfae43fd…` → `9b210f98…`, and `engines.node` `>=18.0.0` → `>=20.0.0` — zero collateral.
