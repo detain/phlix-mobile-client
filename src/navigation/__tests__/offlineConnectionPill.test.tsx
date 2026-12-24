@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/offlineConnectionPill.test.tsx — S-ui-38
+// src/navigation/__tests__/offlineConnectionPill.test.tsx — S-ui-38
 //
 // phlix-mobile-ui-060 (review mobile__ui WEB-ERR R-007): the root now carries
 // an offline pill fed by src/utils/networkState.ts. The laws pinned here are
@@ -215,8 +215,8 @@ jest.mock('@react-native-vector-icons/material-icons/static', () => ({
   default: 'MaterialIcons',
 }));
 
-import RootNavigator, { OFFLINE_PILL_TEXT } from '../../navigation/RootNavigator';
-import { clearPendingDeepLink } from '../../navigation/deepLinkGate';
+import RootNavigator, { OFFLINE_PILL_TEXT } from '../RootNavigator';
+import { clearPendingDeepLink } from '../deepLinkGate';
 
 interface NetInfoProbe {
   __emit: (state: Record<string, unknown>) => void;

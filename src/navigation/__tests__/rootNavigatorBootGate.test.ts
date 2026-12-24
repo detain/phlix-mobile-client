@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/rootNavigatorBootGate.test.ts
+// src/navigation/__tests__/rootNavigatorBootGate.test.ts
 //
 // MW-033 (review mobile__gameux #9) — source-read pin on the w04L4StructuralPins
 // precedent: this repo carries no React renderer in its test deps, and the

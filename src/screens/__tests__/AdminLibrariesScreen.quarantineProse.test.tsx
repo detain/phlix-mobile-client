@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/screens/admin/__tests__/AdminLibrariesScreen.quarantineProse.test.tsx
+// src/screens/__tests__/AdminLibrariesScreen.quarantineProse.test.tsx
 //
 // S-mui-031 (phlix-mobile-ui-040): the failed-scan badge used to print
 // `job.error_message` — raw server-sourced prose — straight into a <Text>.
@@ -137,7 +137,7 @@ jest.mock('react', () => {
 const mockAuthState = {
   user: { id: 'admin1', username: 'admin', is_admin: true },
 };
-jest.mock('../../../stores/useAuthStore', () => ({
+jest.mock('../../stores/useAuthStore', () => ({
   useAuthStore: (sel: (s: unknown) => unknown) => sel(mockAuthState),
 }));
 
@@ -159,7 +159,7 @@ const mockAdminState = {
   ),
   getScanHistory: jest.fn(async () => []),
 };
-jest.mock('../../../stores/useAdminStore', () => ({
+jest.mock('../../stores/useAdminStore', () => ({
   useAdminStore: (sel: (s: unknown) => unknown) => sel(mockAdminState),
 }));
 
@@ -172,9 +172,9 @@ jest.mock('@react-navigation/native', () => ({
   useNavigation: () => mockNavigation,
 }));
 
-import AdminLibrariesScreen from '../../AdminLibrariesScreen';
-import type { Library } from '../../../types/media';
-import type { ScanJob } from '../../../types/admin';
+import AdminLibrariesScreen from '../AdminLibrariesScreen';
+import type { Library } from '../../types/media';
+import type { ScanJob } from '../../types/admin';
 
 const LIB: Library = {
   id: 'lib1',
@@ -382,7 +382,7 @@ describe('AdminLibrariesScreen — S-mui-031 quarantined scan-failure prose', ()
 
   it('source pin: the card never renders a bare {job.error_message} child', () => {
     const src = fs.readFileSync(
-      path.resolve(__dirname, '../../AdminLibrariesScreen.tsx'),
+      path.resolve(__dirname, '../AdminLibrariesScreen.tsx'),
       'utf8',
     );
     expect(src).toContain(

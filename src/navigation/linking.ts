@@ -64,7 +64,7 @@ export const PHLIX_URL_PREFIXES = ['phlix://'];
  * the param list — full nested typing would need `NavigatorScreenParams`
  * threading through RootStackParamList/TabParamList (a cross-screen types
  * refactor outside this lane). Behavior is instead pinned at runtime by
- * src/__tests__/navigation/linking.test.ts, which drives the REAL
+ * src/navigation/__tests__/linking.test.ts, which drives the REAL
  * `getStateFromPath` over this exact object.
  */
 export const PHLIX_LINKING_CONFIG = {
@@ -111,7 +111,7 @@ export const PHLIX_LINKING_CONFIG = {
     // "Parental Controls" row. Param-free, so a path addresses it honestly —
     // same class as Passkeys/Profiles above. The screen was already
     // registered (routeRegistration gate era); this closes the linking leg,
-    // and src/__tests__/navigation/registeredRoutesGuard.test.ts now keeps
+    // and src/navigation/__tests__/registeredRoutesGuard.test.ts now keeps
     // the whole table honest.
     ParentalControls: 'parental-controls',
     // S-mobile-once-44 (phlix-mobile-once-044): the Settings→About row.
@@ -209,7 +209,7 @@ export function resolvePhlixUrl(
 // path in the path set), so hosts and paths CANNOT be paired inside a single
 // filter — each row of the table below needs its own <intent-filter>. The
 // manifest carries exactly one VIEW filter per row, held equal by
-// src/__tests__/navigation/deepLinkIntents.gate.test.ts.
+// src/navigation/__tests__/deepLinkIntents.gate.test.ts.
 // ---------------------------------------------------------------------------
 
 /** One OS-registered deep-link intent: the route it serves, its linking

@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/adminParitySlice.gate.test.ts
+// src/navigation/__tests__/adminParitySlice.gate.test.ts
 //
 // S-mobile-once-37b — the ADMIN PARITY SLICE wiring pin (part 2 of the split
 // S-mobile-once-37 step). Part 1 (S-mobile-once-37) shipped the

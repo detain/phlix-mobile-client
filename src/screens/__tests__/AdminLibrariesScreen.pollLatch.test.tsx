@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/screens/admin/__tests__/AdminLibrariesScreen.pollLatch.test.tsx
+// src/screens/__tests__/AdminLibrariesScreen.pollLatch.test.tsx
 //
 // S-ui-37 (phlix-mobile-ui-059): pollOnce used to run re-entrantly. The scan
 // status interval fires every 2500ms regardless of whether the previous pass
@@ -132,7 +132,7 @@ jest.mock('react', () => {
 const mockAuthState = {
   user: { id: 'admin1', username: 'admin', is_admin: true },
 };
-jest.mock('../../../stores/useAuthStore', () => ({
+jest.mock('../../stores/useAuthStore', () => ({
   useAuthStore: (sel: (s: unknown) => unknown) => sel(mockAuthState),
 }));
 
@@ -154,7 +154,7 @@ const mockAdminState = {
   ),
   getScanHistory: jest.fn(async () => []),
 };
-jest.mock('../../../stores/useAdminStore', () => ({
+jest.mock('../../stores/useAdminStore', () => ({
   useAdminStore: (sel: (s: unknown) => unknown) => sel(mockAdminState),
 }));
 
@@ -169,9 +169,9 @@ jest.mock('@react-navigation/native', () => ({
 
 import AdminLibrariesScreen, {
   POLL_INTERVAL_MS,
-} from '../../AdminLibrariesScreen';
-import type { Library } from '../../../types/media';
-import type { ScanJob } from '../../../types/admin';
+} from '../AdminLibrariesScreen';
+import type { Library } from '../../types/media';
+import type { ScanJob } from '../../types/admin';
 
 // S-mui-018 (phlix-mobile-ui-020): the screen's POLL_INTERVAL_MS is IMPORTED,
 // not mirrored — the advanceTimersByTime calls below move in tick-count units,

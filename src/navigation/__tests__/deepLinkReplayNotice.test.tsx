@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/deepLinkReplayNotice.test.tsx — S-mui-032
+// src/navigation/__tests__/deepLinkReplayNotice.test.tsx — S-mui-032
 //
 // phlix-mobile-ui-042 (review mobile__ui): the park-and-replay gate drops a
 // parked link that cannot resolve (foreign scheme, unmapped path, ref not
@@ -163,15 +163,15 @@ jest.mock('@react-native-vector-icons/material-icons/static', () => ({
   default: 'MaterialIcons',
 }));
 
-import RootNavigator from '../../navigation/RootNavigator';
+import RootNavigator from '../RootNavigator';
 import {
   DEEP_LINK_NOTICE_MS,
   DEEP_LINK_NOTICE_TEXT,
   parkPendingDeepLink,
   peekPendingDeepLink,
   clearPendingDeepLink,
-} from '../../navigation/deepLinkGate';
-import { navigationRef } from '../../navigation/RootNavigator';
+} from '../deepLinkGate';
+import { navigationRef } from '../RootNavigator';
 
 interface AuthState {
   isAuthenticated: boolean;

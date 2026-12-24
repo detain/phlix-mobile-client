@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/deepLinkGate.test.ts
+// src/navigation/__tests__/deepLinkGate.test.ts
 //
 // M-MOBILE-67 (review mobile__gameux Major 9): park-and-replay for deep links
 // that arrive while the app is signed out. The gate is dependency-injected
@@ -20,8 +20,8 @@ import {
   clearPendingDeepLink,
   replayDeepLinkUrl,
   type DeepLinkSource,
-} from '../../navigation/deepLinkGate';
-import { PHLIX_LINKING, PHLIX_LINKING_CONFIG } from '../../navigation/linking';
+} from '../deepLinkGate';
+import { PHLIX_LINKING, PHLIX_LINKING_CONFIG } from '../linking';
 
 function makeFakeSource() {
   let initial: string | null = null;

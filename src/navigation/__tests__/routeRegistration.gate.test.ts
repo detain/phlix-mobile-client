@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/routeRegistration.gate.test.ts
+// src/navigation/__tests__/routeRegistration.gate.test.ts
 //
 // phlix-mobile-ui-001 / phlix-mobile-ui-038 / phlix-mobile-ui-045 —
 // source-read pins (rootNavigatorBootGate.test.ts precedent: no React

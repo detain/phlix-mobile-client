@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/linking.test.ts
+// src/navigation/__tests__/linking.test.ts
 //
 // M-MOBILE-17 (review mobile__gameux M-F, part b): external entry. The
 // production pipeline is `Linking url → prefix strip → getStateFromPath →
@@ -35,7 +35,7 @@ import {
   PHLIX_LINKING_CONFIG,
   PHLIX_LINKING,
   PHLIX_URL_PREFIXES,
-} from '../../navigation/linking';
+} from '../linking';
 
 type Leaf = { name: string; params?: Record<string, unknown> };
 
@@ -201,7 +201,7 @@ describe('config ↔ container wiring', () => {
     // that arrived while signed out. The gate keeps the SAME prefixes/config
     // (pinned above via PHLIX_LINKING itself) and adds park-and-replay.
     const src = readFileSync(
-      join(__dirname, '../../navigation/RootNavigator.tsx'),
+      join(__dirname, '../RootNavigator.tsx'),
       'utf8'
     );
     expect(src).toContain('linking={gatedLinking}');

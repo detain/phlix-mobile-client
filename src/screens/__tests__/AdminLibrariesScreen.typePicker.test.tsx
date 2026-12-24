@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/screens/admin/__tests__/AdminLibrariesScreen.typePicker.test.tsx
+// src/screens/__tests__/AdminLibrariesScreen.typePicker.test.tsx
 //
 // S-ui-25 r1 (MAJOR 1): the create/edit type picker rendered the RAW
 // library-type enum tokens as chip text while the library cards read human
@@ -129,7 +129,7 @@ jest.mock('react', () => {
 const mockAuthState = {
   user: { id: 'admin1', username: 'admin', is_admin: true },
 };
-jest.mock('../../../stores/useAuthStore', () => ({
+jest.mock('../../stores/useAuthStore', () => ({
   useAuthStore: (sel: (s: unknown) => unknown) => sel(mockAuthState),
 }));
 
@@ -149,7 +149,7 @@ const mockAdminState = {
   getScanStatus: jest.fn(async () => null),
   getScanHistory: jest.fn(async () => []),
 };
-jest.mock('../../../stores/useAdminStore', () => ({
+jest.mock('../../stores/useAdminStore', () => ({
   useAdminStore: (sel: (s: unknown) => unknown) => sel(mockAdminState),
 }));
 
@@ -162,11 +162,11 @@ jest.mock('@react-navigation/native', () => ({
   useNavigation: () => mockNavigation,
 }));
 
-import AdminLibrariesScreen from '../../AdminLibrariesScreen';
+import AdminLibrariesScreen from '../AdminLibrariesScreen';
 import {
   LIBRARY_TYPES,
   libraryTypeLabel,
-} from '../../admin/adminScreenHelpers';
+} from '../admin/adminScreenHelpers';
 
 // Microtask flush for fire-and-forget void promises inside effects/handlers.
 const flush = async () => {

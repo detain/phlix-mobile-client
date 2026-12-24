@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/rootNavigatorSecurity.test.tsx — S-ui-32
+// src/navigation/__tests__/rootNavigatorSecurity.test.tsx — S-ui-32
 //
 // Two Low findings, both about the security glue welded INSIDE
 // RootNavigator.tsx (the park-and-replay gate and the Android exit guard)
@@ -168,12 +168,12 @@ jest.mock('@react-native-vector-icons/material-icons/static', () => ({
 }));
 
 import { BackHandler, Platform } from 'react-native';
-import RootNavigator, { navigationRef } from '../../navigation/RootNavigator';
+import RootNavigator, { navigationRef } from '../RootNavigator';
 import {
   parkPendingDeepLink,
   peekPendingDeepLink,
   clearPendingDeepLink,
-} from '../../navigation/deepLinkGate';
+} from '../deepLinkGate';
 
 interface AuthState {
   isAuthenticated: boolean;

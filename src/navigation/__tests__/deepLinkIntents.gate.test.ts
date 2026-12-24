@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/deepLinkIntents.gate.test.ts
+// src/navigation/__tests__/deepLinkIntents.gate.test.ts
 //
 // phlix-mobile-client__native::S-mnative-021 (review finding mobile-native-023):
 // deep-link registration used to be SCHEME-WIDE on both platforms — one
@@ -43,14 +43,14 @@ import {
   androidIntentForPath,
   isRegisteredPhlixDeepLink,
   type PhlixDeepLinkIntent,
-} from '../../navigation/linking';
+} from '../linking';
 import {
   createGatedLinking,
   peekPendingDeepLink,
   clearPendingDeepLink,
   replayDeepLinkUrl,
   type DeepLinkSource,
-} from '../../navigation/deepLinkGate';
+} from '../deepLinkGate';
 
 const manifest = fs.readFileSync(
   path.resolve(__dirname, '../../../android/app/src/main/AndroidManifest.xml'),

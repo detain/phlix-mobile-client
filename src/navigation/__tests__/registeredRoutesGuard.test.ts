@@ -5,7 +5,7 @@
  * @license   MIT
  */
 
-// src/__tests__/navigation/registeredRoutesGuard.test.ts
+// src/navigation/__tests__/registeredRoutesGuard.test.ts
 //
 // S-mobile-once-01 (phlix-mobile-once-001 critical + phlix-mobile-once-059 low).
 //
@@ -50,7 +50,7 @@ import type { NavigationState } from '@react-navigation/native';
 import {
   PHLIX_LINKING_CONFIG,
   resolvePhlixUrl,
-} from '../../navigation/linking';
+} from '../linking';
 
 /** Seam: adapt the library's generic resolver to resolvePhlixUrl's loosely
  *  typed injected-parameter contract (linking.test.ts libraryResolver
