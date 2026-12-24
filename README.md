@@ -41,13 +41,21 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   server's contract error as a readable sentence.<!-- S-mobile-once-32 -->
 - **Media Library**: Browse movies, series, music, and photos organized by library
 - **Media Playback**: Full-screen video player with a draggable seek bar plus
-  ±15-second jump buttons, subtitle track selection (applied to the playing
-  video immediately), an audio track picker (your pick is applied to the
-  playing video immediately and remembered for the loaded title — not sent
-  to your account; see Subtitle & Audio Tracks below), quality
-  pinning (see Quality Selection below), a sleep timer, and offline playback
-  of downloaded items. Volume follows the **system hardware volume** (there
-  is no in-app slider), and a playback-speed sheet sets the rate from **0.5×** to **3×**.<!-- S-mobile-once-10 -->
+  ±15-second jump buttons, subtitle track selection (immediate on Android;
+  on iOS the pick is remembered for the session while the external sidecar
+  renderer stays an open seam — see Subtitle & Audio Tracks below), an audio
+  track picker (your pick is applied to the playing video immediately and
+  remembered for the loaded title — the in-player menus are per-session; the
+  account-persisting language defaults live in Settings; see User Preferences
+  below), quality pinning (see Quality Selection below), an **aspect ratio**
+  picker (**Fit**, **Fill**, **Stretch**, applied live for the session), a
+  sleep timer, and offline playback of downloaded items. A vertical-drag
+  **gesture HUD** rides the player surface: the **left half adjusts
+  brightness, the right half adjusts volume** (drag up to raise, down to
+  lower; both arms are native), and a playback-speed sheet sets the rate from
+  **0.5×** to **3×**. Subtitle **appearance** (size, color, background,
+  position) is configured on its own Settings card and persisted on the
+  device, rendering styled on Android.<!-- S-mobile-once-10 --><!-- S-monce-012 -->
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
 > **Background/lock-screen audio playback is iOS-only today — Picture in
@@ -62,18 +70,25 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 > playback and PiP has no background audio bed behind it. That Android
 > background half is a feature-scale gap, not a configuration oversight.
 - **Subtitle & Audio Tracks**: The player's menus list the server's subtitle
-  and audio tracks per title. Both selections are **live**: picking a subtitle
-  track (or Off) applies to the playing video immediately via the native
-  `subtitleUrl` arm, and picking an audio track applies immediately via the
-  native `setAudioTrack` command (iOS selects the option on the asset's
-  audible `AVMediaSelectionGroup`; Android installs a Media3
-  `TrackSelectionOverride`). The switch is keyed by each track's per-type
-  ordinal `index` — the same ordering the server's master playlist uses for
-  its audio renditions — never the internal database id, so the selection
-  resolves against what the player actually loaded. Your pick is remembered
-  for the loaded title (a new title resets it, and nothing is sent to your
-  account).
-  <!-- S-mobile-once-10 / S-mobile-once-10b -->
+  and audio tracks per title, and the picks are **live** on the playing
+  video. Audio selection applies immediately via the native `setAudioTrack`
+  command on both platforms (iOS selects the option on the asset's audible
+  `AVMediaSelectionGroup`; Android installs a Media3
+  `TrackSelectionOverride`). Subtitle selection is **platform-split**: on
+  Android a pick (or Off) re-prepares the item with the signed WebVTT
+  sidecar and renders immediately in the Media3 subtitle view; on iOS the
+  pick is stored on the view and applied to the live asset wherever a
+  legible track group exists (muxed direct-play files), while the server's
+  usual external signed sidecars have no AVPlayer renderer yet — that
+  rendering half is the disclosed open `TODO(E3-native)` seam. The switch is
+  keyed by each track's per-type ordinal `index` — the same ordering the
+  server's master playlist uses for its audio renditions — never the
+  internal database id, so the selection resolves against what the player
+  actually loaded. An in-player pick is remembered for the loaded title only
+  (a new title resets it); the account-persisting knobs are the separate
+  **Audio language** and **Subtitle language** rows in Settings, saved via
+  `GET/PUT /users/me/settings`.
+  <!-- S-mobile-once-10 / S-mobile-once-10b --><!-- S-monce-012 -->
 - **Quality Selection**: When a title falls back to on-demand transcoding (the direct file isn't natively playable), a quality menu in the player lets you pick **Auto** — native adaptive bitrate — or pin a specific resolution rung; the menu is hidden entirely for titles that play back directly. Your choice is remembered as your default for next time, and switching mid-playback resumes from where you left off instead of restarting.
 - **Search**: Global text search across all media types, plus an **advanced
   filter sheet**: filter by genre, content rating, and year range, and choose
@@ -89,8 +104,11 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   playing automatically** and
   **Auto-play next episode**, plus a **Default video quality** row that opens a
   picker — **Auto**, 2160p (4K), 1080p (Full HD), 720p (HD), 480p (SD) — whose
-  choice seeds every player session. **Appearance**: signed-in users get a
-  **Theme** row fed by the server's own theme gallery (built-ins plus
+  choice seeds every player session, plus **Audio language** and **Subtitle
+  language** rows that open curated pickers whose pick is saved to your
+  account (`GET/PUT /users/me/settings`, keys `preferred_audio_language` /
+  `preferred_subtitle_language`) and pulled back on sign-in. **Appearance**:
+  signed-in users get a **Theme** row fed by the server's own theme gallery (built-ins plus
   installed-and-enabled UI-theme plugins); the pick is saved to your account,
   and which themes actually render on mobile — how plugin themes layer over
   their parent chain, and what a saved id the server no longer knows becomes —
@@ -108,9 +126,10 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   ships in English and there is no in-app language switcher. Media *track*
   languages are a separate thing: subtitle and audio tracks come from your
   server's content per title and both appear in the player's track menus —
-  both kinds of row apply to the video live (an audio pick is remembered for
-  the loaded title only, not on your account; see Subtitle & Audio Tracks
-  above).
+  a pick there is scoped to the loaded title (see Subtitle & Audio Tracks
+  above), while the account-persisting preference is the **Audio language**
+  and **Subtitle language** rows in Settings (User Preferences above), saved
+  to your account via `GET/PUT /users/me/settings`.
   String extraction into translatable catalogs is a **partial extraction
   underway** (the console client's `Lang` catalogs are the estate precedent):
   an `en` catalog, a key/placeholder parity guard (`npm run check:i18n`) and

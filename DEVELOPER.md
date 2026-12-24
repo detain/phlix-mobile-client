@@ -470,8 +470,8 @@ interface SettingsState {
                           //          from this and writes fresh picks back
   autoplay: boolean; // true
   autoPlayNextEpisode: boolean; // true
-  defaultSubtitleLanguage: string; // 'en' — STORE-ONLY, not yet exposed (see below)
-  defaultAudioLanguage: string; // 'en' — STORE-ONLY, not yet exposed (see below)
+  defaultSubtitleLanguage: string; // 'en' — local mirror of the server's preferred_subtitle_language (see below)
+  defaultAudioLanguage: string; // 'en' — local mirror of the server's preferred_audio_language (see below)
   // Downloads
   downloadQuality: string; // 'high'
   maxConcurrentDownloads: number; // 2
@@ -489,8 +489,8 @@ interface SettingsState {
   setDefaultQuality: (quality: string) => void;
   setAutoplay: (autoplay: boolean) => void;
   setAutoPlayNextEpisode: (autoplay: boolean) => void;
-  setDefaultSubtitleLanguage: (language: string) => void; // no UI caller today
-  setDefaultAudioLanguage: (language: string) => void; // no UI caller today
+  setDefaultSubtitleLanguage: (language: string) => void; // Settings' Subtitle language row (account-mirrored, see below)
+  setDefaultAudioLanguage: (language: string) => void; // Settings' Audio language row (account-mirrored, see below)
   setDownloadQuality: (quality: string) => void;
   setMaxConcurrentDownloads: (max: number) => void;
   setDownloadPath: (path: string) => void;
@@ -506,17 +506,28 @@ interface SettingsState {
 }
 ```
 
-**Media-language prefs are STORE-ONLY today**<!-- S-mobile-once-39 -->:
-`defaultSubtitleLanguage`/`defaultAudioLanguage` are typed, persisted and
-settable, but no Settings screen exposes them and no playback code reads
-them — dormant groundwork for future default-track selection, NOT a live
-preference. The app's own UI is likewise **English-only today**: string
+**Media-language prefs are ACCOUNT-PERSISTED**<!-- S-mobile-once-36 -->:
+`defaultSubtitleLanguage`/`defaultAudioLanguage` are the local mirrors of the
+server's `preferred_subtitle_language`/`preferred_audio_language` keys at
+`GET/PUT /users/me/settings` (whitelisted free-string keys). Settings' Playback
+card exposes both as **Audio language** / **Subtitle language** picker rows:
+a write mirrors optimistically into the store, PUTs the single whitelisted key,
+and reverts plus alerts on rejection — the UI never lies about what the server
+holds; on (re)login the server row is pulled back as the authority
+(`SettingsScreen.tsx`). No playback code consumes the values as a default-track
+selector yet — the wire preference ships ahead of the auto-select arm. The
+subtitle **appearance** rows (size/color/background/position) are deliberately
+NOT server-mirrored: the settings wire carries no appearance keys, so they
+persist device-locally (`useSettingsStore.ts`). The app's own UI is likewise
+**English-only today**: string
 extraction is a **partial extraction underway** — an `en` catalog
 (`src/i18n/lang/en.json`) behind one resolver, a key/placeholder parity
 guard (`npm run check:i18n`, ported from the console client's `Lang` +
 `resources/lang/*` precedent) and a grow-only pinned-file list of
-converted call sites — **no switcher yet**. The only user-facing "language"
-surface is per-title subtitle/audio track selection in the player. Do not
+converted call sites — **no switcher yet**. The user-facing "language"
+surfaces are about MEDIA language, not UI locale: the account-persisted
+Audio/Subtitle language rows in Settings and per-title subtitle/audio track
+selection in the player. Do not
 add a locale switcher while `en` is the only catalog — a picker over one
 locale is the half-wired layer the finding warns against.
 
