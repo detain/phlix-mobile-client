@@ -738,8 +738,10 @@ export class SyncPlayService {
 
   /**
    * Ask the server for the open-room list (bare `syncplay_group_list`; the
-   * answer arrives as onGroupListUpdate). The library has no sender for this
-   * verb; the transport frames it identically.
+   * answer arrives as onGroupListUpdate). S-sp-019: this is the library's
+   * `listGroups()` sender, reached through the transport's egress-truth
+   * wrapper — the retired hand-rolled framing stood on a false "the library
+   * has no sender" premise.
    */
   requestGroupList(): void {
     this.transport?.requestGroupList();

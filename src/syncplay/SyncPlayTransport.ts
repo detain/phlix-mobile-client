@@ -27,9 +27,13 @@
  *    socket took it"; lastWriteSucceeded() reports the SINK outcome so the
  *    service can keep its optimistic-mirror law (phlix-mobile-data-021: store
  *    writes only on a frame that actually hit an OPEN socket).
- *  - Verbs the library has no senders for: syncplay_group_list (bare request)
- *    and syncplay_host_transfer (offer) go out through requestGroupList() /
- *    requestHostTransfer() with library-identical framing.
+ *  - Every outbound verb is the library's. requestGroupList() /
+ *    requestHostTransfer() are thin egress-truth wrappers over its own
+ *    listGroups() / transferHost() senders; S-sp-019 retired the hand-rolled
+ *    framing that stood on the false premise that the library had no sender
+ *    for syncplay_group_list / syncplay_host_transfer. This module builds no
+ *    wire frame any more — primeFromStore()'s synthesized group_state is the
+ *    only one, and it is inbound-only (it never leaves the socket).
  *
  * Behaviour deltas accepted with the switch (law lives in the library now):
  *  - Pongs are matched against the outstanding ping (client_time equality, or
@@ -42,7 +46,7 @@ import {
   PROTOCOL_VERSION,
   SyncPlayClient,
 } from '@phlix/syncplay';
-import type { SyncPlayClientOptions, SyncPlayGroup as LibrarySyncPlayGroup } from '@phlix/syncplay';
+import type { SyncPlayClientOptions } from '@phlix/syncplay';
 import { MAX_INBOUND_FRAME_BYTES } from './frameLimits';
 import type { SyncPlayGroup } from './SyncPlayService';
 
@@ -232,45 +236,40 @@ export class SyncPlayTransport {
   }
 
   /**
-   * Bare group_list request (server answers with syncplay_group_list). The
-   * library has no sender; framing matches its encode() byte-shape.
+   * Bare group_list request (server answers with syncplay_group_list) — the
+   * library's own `listGroups()` sender (S-sp-019; it shipped in the v0.1.9
+   * era, src/client.ts:1241). The return is EGRESS truth: the dispatch verdict
+   * AND the sink outcome, so a frame the socket never took reports false.
    */
   requestGroupList(): boolean {
-    return this.writeRaw({
-      type: SYNCPLAY_MESSAGE_TYPES.GROUP_LIST,
-      protocol_version: PROTOCOL_VERSION,
-      timestamp: Date.now(),
-    });
+    const dispatched = this.client.listGroups();
+    return dispatched && this.lastSinkOk;
   }
 
   /**
-   * Host-transfer offer: ask the server to elect targetMemberId as host. The
-   * library owns the inbound side (host_transfer fold); it has no sender.
+   * Host-transfer offer: ask the server to elect targetMemberId as host — the
+   * library's own `transferHost()` sender (S-sp-019; src/client.ts:1303).
+   *
+   * The priming leg stays: `transferHost()` is group-gated (it answers false
+   * with no cached group), and after a mid-party reconnect the cache is cold
+   * until the next group_state lands while the store already holds the room.
+   *
+   * `current_host_id` law (S-sp-019 verification): the library stamps it with
+   * this client's self-asserted `memberId`, and that is authoritative. Neither
+   * carrier reads the field to decide the transfer — the server
+   * (`SyncPlayManager::handleHostTransfer`) and the hub relay
+   * (`handleCanonicalHostTransfer`) both authorize from the authenticated
+   * connection's own id and consume only `new_host_id` — and both reject a
+   * non-host sender with NOT_HOST before the stamp is ever looked at. So on
+   * every ACCEPTED frame the sender is the host and its memberId IS the
+   * current host id: the two stamps can only differ on a frame the server
+   * discards. The retired hand-rolled `group.host_id ?? memberId` was the
+   * second semantics for one verb on one wire, and it is gone.
    */
   requestHostTransfer(targetMemberId: string, storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    const group: LibrarySyncPlayGroup | null = this.client.getGroup();
-    if (group === null) {
-      return false;
-    }
-    return this.writeRaw({
-      type: SYNCPLAY_MESSAGE_TYPES.HOST_TRANSFER,
-      protocol_version: PROTOCOL_VERSION,
-      timestamp: Date.now(),
-      group_id: group.group_id,
-      // SPEC §host_transfer request triple. Both ids are self-asserted on the
-      // wire (SPEC §9 law) — the server authorizes by the authenticated
-      // connection and rejects non-host senders (SyncPlayManager.php:1505).
-      current_host_id: group.host_id ?? this.client.getMemberId(),
-      new_host_id: targetMemberId,
-    });
-  }
-
-  /** Direct service-issued write with sink-outcome reporting. */
-  writeRaw(frame: Record<string, unknown>): boolean {
-    const ok = this.write(frame);
-    this.hooks.onSendResult(frame, ok);
-    return ok;
+    const dispatched = this.client.transferHost(targetMemberId);
+    return dispatched && this.lastSinkOk;
   }
 
   private write(frame: Record<string, unknown>): boolean {
