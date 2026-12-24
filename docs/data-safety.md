@@ -64,6 +64,19 @@ subtree is selected with store access (Q3).
 | Play Data-Safety mapping | Doesn't add a collected type; it conditions the **"data encrypted in transit"** answers for every collected type above → **OPEN (Q4)**: the honest form answer is "encrypted in transit when the user's server is reached over TLS; the app warns in UI whenever a dial is cleartext". Confirm acceptable Play wording with store access. |
 | Apple label | No effect on NSPrivacyCollectedDataTypes; ATS posture is in `Info.plist`, not the manifest. |
 
+## Row 5 — Foreground service: `FOREGROUND_SERVICE_DATA_SYNC`, type `dataSync`<!-- S-monce-037 (finding mobile-once-038) -->
+
+| Field | Value |
+|---|---|
+| What it is | An Android 14+ (targetSdk 36) foreground-service TYPE permission — a declaration, not a collected data type. The platform refuses the foreground transition unless the type is granted both as a permission and on the service component that calls `startForeground()`. The app declares exactly one FGS type. |
+| Permission cite | `android/app/src/main/AndroidManifest.xml:24` — `android.permission.FOREGROUND_SERVICE_DATA_SYNC` (S-native-13 / phlix-mobile-native-012). It is the only `FOREGROUND_SERVICE*` permission in any committed manifest (grep-verified: one hit in `android/app/src/main/AndroidManifest.xml`, no other source-set manifest carries it) — no location, camera, microphone, media-projection or health FGS. |
+| Service cite (the merge) | The app registers NO service class of its own: the only foreground service is WorkManager's `androidx.work.impl.foreground.SystemForegroundService`, whose class entry arrives through the androidx.work library's manifest merge. `android/app/src/main/AndroidManifest.xml:123-126` adds `android:foregroundServiceType="dataSync"` to that same library entry via a `tools:node="merge"` element — the documented WorkManager recipe, no re-registration, no merger collision. The merged manifest under the app's build intermediates (the single `SystemForegroundService` entry carrying the type attribute) is the acceptance evidence. |
+| Purpose (the Play justification) | User-initiated resumable downloads, nothing else: the download lane enqueues through `WorkManager.enqueueUniqueWork` (`android/app/src/main/java/com/phlixmobile/download/PhlixDownloaderModule.kt:111`, unique-per-taskId series, `ExistingWorkPolicy.REPLACE`) and `PhlixDownloadWorker` promotes the running download to foreground with `setForegroundAsync(buildForegroundInfo())` (`PhlixDownloadWorker.kt:228`) so it survives backgrounding. The promotion is bounded at 2 s (`FOREGROUND_PROMOTION_TIMEOUT_SECONDS = 2L`, `PhlixDownloadWorker.kt:117`, fs-pinned by `src/__tests__/sMnative033ForegroundBound.gate.test.ts`) and fail-soft — on refusal the download simply proceeds without the FGS (`PhlixDownloadWorker.kt:236`). The `getForegroundInfo()` override (`PhlixDownloadWorker.kt:255`) re-presents the identical ongoing frame on the SystemForegroundService restore path. |
+| Notification | The FGS frame is built on-device on the app's own `phlix-downloads` channel (`PhlixDownloadWorker.kt:111`, stable `NOTIFICATION_ID` 513 at `:110`, LOW importance, ongoing) — no data leaves the device through it and no third party sees it. |
+| Play Data-Safety mapping | No collected data type. This is a **foreground-services / sensitive-permissions disclosure** item: the honest Console answer is type `dataSync`, purpose = the resumable-download lane recorded above. |
+| Console state | **NOT VERIFIABLE FROM THIS REPO.** Google Play's foreground-services policy requires the type and justification to be declared in the Play Console per release; whether that Console-side declaration exists for the live listing cannot be read from the checkout. The FGS row of the docs/signing.md Release Checklist is the tick that reconciles Console state with this record; until a human with Console access ticks it, the Console declaration is OPEN — never assumed filed here. |
+| Apple label | Not applicable — the FGS type declaration is a Google Play instrument with no App Store analogue; nothing here adds an `NSPrivacyCollectedDataType` entry. |
+
 ## Cross-row summary for the forms
 
 - **Collected and shared with the user's own infrastructure:** email, user
@@ -84,9 +97,12 @@ subtree is selected with store access (Q3).
 
 ## Maintenance law
 
-The four rows above must keep tracing to their code cites. Whoever changes
+The rows above must keep tracing to their code cites. Whoever changes
 `SecureStorage.ts`, `deviceIdentity.ts`/`client.ts` headers,
-`NotificationService.ts`/the manifest permission, or the cleartext lane
-updates this worksheet, `docs/PRIVACY.md`, and (for iOS)
-`ios/PhlixMobile/PrivacyInfo.xcprivacy` in the same change; the release gate is
-the docs/signing.md Release Checklist privacy rows.
+`NotificationService.ts`/the manifest permission, the cleartext lane, or the
+foreground-service lane (Row 5: the `FOREGROUND_SERVICE_DATA_SYNC` permission,
+the `SystemForegroundService` merge entry, or the `PhlixDownloadWorker`/
+`PhlixDownloaderModule` promotion path) updates this worksheet,
+`docs/PRIVACY.md`, and (for iOS) `ios/PhlixMobile/PrivacyInfo.xcprivacy` in the
+same change; the release gate is the docs/signing.md Release Checklist privacy
+rows.
