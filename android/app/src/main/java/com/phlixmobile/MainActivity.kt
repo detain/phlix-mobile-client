@@ -26,6 +26,29 @@ class MainActivity : ReactActivity() {
   private var phlixPipOwner: WeakReference<PhlixPlayerView>? = null
 
   /**
+   * S-mnative-008 (finding mobile-native-008): true between the false edge
+   * of [onPictureInPictureModeChanged] and the lifecycle signal that lands
+   * it. The edge itself proves only that the window stopped being the
+   * visible surface — see the docblock on that method for the two exits.
+   */
+  private var phlixPipExitArmed = false
+
+  /**
+   * S-mnative-008: the system's own leave witness ([onUserLeaveHint]) while
+   * an exit edge was in flight. Set only from an armed edge, so a Home press
+   * that leaves a live floating window alone can never be carried forward to
+   * condemn a later expand arrow.
+   */
+  private var phlixPipUserLeaveWitness = false
+
+  /**
+   * S-mnative-008: the activity's own foreground posture, tracked here
+   * because the exit edge needs it and Activity.isResumed() is API 28+ while
+   * minSdk is 24 (see the note in exitPhlixPictureInPicture).
+   */
+  private var phlixActivityResumed = false
+
+  /**
    * S-mobile-once-13 (finding mobile-once-031): Android PiP entry — the
    * counterpart of the iOS surface (PhlixPlayerView.swift startPiP, which
    * guards AVPictureInPictureController.isPictureInPictureSupported). PiP
@@ -73,11 +96,31 @@ class MainActivity : ReactActivity() {
     get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
 
   /**
-   * S-mobile-once-13: the documented Android hook for "the user closed the
-   * floating window". The activity is ALREADY paused while floating, so a
-   * dismissal produces onStop WITHOUT a fresh onHostPause — RN's lifecycle
-   * listener never fires, and the M14 posture (no audio bed behind a closed
-   * app) would silently regress. Forward the edge to the owning view.
+   * S-mobile-once-13 / S-mnative-008 (finding mobile-native-008): the false
+   * edge of this hook is the ONLY exit signal the activity gets for "the
+   * floating window is gone" — while the window is up the activity is
+   * already paused, so RN's onHostPause never fires again and the M14
+   * posture (no audio bed behind a closed app) would silently regress.
+   *
+   * The edge is NOT dismissal evidence by itself, though: tapping the expand
+   * arrow fires the SAME false edge, and pausing there silences playback
+   * that should have carried on in the bigger surface. The two exits
+   * separate on the activity's own posture, which only the lifecycle can
+   * tell:
+   *
+   *  - expand-to-fullscreen — the activity is resumed, or goes resumed
+   *    right after the edge (onResume, and no onStop). Playback continues;
+   *    the view falls back under RN's ordinary lifecycle.
+   *  - user ✕ / swipe-the-window-away — the activity never goes resumed;
+   *    the system moves the task (onStop, typically with onUserLeaveHint).
+   *    Forward the edge to the owning view, which pauses.
+   *
+   * The edge can arrive on either side of onResume (the platform's ordering
+   * is version-dependent), so it only ARMS the verdict when the posture is
+   * still paused; [resolvePhlixPictureInPictureExit] settles it from
+   * whichever signal lands first — a resumed posture at the edge itself,
+   * [onResume] (expand), or [onStop] (dismissal; stop wins over a pending
+   * resume, because an app that stopped has left the foreground).
    */
   override fun onPictureInPictureModeChanged(
     isInPictureInPictureMode: Boolean,
@@ -85,8 +128,71 @@ class MainActivity : ReactActivity() {
   ) {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     if (!isInPictureInPictureMode) {
-      phlixPipOwner?.get()?.onPhlixPictureInPictureDismissed()
-      phlixPipOwner = null
+      if (phlixActivityResumed) {
+        // Already back in the fullscreen surface when the callback landed:
+        // a dismissal cannot reach a resumed activity, so this is the
+        // expand edge. Settle any pending arm as an expansion (no pause)
+        // and drop the owner — a stale dismissal hook on a view that keeps
+        // playing is what must not survive the expansion.
+        resolvePhlixPictureInPictureExit(dismissal = false)
+        phlixPipOwner = null
+      } else {
+        phlixPipExitArmed = true
+        phlixPipUserLeaveWitness = false
+      }
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    phlixActivityResumed = true
+    // S-mnative-008: resumed with an exit still armed and no stop in
+    // between — the window expanded, it was not dismissed.
+    resolvePhlixPictureInPictureExit(dismissal = false)
+  }
+
+  override fun onPause() {
+    super.onPause()
+    // S-mnative-008: the resumed posture ends at the PAUSE, not at the
+    // stop. Entering PiP pauses the activity without stopping it (the
+    // window is still on screen), so a flag that stayed true across the
+    // floating session would read every exit as an expansion — which is
+    // the mirror image of the bug this step cures.
+    phlixActivityResumed = false
+  }
+
+  override fun onStop() {
+    super.onStop()
+    phlixActivityResumed = false
+    // S-mnative-008: stopped while an exit is armed — the task moved and
+    // the app left the foreground. Dismissal.
+    resolvePhlixPictureInPictureExit(dismissal = true)
+  }
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    // The system's own "user left" witness (Home, back). Recorded only
+    // against an armed edge, so it can never condemn a later expand.
+    if (phlixPipExitArmed) phlixPipUserLeaveWitness = true
+  }
+
+  /**
+   * S-mnative-008: render the verdict for the PiP exit edge, exactly once —
+   * the arm drops here, so neither the sibling lifecycle signal nor a later
+   * edge can double-forward one exit. `dismissal` is the posture evidence;
+   * the [onUserLeaveHint] witness is paired with it as the acceptance's
+   * belt. Either way the weak owner is dropped: past the false edge the
+   * floating window is gone, and on the expand path the view must NOT be
+   * left with a stale dismissal hook while it keeps playing fullscreen.
+   */
+  private fun resolvePhlixPictureInPictureExit(dismissal: Boolean) {
+    if (!phlixPipExitArmed) return
+    phlixPipExitArmed = false
+    val leaveWitness = phlixPipUserLeaveWitness
+    phlixPipUserLeaveWitness = false
+    if (dismissal || leaveWitness) {
+      phlixPipOwner?.get()?.onPhlixPictureInPictureDismissed()
+    }
+    phlixPipOwner = null
   }
 }
