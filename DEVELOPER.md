@@ -263,7 +263,7 @@ android/.../player/
 
 ### Passkeys / WebAuthn — PhlixWebAuthn
 
-A second native module implements platform passkeys (WebAuthn) on both platforms. The bridge is intentionally thin: the server's WebAuthn options go in as a JSON string and the authenticator's attestation/assertion comes back as a JSON string — **all base64url <-> binary conversion happens natively** (in Swift on iOS; not at all on Android, where Credential Manager works directly in WebAuthn JSON).
+A second native module implements platform passkeys (WebAuthn) on both platforms. The bridge is intentionally thin: the server's WebAuthn options go in as a JSON string and the authenticator's response comes back as a JSON string; on iOS the base64url encoding/decoding happens natively in Swift, while on Android Credential Manager works directly with the WebAuthn JSON and the bridge performs no base64url conversion.
 
 **iOS** — `ios/LocalPods/PhlixPlayer/PhlixWebAuthn.swift` + `PhlixWebAuthn.m`:
 
@@ -664,8 +664,8 @@ The command canon (jest invocations, coverage, `npm run typecheck`,
 here.
 
 Native/JS-only modules are mocked in `jest.setup.js` (reanimated via
-`react-native-reanimated/mock`, notifee stubbed inline) — there is no
-`src/stubs/` directory; mocks are test infrastructure, not an app layer.
+`react-native-reanimated/mock`, notifee stubbed inline) — mocks are test
+infrastructure, not an app layer.
 
 ### Native Module Development
 
@@ -673,7 +673,7 @@ Native/JS-only modules are mocked in `jest.setup.js` (reanimated via
 
 1. Modify files in `ios/LocalPods/PhlixPlayer/` (this pod holds all four iOS native families — `PhlixPlayer*`, `PhlixDownloader*`, `PhlixRandom*`, `PhlixWebAuthn*` — the source glob auto-includes new files)
 2. Run `bundle exec pod install --project-directory=ios` from the repo root (after `bundle install`)
-3. Clean and rebuild: `xcodebuild clean`
+3. Clean and rebuild: `xcodebuild -workspace ios/PhlixMobile.xcworkspace -scheme PhlixMobile clean`
 4. Verify in Xcode that changes compile
 5. If the change added/removed a native pod (a new dependency with an iOS podspec, not just an edit to existing pod sources), commit the regenerated `ios/Podfile.lock` — CI's `npm run check:podfile-lock` leg (`scripts/check-podfile-lock.mjs`, M-MOBILE-09) fails loud when the committed lock no longer names every auto-linked pod; the gate needs no macOS, so run it locally before pushing
 

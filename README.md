@@ -1,13 +1,6 @@
 # Phlix Mobile
 
 [![CI](https://github.com/detain/phlix-mobile-client/actions/workflows/test.yml/badge.svg)](https://github.com/detain/phlix-mobile-client/actions/workflows/test.yml)
-<!-- M-MOBILE-56 (review mobile__writer): the semver-tag version badge was
-     retired. The repo publishes no versioned git tags — the only tag is the
-     release machinery's rolling `latest` (build-android.yml re-points it at the
-     current tip on every master push, publish-first: upload the asset, then
-     force-move the tag and edit the release — it is never deleted first), which `sort=semver` can never
-     resolve. The app's real version lives in package.json; the rolling
-     `latest` GitHub prerelease is described in §CI/CD and §Deployment. -->
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![React Native](https://img.shields.io/badge/React%20Native-0.88-61dafb?logo=react&logoColor=white)](https://reactnative.dev/)
 [![Node](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -16,7 +9,7 @@ A cross-platform mobile application for media playback, built with React Native.
 
 ## Project Overview
 
-Phlix Mobile is a React Native application built for the **Phlix media server** — it speaks the `phlix-server` `/api/v1` API directly, with remote access routed through the **Phlix Hub** relay. It is not a generic client for other media-server APIs and does not speak Jellyfin or Emby APIs. It provides a native mobile experience with:
+Phlix Mobile is a React Native application built for the **Phlix media server** — it speaks the `phlix-server` `/api/v1` API directly, with remote access routed through the **Phlix Hub** relay. It is not a generic client for other media-server APIs and does not speak the Jellyfin or Emby APIs. It provides a native mobile experience with:
 
 - **Movies & TV Series**: Browse, search, and play media content
 - **Music Playback**: Listen to your music library with full playback controls
@@ -58,20 +51,17 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   device, rendering styled on Android.<!-- S-mobile-once-10 --><!-- S-monce-012 -->
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
-> **Background/lock-screen audio playback is iOS-only today — Picture in
-> picture is not.** The iOS player activates a `.playback` `AVAudioSession`
-> and the app declares `UIBackgroundModes = [audio, fetch]`: `audio` is what
-> keeps a "music in pocket" track playing, and `fetch` is the documented mode
-> for continuing network content retrieval in the background — the honest
-> declaration for the download/resume work this app does (the rationale
-> ships as a comment beside the key in `ios/PhlixMobile/Info.plist`). PiP is genuinely live on BOTH platforms: the 📺
-> control renders on Android as well, whose command surface implements
-> startPiP/stopPiP (S-mobile-once-13 / finding mobile-once-031) — the
-> floating window works from the foreground, and both exit edges
-> (user-dismiss and stopPiP) pause playback explicitly. What Android still
-> lacks is a **MediaSession / foreground service**: backgrounding stops
-> playback and PiP has no background audio bed behind it. That Android
-> background half is a feature-scale gap, not a configuration oversight.
+> **Background/lock-screen audio playback is iOS-only today; picture-in-picture
+> (PiP) is not — it is genuinely live on both platforms.** The iOS player
+> activates a `.playback` `AVAudioSession` and declares `UIBackgroundModes =
+> [audio, fetch]` (the honest declaration for the download/resume work this
+> app does; the rationale ships as a comment beside the key in
+> `ios/PhlixMobile/Info.plist`), and Android's 📺 control implements
+> startPiP/stopPiP (S-mobile-once-13 / finding mobile-once-031), so PiP works
+> from the foreground there too and both exit edges (user-dismiss and stopPiP)
+> pause playback explicitly. What Android still lacks is a **MediaSession /
+> foreground service**: backgrounding stops playback and PiP has no background
+> audio bed behind it — a feature-scale gap, not a configuration oversight.
 - **Subtitle & Audio Tracks**: The player's menus list the server's subtitle
   and audio tracks per title, and the picks are **live** on the playing
   video. Audio selection applies immediately via the native `setAudioTrack`
@@ -254,14 +244,14 @@ Phlix Mobile supports **Hub Mode** for remote access to your Phlix servers:
 - **Multi-Server Support**: View and manage multiple claimed servers from a single app
 - **Server Switching**: Quickly switch between servers with the Server Switcher
 - **Direct Mode**: Connect directly to your server over LAN when on the same network
-- **Relay Mode**: Connect to your server remotely via the Hub relay when away from home
+- **Relay Mode**: Connect to your server remotely via the hub relay when away from home
 
 #### Hub Connection Modes
 
 | Mode | Description | Use Case |
 |------|-------------|----------|
 | **Direct** | Connects directly to server hostname (e.g., `http://192.168.1.100:8096`) | Same network as server |
-| **Relay** | Routes traffic through Hub relay endpoint | Remote access when not on same network |
+| **Relay** | Routes traffic through the hub relay endpoint | Remote access when not on same network |
 
 Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keychain vault via `react-native-keychain` (the plugin provides access to the Keychain on iOS and the Keystore on Android); `AsyncStorage` holds only non-secret session metadata — hub URL, user id, expiry, active server, connection mode. Pre-vault installs that stored the whole session in plaintext `AsyncStorage` are migrated on first read, and signing out of the hub wipes both the vault slots and the metadata blob.
 
@@ -285,6 +275,7 @@ Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keych
 | [docs/data-safety.md](docs/data-safety.md) | Google Play Data-Safety / App Store privacy-label working worksheet — every collection site traced to a code cite |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Privacy policy draft source text — STATUS: DRAFT; publication and the store-listing answers are owner-gated (open questions enumerated there) |
 | [CHANGELOG.md](CHANGELOG.md) | Landed-change history (repo-local format, see its header preamble) |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Human contribution entry point: ground rules live in AGENTS.md; commit-subject and CHANGELOG duties; version-bump duties summarized |
 | [AGENTS.md](AGENTS.md) | Contributor/agent ground rules for this repo (store-vs-stores trap, wire law, venue — terms defined in *Reading the docs* below) |
 | [CLAUDE.md](CLAUDE.md) | The condensed agent-context regeneration Claude Code loads (same ground rules as AGENTS.md; full per-file docs live in DEVELOPER.md) |
 
@@ -466,7 +457,7 @@ Three facts about this file, from how the code consumes it
 For a quick trial against your server without any rebuild, skip `.env`
 entirely and enter the server URL on the login screen instead — that runtime
 override is stored in the settings store (visible under Settings) and
-out-ranks the build-time value.
+outranks the build-time value.
 
 ## Configuration
 
@@ -594,7 +585,7 @@ The root `package.json` `"version"` is **the single source of truth**<!-- review
   time; `versionName` is the version string and `versionCode` is derived
   semver-int-style (`major*1000000 + minor*1000 + patch`), so every bump
   produces a strictly higher installable code — the rolling `latest`
-  sideload artifact can no longer re-publish an indistinguishable version.
+  sideload artifact can no longer republish an indistinguishable version.
 - **iOS**: Xcode cannot read `package.json`, so `MARKETING_VERSION` /
   `CURRENT_PROJECT_VERSION` in `ios/PhlixMobile.xcodeproj/project.pbxproj`
   are literal — and `src/__tests__/versionSync.test.ts` fails the test suite
@@ -731,6 +722,14 @@ Three GitHub Actions workflows — `test.yml`, `build-android.yml`,
   GitHub **prerelease** carrying the raw, directly installable APK
   (Actions artifacts are always served zipped; a Release is the only way
   to offer a bare installable `.apk`).
+  <!-- M-MOBILE-56 (review mobile__writer): the semver-tag version badge up
+       top was retired. The repo publishes no versioned git tags — the only
+       tag is the release machinery's rolling `latest` (build-android.yml
+       re-points it at the current tip on every master push, publish-first:
+       upload the asset, then force-move the tag and edit the release — it is
+       never deleted first), which `sort=semver` can never resolve. The app's
+       real version lives in package.json; the rolling `latest` GitHub
+       prerelease is described above and in §Deployment. -->
 - **Build iOS (Debug)**: runs on a macOS runner and builds the app for the
   iOS **simulator** unsigned (`xcodebuild … CODE_SIGNING_ALLOWED=NO`) as a
   compile gate, plus a standalone JS bundle uploaded for inspection —
@@ -786,8 +785,8 @@ depends on it.
 ### Can't connect? Check these first
 
 - **Wrong scheme (most common).** A server address typed with **no prefix connects over
-  https** — but a Phlix server on your home network usually speaks plain
-  **http** on its API port. If `192.168.1.50:8096` fails, type the full
+  HTTPS** — but a Phlix server on your home network usually speaks plain
+  **HTTP** on its API port. If `192.168.1.50:8096` fails, type the full
   `http://192.168.1.50:8096`. TLS on a LAN port only works if you configured a real
   certificate on the server itself.
 - **iOS Local Network permission.** On first connection to a LAN address, iOS asks
@@ -796,9 +795,9 @@ depends on it.
   **Settings → Privacy & Security → Local Network → Phlix**, then restart the app.
 - **Server address changed.** Home DHCP leases move. If a saved server suddenly
   dials into nothing, confirm the machine's current IP (or connect by hostname /
-  via Hub relay mode when off-network).
-- **Self-signed https is refused by design.** The app does not offer a "proceed
-  anyway" TLS bypass. Either serve plain http on the LAN or install a certificate
+  via hub relay mode when off-network).
+- **Self-signed HTTPS is refused by design.** The app does not offer a "proceed
+  anyway" TLS bypass. Either serve plain HTTP on the LAN or install a certificate
   the device trusts.
 - **Server offline / different network.** Verify the server is running and the
   phone is on the same Wi-Fi; when away from home, sign in to your hub and use
