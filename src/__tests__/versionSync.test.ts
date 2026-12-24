@@ -64,11 +64,9 @@ const MAX_VERSION_CODE = 2_147_483_647;
  * SemVer → monotonic int: major*1_000_000 + minor*1_000 + patch, with the
  * identity guard. Prerelease suffixes are ignored for the build code (the
  * marketing version keeps them). Mirrors the Groovy derivation in
- * android/app/build.gradle — plus the band/ceiling guard the Groovy side does
- * not (yet) carry: an out-of-range component is a stamp collision waiting to
- * happen, so it fails loud HERE, at the release gate. (One-line gradle
- * follow-up for a future lane: assert the same bands at configure time so a
- * hand-run `./gradlew` cannot bypass this jest gate.)
+ * android/app/build.gradle — which since S-monce-040 carries the SAME
+ * band/ceiling guard at configuration time, so an out-of-range component
+ * fails loud here at the release gate AND in a hand-run `./gradlew`.
  */
 const deriveVersionCode = (version: string): number => {
   const core = version.split('-')[0].split('.').map(Number);

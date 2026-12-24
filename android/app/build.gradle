@@ -19,11 +19,58 @@ apply from: project(':react-native-config').projectDir.getPath() + "/dotenv.grad
 // rootProject.projectDir is `android/`; its parent is the repo root where
 // package.json lives. (A `projectDir/../` spelling resolves to `android/` and
 // fails evaluation — pinned honestly by versionSync.test.ts.)
+//
+// THE IDENTITY GUARD (S-mobile-once-27 law asserted at configure time by
+// phlix-mobile-client__once::S-monce-040): that packing is monotonic only
+// while minor and patch sit inside the 0..999 digit bands and the derived code
+// stays under Android's signed-32-bit ceiling. `1.0.1000` and `1.1.0` pack to
+// the SAME int, and past the ceiling `int` arithmetic wraps backwards — either
+// way the rolling-`latest` sideload artifact ships an aliased or regressed
+// stamp and Android's install-over upgrade check silently breaks. The jest
+// twin in `src/__tests__/versionSync.test.ts` already refuses both shapes;
+// asserting them HERE too means a hand-run `./gradlew` can no longer bypass
+// that gate — an out-of-band package.json version fails in the configuration
+// phase, at the file that reads it.
 def phlixPackageJson = new JsonSlurper().parse(new File(rootProject.projectDir.parentFile, 'package.json'))
-def phlixVersionCore = phlixPackageJson.version.toString().tokenize('-')[0].tokenize('.')
-def phlixVersionCode = (phlixVersionCore[0].toInteger() * 1000000 +
-                        phlixVersionCore[1].toInteger() * 1000 +
-                        phlixVersionCore[2].toInteger())
+def phlixVersionString = phlixPackageJson.version.toString()
+def phlixVersionCore = phlixVersionString.tokenize('-')[0].tokenize('.')
+
+// Inclusive upper bound of every digit band in the versionCode packing
+// (the same constant as the jest twin).
+def phlixMaxBandComponent = 999
+
+// Android versionCode is a signed 32-bit int, Int32.MAX_VALUE (jest twin too).
+def phlixMaxVersionCode = 2147483647L
+
+// Shape first. A 2-part core leaves `tokenize('.')` short of the index the
+// formula needs (an opaque IndexOutOfBounds) and a non-numeric token dies
+// inside `toInteger()` — name the shape problem instead, as the twin does. A
+// negative component is caught here too: no `-` survives the /\d+/ test.
+if (phlixVersionCore.size() != 3 || phlixVersionCore.any { !(it ==~ /\d+/) }) {
+    throw new GradleException("package.json version \"${phlixVersionString}\" does not carry three " +
+                              'numeric X.Y.Z components — the versionCode derivation cannot index it')
+}
+def phlixMajor = phlixVersionCore[0].toInteger()
+def phlixMinor = phlixVersionCore[1].toInteger()
+def phlixPatch = phlixVersionCore[2].toInteger()
+
+if (phlixMinor > phlixMaxBandComponent || phlixPatch > phlixMaxBandComponent) {
+    throw new GradleException("package.json version \"${phlixVersionString}\" has minor/patch outside " +
+                              "the 0..${phlixMaxBandComponent} band: the versionCode packing " +
+                              '(major*1000000 + minor*1000 + patch) carries into the neighbouring ' +
+                              "band and would alias another version's stamp (1.0.1000 and 1.1.0 " +
+                              'both pack to 1001000), breaking sideload upgrade identity')
+}
+
+// Long arithmetic on the products: an `int` term would wrap past the ceiling
+// before the ceiling check below could ever see the overflow.
+def phlixVersionCodeLong = phlixMajor * 1000000L + phlixMinor * 1000L + phlixPatch
+if (phlixVersionCodeLong > phlixMaxVersionCode) {
+    throw new GradleException("package.json version \"${phlixVersionString}\" derives versionCode " +
+                              "${phlixVersionCodeLong}, beyond Android's 32-bit versionCode ceiling " +
+                              "${phlixMaxVersionCode} — the stamp would overflow")
+}
+def phlixVersionCode = phlixVersionCodeLong.intValue()
 
 react {
     // Autolinking: link all React Native native modules into the app.
