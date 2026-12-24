@@ -2200,7 +2200,15 @@ const PlayerScreen: React.FC = () => {
               {/* E4: offline badge — shown when playing a local downloaded file */}
               {isOfflineMode && (
                 <View style={styles.offlineBadge} accessibilityLabel="Playing offline">
-                  <Text style={styles.offlineBadgeText}>⤓ Offline</Text>
+                  {/* mobile-ui-054 (S-mui-041) r1 (major): the ⤓ arm the seat
+                      mis-cited to DownloadsScreen — the only ⤓ in src lives
+                      here. The glyph duplicates the "Offline" word and the
+                      View's own label, so it rides as a presentation-marked
+                      nested child (the PasskeysScreen idiom); marking the
+                      outer Text would silence "Offline" too. */}
+                  <Text style={styles.offlineBadgeText}>
+                    <Text accessibilityRole="presentation">⤓ </Text>Offline
+                  </Text>
                 </View>
               )}
 

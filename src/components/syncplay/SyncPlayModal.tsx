@@ -379,8 +379,12 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                       // mobile-ui-054 (S-mui-041): the bare ▶ said nothing
                       // aloud — VoiceOver hit an unlabeled glyph. The row now
                       // carries a real label; the arrow is decoration.
+                      // r1 (minor): an explicit parent label REPLACES the
+                      // aggregated child text on iOS, so the label folds in
+                      // the meta line's facts — otherwise the row gained a
+                      // name and lost "N members • Host: X".
                       accessibilityRole="button"
-                      accessibilityLabel={`Join ${room.name}`}
+                      accessibilityLabel={`Join ${room.name}, ${pluralize(room.memberCount, 'member')}, hosted by ${room.hostName}`}
                     >
                       <View style={styles.roomInfo}>
                         <Text style={styles.roomName}>{room.name}</Text>
@@ -661,6 +665,10 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   memberCrown: {
+    // r1 (info): the crown used to ride in memberName, which sets this color;
+    // 👑 is a colour emoji so the drop was near-nil, but keep the inherited
+    // text colour so a non-emoji fallback still reads on the dark surface.
+    color: colors.textPrimary,
     fontSize: 16,
     marginLeft: 4,
   },

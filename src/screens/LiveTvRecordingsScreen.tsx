@@ -355,6 +355,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 8,
+    // S-mui-041 r1 (major): the + Schedule button holds two SIBLING Texts
+    // (the presentation-marked + and the word). RN's default flex direction
+    // is column, so without this the + and "Schedule" stacked on two lines —
+    // a layout regression jest cannot see (no layout engine).
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   createButtonText: {
     color: '#fff',

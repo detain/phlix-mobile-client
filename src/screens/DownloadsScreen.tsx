@@ -175,7 +175,10 @@ const DownloadItemRow: React.FC<{
             onPress={() => onPause(task.id)}
             accessibilityLabel="Pause download"
           >
-            <Text style={styles.actionBtnText}>⏸️</Text>
+            {/* mobile-ui-054 (S-mui-041) r1 (minor): the same condition as
+                the ▶️ above — the button carries the label, the glyph is
+                decoration. ⏸️/🔄/✕/🗑️ join it. */}
+            <Text style={styles.actionBtnText} accessibilityRole="presentation">⏸️</Text>
           </TouchableOpacity>
         )}
         {isFailed && (
@@ -184,7 +187,7 @@ const DownloadItemRow: React.FC<{
             onPress={() => onRetry(task.id)}
             accessibilityLabel="Retry download"
           >
-            <Text style={styles.actionBtnText}>🔄</Text>
+            <Text style={styles.actionBtnText} accessibilityRole="presentation">🔄</Text>
           </TouchableOpacity>
         )}
         {(isQueued || isDownloading || isPaused) && (
@@ -193,7 +196,7 @@ const DownloadItemRow: React.FC<{
             onPress={handleCancel}
             accessibilityLabel="Cancel download"
           >
-            <Text style={styles.actionBtnText}>✕</Text>
+            <Text style={styles.actionBtnText} accessibilityRole="presentation">✕</Text>
           </TouchableOpacity>
         )}
         {playAction}
@@ -203,7 +206,7 @@ const DownloadItemRow: React.FC<{
             onPress={handleDelete}
             accessibilityLabel="Delete download"
           >
-            <Text style={styles.actionBtnText}>🗑️</Text>
+            <Text style={styles.actionBtnText} accessibilityRole="presentation">🗑️</Text>
           </TouchableOpacity>
         )}
       </View>
