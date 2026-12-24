@@ -169,9 +169,15 @@ ios/LocalPods/PhlixPlayer/
 - Native AVPlayer for video playback, HLS included
 - Picture-in-picture via `AVPictureInPictureController`
 - Background audio (`.playback` audio session + `UIBackgroundModes=[audio]`)
-- Bridge surface — `play`/`pause`/`seekTo`/`updateVolume`/`updateMuted`/
-  `startPiP`/`stopPiP` with `src`/`autoPlay`/`startPosition`/`subtitleUrl`
-  props (as implemented — the surface is `PhlixPlayerViewManager.m`)
+- Bridge surface — the player is a `requireNativeComponent` view driven by
+  `UIManager.dispatchViewManagerCommand` with NAME-dispatched commands
+  (S-native-01). The live externs in `PhlixPlayerViewManager.m` are the
+  shared eleven: `play`/`pause`/`seekTo`/`setVolume`/`setMuted`/
+  `setPlaybackRate`/`setAudioTrack`/`setBrightness`/`setVideoGravity`/
+  `startPiP`/`stopPiP` (each takes `reactTag:` first; `updateVolume`/
+  `updateMuted` are retired spellings that exist nowhere on disk). View
+  props: `src`/`autoPlay`/`startPosition`/`volume`/`muted`/`subtitleUrl`
+  + the three event callbacks.
 - Subtitles: the `subtitleUrl` prop is accepted, but native rendering is an
   open `TODO(E3-native)` sidecar seam in `PhlixPlayerView.swift` — no
   AVPlayerLayer subtitle track is wired up yet
@@ -188,7 +194,11 @@ ios/LocalPods/PhlixPlayer/
   disclosed-and-accepted divergence class (estate review rows
   S-mobile-once-14/14b, plate-wave P5 ruling 2026-12-11), not a bug to paper
   over with a no-op
-- No playback-rate control exists on this bridge
+- Playback rate is LIVE on this bridge: the `setPlaybackRate` command takes a
+  number clamped to **0.5..3.0** (`PhlixPlayerView.swift` `max(0.5, min(3.0, …))`
+  onto `AVPlayer.rate`; the Android view mirrors the same clamp onto Media3
+  `PlaybackParameters`). `PlayerScreen`'s speed sheet dispatches it and
+  re-applies the chosen rate on every `ready` event (the S-mobile-once-12 law)
 
 **Integration** — the real `PhlixPlayerViewProps` export (MW-004: this section
 formerly showed invented props; the surface below is `src/native/types.ts`
@@ -234,11 +244,22 @@ android/.../player/
 - WebVTT sidecar subtitles via `MediaItem.SubtitleConfiguration` (setting
   `subtitleUrl` re-prepares the item; embedded-track handling is deferred —
   E3-native)
-- Bridge surface — `play`/`pause`/`seekTo`/`setVolume`/`setMuted` with
-  `src`/`autoPlay`/`startPosition`/`volume`/`muted`/`subtitleUrl` props
-  (as implemented — the surface is `PhlixPlayerViewManager.kt`). No PiP, no
-  quality/track selection, no speed control.
-- Pauses automatically when the host view pauses (lifecycle safety)
+- Bridge surface — `play`/`pause`/`seekTo`/`setVolume`/`setMuted`/
+  `setPlaybackRate`/`setAudioTrack`/`setBrightness`/`setVideoGravity`/
+  `startPiP`/`stopPiP` — the shared eleven (identical to the iOS externs and
+  `PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS` in `src/native/types.ts`) — plus the
+  Android-only `setSubtitleStyle` branch, with `src`/`autoPlay`/
+  `startPosition`/`volume`/`muted`/`subtitleUrl` props (as implemented — the
+  surface is `PhlixPlayerViewManager.kt`). PiP, audio-track selection and
+  speed control are ALL shipped here (startPiP/stopPiP →
+  `MainActivity.enterPhlixPictureInPicture`, S-mobile-once-13;
+  `setAudioTrack` → `setTrackSelectionOverride`, S-mobile-once-10b;
+  `setPlaybackRate` 0.5..3.0, S-mobile-once-12).
+- Pauses automatically when the host view pauses (lifecycle safety). The
+  honest remaining Android gap is a **MediaSession / foreground service**:
+  backgrounding stops playback and PiP has no background audio bed behind it
+  (README states this for users; iOS keeps playing via its `.playback`
+  `AVAudioSession` + `UIBackgroundModes=[audio]`)
 
 ### Passkeys / WebAuthn — PhlixWebAuthn
 
@@ -302,8 +323,18 @@ declared here (or anywhere in the repo). The file's real exports:
 interface PlaybackEvent { … }             // player event envelope (see iOS Integration above)
 interface DownloadEvent { … }             // downloader event envelope
 interface PhlixPlayerViewProps { … }      // the view's props (the bridge surface)
-interface PhlixPlayerInterface { … }      // NativeModule: play/pause/seekTo(seconds)/
-                                          // setVolume/setMuted/getCurrentPosition/getDuration
+const PHLIX_PLAYER_COMMANDS = { … }       // the COMMAND surface — the player is a
+                                          // requireNativeComponent view driven by
+                                          // dispatchViewManagerCommand(name), NOT a
+                                          // NativeModule (the old PhlixPlayerInterface
+                                          // was retired by S-native-01: it declared
+                                          // methods existing on neither platform)
+type PhlixPlayerCommandName = …           // union of the command names
+const PHLIX_PLAYER_PENDING_COMMANDS = []  // dispatch law: a pending name is a
+                                          // programming error to dispatch —
+                                          // dispatchPlayerCommand throws on it;
+                                          // graduation moves the name into the live
+                                          // expectations in the step landing its arms
 interface PhlixDownloaderInterface { … }  // startDownload/pause/resume/cancel/deleteFile, documentsPath
 interface PhlixWebAuthnInterface { … }    // isSupported/register/authenticate (JSON-string ceremony bridge)
 interface PhlixRandomInterface { … }      // randomHex(byteCount) — CSPRNG for device identity
@@ -393,11 +424,12 @@ interface PlayerState {
   duration: number;
   volume: number;
   isMuted: boolean;
-  playbackRate: number;  // STORE STATE ONLY — not a control: neither native
-                         // bridge exposes a rate command (see "No playback-rate
-                         // control exists on this bridge" above), and no UI or
-                         // playback code reads or writes it today (the setter
-                         // is exercised in store tests only)
+  playbackRate: number;  // LEGACY MIRROR — the live speed control is
+                         // PlayerScreen's local playbackRateRef + the
+                         // setPlaybackRate command (0.5..3.0 on BOTH bridges,
+                         // see the iOS/Android Key Features above); this
+                         // store field is no longer the control path
+                         // (the setter is exercised in store tests only)
 
   // Tracks
   subtitleTracks: SubtitleTrack[];
