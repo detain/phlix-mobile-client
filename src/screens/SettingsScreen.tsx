@@ -225,6 +225,19 @@ const SettingsScreen: React.FC = () => {
   const [sessions, setSessions] = useState<AuthSession[]>([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
 
+  // S-mui-010 (finding mobile-ui-011): in-flight gating for the two switches
+  // that await a native answer. Which row has a request in flight (null =
+  // none) rides the AdminAuthProvidersScreen per-row busy idiom — the busy
+  // row's Switch renders `disabled`. The requested-target refs are the law:
+  // each gated handler refuses a re-entrant toggle synchronously, before the
+  // disabled attr has had a render to land in, so rapid taps can never
+  // interleave two native arms.
+  const [busySwitch, setBusySwitch] = useState<
+    'biometric' | 'notifications' | null
+  >(null);
+  const biometricTargetRef = useRef<boolean | null>(null);
+  const notificationsTargetRef = useRef<boolean | null>(null);
+
   // S-mobile-once-36 priority 5: cross-device preferences. The server row is
   // the authority — on (re)login pull the two language keys into the local
   // store mirrors. Best-effort by the same law as the Live TV read above:
@@ -396,7 +409,15 @@ const SettingsScreen: React.FC = () => {
     secureStorage
       .isBiometricEnabled()
       .then((armed) => {
-        if (active && !armed && useSettingsStore.getState().enableBiometricAuth) {
+        // S-mui-010: the marker read may predate an arm toggle's write —
+        // while a toggle is in flight the handler owns the mirror, so the
+        // mount correction must not stomp it from behind.
+        if (
+          active &&
+          biometricTargetRef.current === null &&
+          !armed &&
+          useSettingsStore.getState().enableBiometricAuth
+        ) {
           useSettingsStore.getState().setEnableBiometricAuth(false);
         }
       })
@@ -410,10 +431,19 @@ const SettingsScreen: React.FC = () => {
   }, []);
 
   const handleBiometricToggle = async (enable: boolean) => {
-    // Arm/disarm the real OS gate FIRST; the preference only follows the
-    // vault's answer (a failed arm never sticks the switch on — the exact
-    // theater this review item called out).
+    // S-mui-010: one request in flight per row — while the ref holds the
+    // requested target, any further toggle is refused with zero work, so
+    // two native arms can never interleave. The switch value therefore
+    // converges to the LAST ACKNOWLEDGED target of the single live request.
+    if (biometricTargetRef.current !== null) {
+      return;
+    }
+    biometricTargetRef.current = enable;
+    setBusySwitch('biometric');
     try {
+      // Arm/disarm the real OS gate FIRST; the preference only follows the
+      // vault's answer (a failed arm never sticks the switch on — the exact
+      // theater this review item called out).
       if (enable) {
         const armed = await secureStorage.enableBiometric();
         if (!armed) {
@@ -431,6 +461,11 @@ const SettingsScreen: React.FC = () => {
     } catch {
       // ui-035: bare 'Error' told nothing — name the thing that failed.
       Alert.alert('Biometric setting failed', 'Could not change the biometric setting.');
+    } finally {
+      // S-mui-010: whatever the vault answered is now the acknowledged
+      // target; the row is free for the next request.
+      biometricTargetRef.current = null;
+      setBusySwitch(null);
     }
   };
 
@@ -466,25 +501,38 @@ const SettingsScreen: React.FC = () => {
   // the preference now follows the grant, the same law the biometric row on
   // this screen already keeps.
   const handleNotificationsToggle = async (next: boolean) => {
-    if (!next) {
-      setEnableNotifications(false);
-      // Review Minor 3 (M-MOBILE-72 era): flipping OFF mid-play used to leave
-      // the ongoing "Now Playing" notification pinned — the player's update
-      // path early-returns on the setting, so its own dismiss arms never run.
-      // Cancel at the moment the OFF intent is expressed (idempotent when
-      // nothing is showing).
-      notificationService.cancelPlaybackNotification();
+    // S-mui-010: the same in-flight door as the biometric row — a second
+    // toggle while requestPermissions() is pending is refused outright, and
+    // the mirror converges to the OS's answer for the ONE request issued.
+    if (notificationsTargetRef.current !== null) {
       return;
     }
-    const granted = await notificationService.requestPermissions();
-    setEnableNotifications(granted);
-    if (!granted) {
-      // Post-denial the OS does not re-show its own prompt, so say why the
-      // switch fell back — the fix is in the system settings, not in-app.
-      Alert.alert(
-        'Notifications unavailable',
-        'The system refused notification permission, so the setting stays off. Allow notifications for Phlix in the system settings to turn this on.'
-      );
+    notificationsTargetRef.current = next;
+    setBusySwitch('notifications');
+    try {
+      if (!next) {
+        setEnableNotifications(false);
+        // Review Minor 3 (M-MOBILE-72 era): flipping OFF mid-play used to leave
+        // the ongoing "Now Playing" notification pinned — the player's update
+        // path early-returns on the setting, so its own dismiss arms never run.
+        // Cancel at the moment the OFF intent is expressed (idempotent when
+        // nothing is showing).
+        notificationService.cancelPlaybackNotification();
+        return;
+      }
+      const granted = await notificationService.requestPermissions();
+      setEnableNotifications(granted);
+      if (!granted) {
+        // Post-denial the OS does not re-show its own prompt, so say why the
+        // switch fell back — the fix is in the system settings, not in-app.
+        Alert.alert(
+          'Notifications unavailable',
+          'The system refused notification permission, so the setting stays off. Allow notifications for Phlix in the system settings to turn this on.'
+        );
+      }
+    } finally {
+      notificationsTargetRef.current = null;
+      setBusySwitch(null);
     }
   };
 
@@ -1337,6 +1385,9 @@ const SettingsScreen: React.FC = () => {
               <Switch
                 value={enableNotifications}
                 onValueChange={handleNotificationsToggle}
+                // S-mui-010: busy-gated per row (AdminAuthProvidersScreen
+                // precedent) — cosmetic; the handler's ref gate is the law.
+                disabled={busySwitch === 'notifications'}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
                 accessibilityLabel="Notifications"
               />
@@ -1346,6 +1397,8 @@ const SettingsScreen: React.FC = () => {
               <Switch
                 value={enableBiometricAuth}
                 onValueChange={handleBiometricToggle}
+                // S-mui-010: busy-gated per row — see the Notifications row.
+                disabled={busySwitch === 'biometric'}
                 trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
                 accessibilityLabel="Biometric authentication"
               />

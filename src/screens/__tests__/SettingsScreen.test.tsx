@@ -27,6 +27,9 @@
 //   LOGOUT — account and hub sign-outs are confirm-gated dialogs: the Cancel
 //     arm carries no handler at all, and only the destructive arm awaits
 //     logout() / signOutOfHub().
+//   S-mui-010 (finding mobile-ui-011) adds the in-flight gating pins below:
+//     a second toggle while a native arm is pending is refused with zero
+//     work, and the switch value converges to the last acknowledged target.
 
 // ── controlled hook host (ported verbatim from SettingsScreen.defaultQuality.test.tsx) ──
 interface EffectSlot {
@@ -310,26 +313,48 @@ const typeInto = (field: El, value: string): void => {
   (field.props.onChangeText as (v: string) => void)(value);
 };
 
-/** The Biometric row's Switch (the ONLY switch whose sibling label is the
- *  biometric copy — notifications toggle lives under a different label). */
-function biometricSwitch(tree: unknown): El {
+/** The row's Switch for a given direct label (the ONLY switch whose sibling
+ *  label is the row copy). */
+function labeledSwitch(tree: unknown, label: string): El {
   const row = findEl(tree, (n) => {
     const kids = Array.isArray(n.props.children) ? n.props.children : [n.props.children];
     return (
-      kids.some((k) => isEl(k) && textOf(k) === 'Biometric authentication') &&
+      kids.some((k) => isEl(k) && textOf(k) === label) &&
       kids.some((k) => isEl(k) && typeof k.props.onValueChange === 'function')
     );
   });
-  if (!row) throw new Error('biometric row missing from SettingsScreen tree');
+  if (!row) throw new Error(`"${label}" row missing from SettingsScreen tree`);
   const sw = findEl(row.props.children, (k) => typeof k.props.onValueChange === 'function');
-  if (!sw) throw new Error('biometric Switch missing from SettingsScreen tree');
+  if (!sw) throw new Error(`"${label}" Switch missing from SettingsScreen tree`);
   return sw;
+}
+
+/** The Biometric row's Switch (the ONLY switch whose sibling label is the
+ *  biometric copy — notifications toggle lives under a different label). */
+function biometricSwitch(tree: unknown): El {
+  return labeledSwitch(tree, 'Biometric authentication');
+}
+
+/** The Notifications row's Switch. */
+function notificationsSwitch(tree: unknown): El {
+  return labeledSwitch(tree, 'Notifications');
+}
+
+/** A promise the test resolves by hand — parks a native call in flight. */
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 const settings = (): any => (jest.requireMock('../../stores/useSettingsStore') as any).__state;
 const authState = (): any => (jest.requireMock('../../stores/useAuthStore') as any).__state;
 const hub = (): any => (jest.requireMock('../../store/hubStore') as any).__state;
 const vault = (): any => (jest.requireMock('../../services/SecureStorage') as any).secureStorage;
+const notifier = (): any =>
+  (jest.requireMock('../../services/NotificationService') as any).notificationService;
 const clientLane = (): any => jest.requireMock('../../api/client');
 
 type AlertButton = { text?: string; style?: string; onPress?: () => void };
@@ -478,6 +503,107 @@ describe('SettingsScreen biometric gate (S-ui-11 / ui-011, M-MOBILE-33)', () => 
     expect(a?.message).toBe('Could not change the biometric setting.');
     host.rerender();
     expect(biometricSwitch(host.tree).props.value).toBe(true);
+  });
+});
+
+// ── S-mui-010 (finding mobile-ui-011): in-flight gating ─────────────────────
+// Rapid toggles cannot interleave native arms: while one request is in flight
+// the row's Switch renders `disabled` (AdminAuthProvidersScreen per-row busy
+// precedent) AND the handler refuses a re-entrant toggle synchronously — the
+// ref gate is the law, the attr is cosmetic (same split as ui-028's hub
+// submit). The value converges to the LAST ACKNOWLEDGED target of the single
+// live request, never to the refused one.
+describe('SettingsScreen in-flight switch gating (S-mui-010 / mobile-ui-011)', () => {
+  it('biometric: a second toggle during a live arm is refused; value converges to the acknowledged target', async () => {
+    settings().enableBiometricAuth = false;
+    settings().setEnableBiometricAuth.mockImplementation((v: boolean) => {
+      settings().enableBiometricAuth = v;
+    });
+    const gate = deferred<boolean>();
+    vault().enableBiometric.mockImplementation(() => gate.promise);
+    const host = boot();
+    const sw = () => biometricSwitch(host.tree);
+    (sw().props.onValueChange as (v: boolean) => void)(true);
+    host.rerender();
+    // Busy-gated per row: the biometric switch is disabled, the
+    // notifications switch is not.
+    expect(sw().props.disabled).toBe(true);
+    expect(notificationsSwitch(host.tree).props.disabled).toBe(false);
+    // Rapid second tap (OFF): refused outright — no second native arm, no
+    // mirror write racing the in-flight one.
+    (sw().props.onValueChange as (v: boolean) => void)(false);
+    expect(vault().enableBiometric).toHaveBeenCalledTimes(1);
+    expect(vault().disableBiometric).not.toHaveBeenCalled();
+    expect(settings().setEnableBiometricAuth).not.toHaveBeenCalled();
+    // The vault acknowledges the FIRST request (armed=true): the switch
+    // converges to that target, not to the refused second one.
+    gate.resolve(true);
+    await flush();
+    host.rerender();
+    expect(settings().enableBiometricAuth).toBe(true);
+    expect(sw().props.value).toBe(true);
+    expect(sw().props.disabled).toBe(false);
+    // The row is free again: a fresh toggle dispatches.
+    (sw().props.onValueChange as (v: boolean) => void)(false);
+    expect(vault().disableBiometric).toHaveBeenCalledTimes(1);
+    await flush();
+    host.rerender();
+    expect(sw().props.value).toBe(false);
+    expect(sw().props.disabled).toBe(false);
+  });
+
+  it('notifications: a second toggle during a live permission request is refused; value converges to the OS answer', async () => {
+    settings().enableNotifications = false;
+    settings().setEnableNotifications.mockImplementation((v: boolean) => {
+      settings().enableNotifications = v;
+    });
+    const gate = deferred<boolean>();
+    notifier().requestPermissions.mockImplementation(() => gate.promise);
+    const host = boot();
+    const sw = () => notificationsSwitch(host.tree);
+    (sw().props.onValueChange as (v: boolean) => void)(true);
+    host.rerender();
+    expect(sw().props.disabled).toBe(true);
+    expect(biometricSwitch(host.tree).props.disabled).toBe(false);
+    // Refused re-toggle: the OFF intent must not even reach the
+    // cancel-notification arm.
+    (sw().props.onValueChange as (v: boolean) => void)(false);
+    expect(notifier().requestPermissions).toHaveBeenCalledTimes(1);
+    expect(notifier().cancelPlaybackNotification).not.toHaveBeenCalled();
+    expect(settings().setEnableNotifications).not.toHaveBeenCalled();
+    // The OS grants the ONE live request: the switch converges to the
+    // acknowledged target (on), not to the refused off-toggle.
+    gate.resolve(true);
+    await flush();
+    host.rerender();
+    expect(settings().enableNotifications).toBe(true);
+    expect(sw().props.value).toBe(true);
+    expect(sw().props.disabled).toBe(false);
+    expect(lastAlert()).toBeNull();
+    // The row is free again: an OFF toggle lands through the cancel arm.
+    (sw().props.onValueChange as (v: boolean) => void)(false);
+    await flush();
+    expect(notifier().cancelPlaybackNotification).toHaveBeenCalledTimes(1);
+    host.rerender();
+    expect(sw().props.value).toBe(false);
+    expect(sw().props.disabled).toBe(false);
+    // Restore the base grant so later suites see the factory behavior.
+    notifier().requestPermissions.mockImplementation(async () => true);
+  });
+
+  it('a refused vault arm still releases the gate (finally clears the busy target)', async () => {
+    // enableBiometric stays refused-by-default (mockResolvedValue(false));
+    // after the alert the row must accept a NEW toggle — the gate cannot
+    // latch shut on the no-stick arm.
+    const host = boot();
+    const sw = () => biometricSwitch(host.tree);
+    (sw().props.onValueChange as (v: boolean) => void)(true);
+    await flush();
+    host.rerender();
+    expect(lastAlert()?.title).toBe('Not available');
+    expect(sw().props.disabled).toBe(false);
+    (sw().props.onValueChange as (v: boolean) => void)(true);
+    expect(vault().enableBiometric).toHaveBeenCalledTimes(2);
   });
 });
 
