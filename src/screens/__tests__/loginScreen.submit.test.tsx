@@ -22,6 +22,15 @@
 //     per in-flight request, then re-arms once the dispatch settles;
 //   ONE GATE, BOTH SURFACES — the button path obeys the same gate;
 //   MODE SWITCH — flipping sign-in/signup clears the stale error banner.
+//
+// S-mui-004 (review mobile-ui-004) extends this file with the ONE-IN-FLIGHT
+// LAW OVER BOTH AUTH ENTRIES: the passkey ceremony is invisible to the store
+// (webAuthnService owns it, not useAuthStore), so LoginScreen mirrors
+// `passkeyBusy` into `passkeyBusyRef` and every entry gate reads it — a live
+// ceremony blocks password submit/signup with ZERO dispatch, and a live
+// password dispatch (store isLoading) or a second ceremony press blocks the
+// passkey entry before any side effect. The `disabled` attrs stay cosmetic
+// pins: the tests press through them and the ref/store gate is what holds.
 class HookHost {
   private slots: unknown[] = [];
   private cursor = 0;
@@ -158,12 +167,17 @@ jest.mock('../../api/client', () => ({
     err instanceof Error ? err.message : fallback,
 }));
 
-jest.mock('../../services/WebAuthnService', () => ({
-  webAuthnService: {
-    isSupported: async () => false,
-    loginWithPasskey: jest.fn(),
-  },
-}));
+// S-mui-004: the passkey lane is now exercised, so the service mock is a
+// controllable seam (same __state idiom as the store mocks). Default
+// isSupported stays false so the pre-existing suites render exactly the old
+// tree; the passkey pins opt in per test.
+jest.mock('../../services/WebAuthnService', () => {
+  const svc = {
+    isSupported: jest.fn(async () => false),
+    loginWithPasskey: jest.fn(async () => undefined),
+  };
+  return { __svc: svc, webAuthnService: svc };
+});
 
 // Import-time isolation for collaborators the suite never exercises.
 jest.mock('../../components/layout', () => ({
@@ -239,6 +253,24 @@ interface AuthState {
 }
 const auth = (): AuthState =>
   (jest.requireMock('../../stores/useAuthStore') as any).__state as AuthState;
+
+// S-mui-004 seams: the passkey service and the settings store mock state.
+interface SvcMock {
+  isSupported: jest.Mock;
+  loginWithPasskey: jest.Mock;
+}
+const svc = (): SvcMock =>
+  (jest.requireMock('../../services/WebAuthnService') as any).__svc as SvcMock;
+
+const settings = (): { serverUrl: string; setServerUrl: jest.Mock } =>
+  (jest.requireMock('../../stores/useSettingsStore') as any).__state as {
+    serverUrl: string;
+    setServerUrl: jest.Mock;
+  };
+
+// Drain pending microtasks (the isSupported effect resolves on the promise
+// queue; a ceremony's finally arm likewise).
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 function mount() {
   const host = new HookHost();
@@ -370,5 +402,127 @@ describe('LoginScreen submit flow (phlix-mobile-ui-027 / ui-041)', () => {
     expect(tree).not.toContain('Please fill in all fields.');
     expect(findInput(host.tree, 'you@example.com')).toBeTruthy();
     expect(findPressable(host.tree, 'Already have an account? Sign in')).toBeTruthy();
+  });
+});
+
+// S-mui-004 (review mobile-ui-004): one in-flight law over BOTH auth entries.
+// The passkey ceremony never touches useAuthStore, so the store gate alone
+// let a password submit run straight through a live ceremony — and the same
+// ceremony could be re-entered while a login/register dispatch owned the
+// screen. LoginScreen mirrors passkeyBusy into passkeyBusyRef and every
+// entry gate reads it; the `disabled` attrs stay cosmetic (the presses below
+// fire the handlers through them — the ref/store gate is what holds).
+describe('LoginScreen cross-entry in-flight law (phlix-mobile-ui-004)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    auth().isLoading = false;
+  });
+
+  afterEach(() => {
+    if (mountedHost) {
+      mountedHost.unmount();
+      mountedHost = null;
+    }
+  });
+
+  async function mountWithPasskey() {
+    svc().isSupported.mockImplementation(async () => true);
+    const host = new HookHost();
+    mountedHost = host;
+    host.render(() => (LoginScreen as unknown as () => unknown)());
+    await flush(); // let the isSupported effect land, then re-render.
+    const rerender = () => host.rerender();
+    rerender();
+    return { host, rerender };
+  }
+
+  it('a live passkey ceremony blocks password submit and signup with zero dispatch', async () => {
+    const { host, rerender } = await mountWithPasskey();
+    expect(findPressable(host.tree, '🔑 Sign in with a passkey')).toBeTruthy();
+
+    type(findInput(host.tree, 'Enter your username'), 'tester');
+    rerender();
+
+    let settleCeremony!: () => void;
+    svc().loginWithPasskey.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleCeremony = resolve;
+        })
+    );
+    press(findPressable(host.tree, '🔑 Sign in with a passkey'));
+    expect(svc().loginWithPasskey).toHaveBeenCalledTimes(1);
+
+    // The law is the handler gate, not the attr: the Sign-in button is NOT
+    // disabled (isLoading is false — the store cannot see the ceremony), yet
+    // both of its entry surfaces dispatch nothing.
+    const signIn = findPressable(host.tree, 'Sign in');
+    expect(signIn.props.disabled).toBe(false);
+    type(findInput(host.tree, 'Enter your password'), 'pw');
+    rerender();
+    submitGo(findInput(host.tree, 'Enter your password'))();
+    press(findPressable(host.tree, 'Sign in'));
+    expect(auth().login).not.toHaveBeenCalled();
+
+    // Signup is an auth entry too: same ceremony, same zero dispatch.
+    press(findPressable(host.tree, 'New to Phlix? Create an account'));
+    rerender();
+    press(findPressable(host.tree, 'Create account'));
+    expect(auth().register).not.toHaveBeenCalled();
+
+    // Re-arm: once the ceremony settles, the password lane goes through.
+    press(findPressable(host.tree, 'Already have an account? Sign in'));
+    rerender();
+    settleCeremony();
+    await flush();
+    auth().login.mockImplementation(async () => undefined);
+    press(findPressable(host.tree, 'Sign in'));
+    expect(auth().login).toHaveBeenCalledTimes(1);
+    expect(auth().login).toHaveBeenCalledWith('', 'tester', 'pw');
+  });
+
+  it('a password dispatch in flight blocks the passkey entry before any side effect', async () => {
+    const { host, rerender } = await mountWithPasskey();
+    type(findInput(host.tree, 'Enter your username'), 'tester');
+    rerender();
+    type(findInput(host.tree, 'Enter your password'), 'pw');
+    rerender();
+
+    let settleLogin!: () => void;
+    auth().login.mockImplementation(() => {
+      auth().isLoading = true; // the real store marks in-flight synchronously.
+      return new Promise<void>((resolve) => {
+        settleLogin = resolve;
+      });
+    });
+    press(findPressable(host.tree, 'Sign in'));
+    expect(auth().login).toHaveBeenCalledTimes(1);
+
+    // The ceremony is gated at the ENTRY: not even the settings write that
+    // precedes the ceremony runs (handleLogin's own blank-lane write above
+    // must be the only call so far).
+    const passkey = findPressable(host.tree, '🔑 Sign in with a passkey');
+    const settingsCalls = settings().setServerUrl.mock.calls.length;
+    press(passkey);
+    expect(svc().loginWithPasskey).not.toHaveBeenCalled();
+    expect(settings().setServerUrl).toHaveBeenCalledTimes(settingsCalls);
+
+    // Re-armed, the ceremony goes through — and the busy ref makes it
+    // single-flight: a second press inside the live ceremony is swallowed.
+    auth().isLoading = false;
+    settleLogin();
+    let settleCeremony!: () => void;
+    svc().loginWithPasskey.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          settleCeremony = resolve;
+        })
+    );
+    press(passkey);
+    expect(svc().loginWithPasskey).toHaveBeenCalledTimes(1);
+    press(passkey);
+    expect(svc().loginWithPasskey).toHaveBeenCalledTimes(1);
+    settleCeremony();
+    await flush();
   });
 });

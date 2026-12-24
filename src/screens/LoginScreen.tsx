@@ -102,6 +102,17 @@ const LoginScreen: React.FC = () => {
   const usernameRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const emailRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const passwordRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  // S-mui-004 (finding mobile-ui-004): one in-flight law over BOTH auth
+  // entries. The passkey ceremony never touches the store — webAuthnService
+  // owns it — so `isLoading` cannot see it, and the password handlers could
+  // run straight through a live ceremony (the passkey button's
+  // `disabled={passkeyBusy || isLoading}` attr only covers the mouse on that
+  // one button; keyboard 'Go' and programmatic presses bypass it). This ref
+  // mirrors `passkeyBusy` for SYNCHRONOUS reads: the ceremony raises it
+  // before its first await and clears it in the finally, and every submit
+  // handler obeys it exactly like the store gate. The state stays cosmetic
+  // (spinner swap); the ref is the law.
+  const passkeyBusyRef = useRef(false);
 
   const login = useAuthStore((state) => state.login);
   const register = useAuthStore((state) => state.register);
@@ -148,6 +159,14 @@ const LoginScreen: React.FC = () => {
   // (RootNavigator reads useAuthStore) navigates on success, exactly like a
   // password login.
   const handlePasskeyLogin = async () => {
+    // S-mui-004: the same one-in-flight law read from the other side — a
+    // password dispatch in flight (the store's LIVE isLoading) or a second
+    // entry on this lane itself (the busy ref) swallows this call before ANY
+    // work: no error reset, no settings write, no ceremony. The button's
+    // disabled attr is cosmetic cover; this gate is the law.
+    if (useAuthStore.getState().isLoading || passkeyBusyRef.current) {
+      return;
+    }
     const name = cleanUsername(username);
     if (!name) {
       setError('Enter your username to sign in with a passkey.');
@@ -164,10 +183,12 @@ const LoginScreen: React.FC = () => {
     try {
       setError(null);
       setPasskeyBusy(true);
+      passkeyBusyRef.current = true;
       await webAuthnService.loginWithPasskey(name);
     } catch (err) {
       setError(webauthnErrorMessage(err));
     } finally {
+      passkeyBusyRef.current = false;
       setPasskeyBusy(false);
     }
   };
@@ -180,10 +201,14 @@ const LoginScreen: React.FC = () => {
   // value via getState() — never the render-closure `isLoading`, which can
   // still read false within the tick before React commits the spinner. This
   // is the UI half of the MW-009/S-data-28 store latches; it holds the line
-  // on its own.
+  // on its own. S-mui-004 widens the law to the passkey lane: the store
+  // cannot see a ceremony, so the busy ref is the gate's second half.
   const handleLogin = async () => {
     if (useAuthStore.getState().isLoading) {
       return; // an auth dispatch is in flight; it owns the outcome.
+    }
+    if (passkeyBusyRef.current) {
+      return; // a passkey ceremony owns the screen; zero dispatch.
     }
     // MW-024: the Server field is optional — blank means "dial the app's
     // built-in default" (client.ts tier 3), so only the identity fields are
@@ -221,6 +246,11 @@ const LoginScreen: React.FC = () => {
     // ui-027: same in-flight law as handleLogin (see its gate comment).
     if (useAuthStore.getState().isLoading) {
       return; // a dispatch is in flight; it owns the outcome.
+    }
+    // S-mui-004: and the same passkey-ceremony half — signup is an auth
+    // entry too, so a live ceremony blocks it with zero dispatch.
+    if (passkeyBusyRef.current) {
+      return;
     }
     // MW-024: same optional-server law as sign-in (see handleLogin).
     if (!username.trim() || !password.trim()) {
