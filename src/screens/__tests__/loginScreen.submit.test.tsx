@@ -128,11 +128,16 @@ jest.mock('react', () => {
 jest.mock('../../stores/useAuthStore', () => {
   const state = {
     isLoading: false,
+    // S-mui-002: LoginScreen now selects the store's error slot into the
+    // banner and consumes it one-shot on mount — the seam needs the slot and
+    // the setState door the mount effect uses.
+    error: null as string | null,
     login: jest.fn(),
     register: jest.fn(),
   };
   const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
     getState: () => state,
+    setState: (partial: Record<string, unknown>) => Object.assign(state, partial),
   });
   return { __state: state, useAuthStore: hook };
 });

@@ -106,6 +106,24 @@ const LoginScreen: React.FC = () => {
   const login = useAuthStore((state) => state.login);
   const register = useAuthStore((state) => state.register);
   const isLoading = useAuthStore((state) => state.isLoading);
+  // S-mui-002 (finding mobile-ui-002): the store's error slot was write-only
+  // prose. The M3 auth-invalidation rail and checkAuth's catch arm both fill
+  // it, and the store's own comment calls it "the error slot the sign-in
+  // screen renders" — but no screen ever read it, so a session proven dead by
+  // the refresh flow landed the viewer on a silent sign-in form. Read the slot
+  // into the banner live, and consume it ONE-SHOT on mount: crossing the mount
+  // boundary is the slot's job (the auth gate lands here with the error
+  // already set), and once this screen has taken it the slot clears, so a
+  // later remount can never resurrect a stale notice.
+  const storeError = useAuthStore((state) => state.error);
+
+  useEffect(() => {
+    const pending = useAuthStore.getState().error;
+    if (pending !== null) {
+      setError(pending);
+      useAuthStore.setState({ error: null });
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -253,10 +271,13 @@ const LoginScreen: React.FC = () => {
 
           {/* Form */}
           <View style={styles.form}>
-            {error && (
+            {/* S-mui-002: the local form error outranks the store slot; the
+                store error (session-expiry / auth-check copy) shows whenever
+                nothing local is on top of it. */}
+            {(error ?? storeError) && (
               <View style={styles.errorContainer}>
                 <Text style={styles.errorText} accessibilityLiveRegion="polite">
-                  {error}
+                  {error ?? storeError}
                 </Text>
               </View>
             )}
