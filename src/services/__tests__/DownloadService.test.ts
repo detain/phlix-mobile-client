@@ -1048,7 +1048,11 @@ describe('DownloadService', () => {
         src.indexOf('setForegroundAsync(buildForegroundInfo())'),
         src.indexOf('return runDownload(')
       );
-      expect(promoBlock).toContain('.get(10, TimeUnit.SECONDS)');
+      // S-mnative-033 (mobile-native-035): the bound is the 2 s constant,
+      // not the old 10 s literal — a slow system may tax TTFB by at most
+      // two seconds. The wait stays bounded and the catch stays here.
+      expect(src).toContain('private const val FOREGROUND_PROMOTION_TIMEOUT_SECONDS = 2L');
+      expect(promoBlock).toContain('.get(FOREGROUND_PROMOTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)');
       expect(promoBlock).toMatch(/catch \(e: Throwable\)/);
       // The shared builder sits between doWork and onStopped, so the slice
       // above cannot reach any later catch arm by file construction.

@@ -19,6 +19,13 @@
 // (phlix-mobile-native-031). The JS surface in
 // src/services/DownloadService.ts is byte-identical across this change.
 //
+// S-mnative-033 (finding mobile-native-035): the foreground-conversion
+// wait in doWork is bound at 2s (was 10s) — on a loaded system the old
+// bound taxed first-byte time by up to ten seconds for a notification —
+// and the failure arm LOGS instead of swallowing. The fail-soft law is
+// unchanged either way: the stream proceeds whether or not the
+// promotion lands.
+//
 // S-mnative-013 (finding mobile-native-013): the progress throttle grows a
 // second watermark leg. The 512KiB byte gate alone lets a 20MB/s stream
 // cross the bridge ~38 times per second per task; EVENT_PROGRESS now fires
@@ -48,6 +55,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.ForegroundInfo
@@ -101,6 +109,13 @@ class PhlixDownloadWorker(
         // exists at all.
         private const val NOTIFICATION_ID = 513
         private const val CHANNEL_ID = "phlix-downloads"
+
+        // S-mnative-033 (mobile-native-035): bounded wait for the
+        // foreground promotion. 2s keeps the FGS transition ahead of
+        // first bytes on a healthy system while a loaded one pays at
+        // most two seconds of TTFB, not ten.
+        private const val FOREGROUND_PROMOTION_TIMEOUT_SECONDS = 2L
+        private const val TAG = "PhlixDownloadWorker"
 
         // Process-wide HTTP client, same timeouts as the pre-WorkManager
         // module instance (S-native-08 / phlix-mobile-native-015 law kept:
@@ -206,12 +221,19 @@ class PhlixDownloadWorker(
         try {
             // The public promotion API in this artifact is the async one
             // (Worker's blocking setForeground is restricted internals);
-            // brief bounded wait so the FGS transition actually precedes
-            // the first bytes, then carry on regardless.
+            // S-mnative-033: the bound is 2s (was 10s) so a slow system
+            // can never tax first-byte time by a full notification
+            // handshake's worth of seconds. Proceed on timeout either
+            // way — the fail-soft law is about the stream, not the wait.
             setForegroundAsync(buildForegroundInfo())
-                .get(10, TimeUnit.SECONDS)
+                .get(FOREGROUND_PROMOTION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         } catch (e: Throwable) {
-            // Swallowed: see the fail-soft law above.
+            // S-mnative-033 (mobile-native-035): logged, not swallowed
+            // silently. The download still proceeds (fail-soft law), but
+            // a failed promotion means the run may be subject to
+            // background-execution limits — logcat is where that
+            // downgrade becomes visible instead of vanishing.
+            Log.w(TAG, "Foreground promotion failed; download proceeds without FGS", e)
         }
 
         return runDownload(taskId, httpUrl, localPath, dest, resumeOffset, totalBytesHint, workerControl)
