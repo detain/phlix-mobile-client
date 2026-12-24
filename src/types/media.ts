@@ -212,10 +212,12 @@ export interface Library {
  *
  * Wire truth is snake_case with the FULL field set (id, media_item_id, title,
  * source, url, duration, quality, is_local, file_path) — do not trim it to a
- * bespoke shape. `url` may be an EXTERNAL link (YouTube); local trailers carry
- * `file_path` instead. The mobile player streams server media items by id and
- * has no external-browser wiring, so trailer rows are presented as
- * informational cards, not play targets.
+ * bespoke shape. `url` is populated for EVERY row: external links (YouTube/
+ * TMDB https) and local trailers alike — the server's local scan emits
+ * `url: 'file://' . $path` alongside `file_path` (TrailerResolver), so
+ * presence of `url` does NOT mean the row is openable on-device. The detail
+ * screen arms its trailer press door (Linking.openURL, S-monce-023) ONLY on
+ * an http(s) scheme; `file://`/foreign-scheme rows stay informational cards.
  */
 export interface Trailer {
   id: string;

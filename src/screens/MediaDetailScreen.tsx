@@ -98,8 +98,8 @@ const formatRuntime = (minutes: number): string => {
   return hours > 0 ? `${hours}h ${mins}m` : `${mins} min`;
 };
 
-// S-monce-023 (finding mobile-once-024): the trailer card's press door. The
-// wire url is external (TMDB/YouTube hosted), so the system browser is the
+// S-monce-023 (finding mobile-once-024): the trailer card's press door. Only
+// an http(s) url arms it (gate at the card below): the system browser is the
 // hand-off — the same door AboutScreen's openDocLink uses, refusal surfaced.
 const openTrailerUrl = (url: string): void => {
   Linking.openURL(url).catch(() => {
@@ -908,9 +908,12 @@ const MediaDetailScreen: React.FC = () => {
 
         {/* S-mobile-once-36 priority 3: trailers (server GET
             /media/{id}/trailers). S-monce-023 (finding mobile-once-024):
-            the cards are press doors now — a press hands the wire url to
-            Linking.openURL (system browser, the AboutScreen door). Rows
-            without a url (local file_path trailers) stay informational. */}
+            the cards are press doors now — a press hands the url to
+            Linking.openURL (system browser, the AboutScreen door). The
+            door arms ONLY on an http(s) url: the server's local rows
+            carry a file:// disk path (TrailerResolver), which no device
+            can open and which the client.ts foreign-scheme law keeps
+            away from OS openers — those rows stay informational. */}
         {trailers.length > 0 && (
           <View style={styles.chaptersSection}>
             <Text style={styles.sectionLabel} accessibilityRole="header">
@@ -922,7 +925,13 @@ const MediaDetailScreen: React.FC = () => {
                   .filter((part): part is string => Boolean(part))
                   .join(' · ');
                 const title = trailer.title || 'Trailer';
-                const trailerUrl = trailer.url ?? '';
+                // r1 major cure: `url` is populated for local rows too
+                // (`file://` server path), so non-empty is NOT the door
+                // test — only an http(s) scheme is.
+                const rawTrailerUrl = trailer.url ?? '';
+                const trailerUrl = /^https?:\/\//i.test(rawTrailerUrl)
+                  ? rawTrailerUrl
+                  : '';
                 const cardBody = (
                   <>
                     <Text style={styles.trailerTitle} numberOfLines={2}>

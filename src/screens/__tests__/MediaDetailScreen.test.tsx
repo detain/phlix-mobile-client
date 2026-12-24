@@ -1008,9 +1008,10 @@ describe('MediaDetailScreen — detail extras: Trailers / Similar (S-mobile-once
 
 // ─────────────────────────────────────────────────────────────────────────────
 // S-monce-023 (finding mobile-once-024) — trailer cards are press doors.
-// A url-carrying card must hand its WIRE url to Linking.openURL (the
-// AboutScreen door); the card carries a visible press affordance; a row
-// without a url (local file_path trailer) stays a plain informational card.
+// An http(s)-urlled card must hand its WIRE url to Linking.openURL (the
+// AboutScreen door); the card carries a visible press affordance; a row whose
+// url is not http(s) (the server's local rows carry a file:// url) stays a
+// plain informational card.
 describe('MediaDetailScreen — trailer cards open the trailer (S-monce-023)', () => {
   let openUrlSpy: jest.SpyInstance;
 
@@ -1078,9 +1079,20 @@ describe('MediaDetailScreen — trailer cards open the trailer (S-monce-023)', (
     expect(alert.message).toBe('https://youtu.be/nope');
   });
 
-  it('a url-less trailer row (local file_path) stays an informational card', async () => {
+  it('a local trailer row (file:// url, the real wire shape) stays an informational card', async () => {
+    // The server populates `url` for local rows too — TrailerResolver
+    // emits 'url' => 'file://' . $path with is_local/file_path — so the
+    // door must gate on the scheme, not on url presence. Red against the
+    // pre-fix url-non-empty gate; green against the http(s) gate.
     mockUserApi.getTrailers.mockResolvedValue([
-      { id: 't-2', title: 'Local Clip', file_path: '/media/trailers/clip.mp4' },
+      {
+        id: 't-2',
+        title: 'Local Clip',
+        source: 'local',
+        is_local: true,
+        url: 'file:///media/trailers/clip.mp4',
+        file_path: '/media/trailers/clip.mp4',
+      },
     ]);
 
     const { tree } = await boot();
@@ -1088,6 +1100,22 @@ describe('MediaDetailScreen — trailer cards open the trailer (S-monce-023)', (
     // No press door, no affordance, nothing handed to Linking.
     expect(textOf(tree)).toContain('Local Clip');
     expect(findButton(tree, 'Play trailer Local Clip')).toBeNull();
+    expect(textOf(tree)).not.toContain('Watch Trailer');
+    expect(openUrlSpy).not.toHaveBeenCalled();
+  });
+
+  it('a foreign-scheme row (content://) never arms the door either', async () => {
+    // client.ts foreign-scheme law (review mobile__secnet m4): a
+    // scheme-bearing non-http(s) server string must not reach a URL
+    // opener. Belt for any scheme the local scan could one day carry.
+    mockUserApi.getTrailers.mockResolvedValue([
+      { id: 't-3', title: 'Android Clip', url: 'content://media/clip.mp4' },
+    ]);
+
+    const { tree } = await boot();
+
+    expect(textOf(tree)).toContain('Android Clip');
+    expect(findButton(tree, 'Play trailer Android Clip')).toBeNull();
     expect(textOf(tree)).not.toContain('Watch Trailer');
     expect(openUrlSpy).not.toHaveBeenCalled();
   });
