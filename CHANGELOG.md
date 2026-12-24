@@ -32,6 +32,13 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fix — Settings save side: one revision-chained write + strict setServerUrl door (mobile-data-028, mobile-data-038) (phlix-mobile-client__data::S-mdata-020) — 2026-12-24
+
+- `src/stores/useSettingsStore.ts` — every autosave setter now funnels `saveSettings` through ONE module-level pending-write chain (downloadStore's latest-snapshot-wins law) carrying a synchronous call-time snapshot and a revision counter: only the link carrying the CURRENT revision may clear or set the persist-error slot, so an older write's success can no longer heal a newer write's failure and the slot's final verdict is always the last revision's. `resetSettings` bumps the revision (disarming queued saves) and chains its `removeItem` behind the pending writes. r1 cure: the revision comparison runs at VERDICT time (after the write awaits), not from a flag captured at link start, so a reset landing inside an in-flight save's await window disarms that link too — the law the reset's comment already stated.
+- `src/stores/useSettingsStore.ts` — `setServerUrl` normalizes at the setter (`''` stays the default lane, a missing scheme defaults to `https://`, trailing slashes stripped) and throws on non-http(s) schemes or unparseable hosts BEFORE state or disk are touched, mirroring `sanitizeSettings`'s restore-door strictness on the write side: a malformed address now dies at the tap, not on every subsequent request inside `getServerRoot()` (mobile-data-038).
+- `src/stores/__tests__/useSettingsStore.test.ts` — nine new pins: serialized write order, stale-success-cannot-heal, single last-revision verdict, reset disarms a queued save, reset disarms an in-flight save (r1 regression), scheme defaulting, slash stripping, explicit cleartext opt-in persistence, and set-time rejection with state untouched.
+- Gates: `npm test` green (235 suites, 3630 passed, 1 skipped — baseline 3621 + the nine new pins), `npm run lint` and `npm run typecheck` clean.
+
 ### Fix — Rating/filter chips speak selected state and clear 44pt (mobile-ui-024) (phlix-mobile-client__ui::S-mui-021) — 2026-12-24
 
 - `src/utils/touchTargets.ts` (new) — pure touch-target geometry behind the chip cures: `CHIP_TARGET_MIN_SIZE_PT = 44` + `CHIP_TOUCH_LAYOUT` (minHeight/minWidth 44, centred ink, no hitSlop by construction — chips wrap in 8pt-margined rows and shared slop would make neighbour rects overlap). Same shape as the A–Z rail's `RAIL_BUTTON_LAYOUT` precedent; the platform floor literal lives only in the test.

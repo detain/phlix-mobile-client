@@ -662,6 +662,31 @@ describe('useSettingsStore revision-chained save + URL door (S-mdata-020)', () =
       expect(useSettingsStore.getState().error).toBeNull();
       expect(await AsyncStorage.getItem('phlix_settings')).toBeNull();
     });
+
+    it('a reset landing INSIDE an in-flight save disarms that link too (verdict-time gate)', async () => {
+      const setItem = AsyncStorage.setItem as jest.Mock;
+      let rejectInFlight: (err: Error) => void = () => {};
+      setItem.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectInFlight = reject;
+          }),
+      );
+
+      useSettingsStore.getState().setTheme('light'); // rev N queued
+      await flush(); // rev N has STARTED: it is parked inside its own write
+
+      // The reset lands in the await window — after the link began, before it
+      // can answer. r1 (minor): a revision flag captured at link start is
+      // already stale by verdict time here, so the older failure re-wounds the
+      // slot this reset just cleared.
+      const reset = useSettingsStore.getState().resetSettings();
+      rejectInFlight(new Error('stale write failed'));
+      await reset;
+
+      expect(useSettingsStore.getState().error).toBeNull();
+      expect(await AsyncStorage.getItem('phlix_settings')).toBeNull();
+    });
   });
 
   describe('setServerUrl write door (mobile-data-038)', () => {

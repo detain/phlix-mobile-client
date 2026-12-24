@@ -460,11 +460,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       // the revision gate is what makes "oldest" mean "current": once a newer
       // save (or a reset) has bumped the counter, this link's snapshot is
       // history and its verdict describes a divergence nobody holds any more.
-      // Only the current revision may speak — heal or wound the slot.
-      const isCurrent = revision === saveRevision;
+      // Only the current revision may speak — heal or wound the slot. The
+      // comparison runs at VERDICT time (after the write awaits), never from
+      // a flag captured at link start: a reset or newer save queued while
+      // this write is in flight must disarm it too (S-mdata-020 r1 minor —
+      // a start-time flag described the world as it was when the link began,
+      // so a reset landing mid-await let the older failure re-wound the slot
+      // the reset had just cleared, contradicting the reset's comment).
       try {
         await AsyncStorage.setItem(SETTINGS_KEY, payload);
-        if (isCurrent) {
+        if (revision === saveRevision) {
           // S-data-04 (phlix-mobile-data-023): a successful write means disk
           // and memory agree again, so retire any prior persist-failure
           // notice. S-mdata-020 narrowed it: only the LAST revision's
@@ -479,7 +484,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         // that never reached disk — a quota/IO failure silently lost settings
         // on the next kill. Surface it in the store `error` slot as well.
         console.error('Failed to save settings:', error);
-        if (isCurrent) {
+        if (revision === saveRevision) {
           const reason = error instanceof Error ? error.message : String(error);
           set({ error: `Failed to save settings to device storage (${reason})` });
         }
