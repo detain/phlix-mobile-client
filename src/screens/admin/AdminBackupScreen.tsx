@@ -189,21 +189,30 @@ const AdminBackupScreen: React.FC = () => {
         </View>
       </View>
       <View style={styles.actionRow}>
+        {/* S-mui-043 (mobile-ui-058): every row action names its backup in the
+            spoken label — "Delete" alone cannot tell a screen-reader user
+            WHICH row the destructive action will hit. */}
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleRestore(item)}
+          accessibilityLabel={`Restore backup ${item.label || item.id}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionText}>Restore</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleUploadS3(item)}
+          accessibilityLabel={`Upload backup ${item.label || item.id} to S3`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionText}>Upload to S3</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleDelete(item)}
+          accessibilityLabel={`Delete backup ${item.label || item.id}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionTextDanger}>Delete</Text>
         </TouchableOpacity>
@@ -268,6 +277,8 @@ const AdminBackupScreen: React.FC = () => {
                 setDraftLabel('');
                 setCreateVisible(true);
               }}
+              accessibilityLabel="Create a new backup"
+              accessibilityRole="button"
             >
               <Text style={styles.createButtonText}>+ Create backup</Text>
             </TouchableOpacity>
@@ -304,6 +315,8 @@ const AdminBackupScreen: React.FC = () => {
                 style={styles.saveScheduleButton}
                 onPress={handleSaveSchedule}
                 disabled={savingSchedule}
+                accessibilityLabel="Save the backup schedule"
+                accessibilityRole="button"
               >
                 <Text style={styles.saveScheduleText}>
                   {savingSchedule ? 'Saving…' : 'Save schedule'}
@@ -334,6 +347,8 @@ const AdminBackupScreen: React.FC = () => {
           style={styles.modalOverlay}
           activeOpacity={1}
           onPress={() => setCreateVisible(false)}
+          accessibilityLabel="Close the create-backup form"
+          accessibilityRole="button"
         >
           {/* M-MOBILE-47 (S-ui-05): the label field must ride ABOVE the
               keyboard — single-source sheet padding. */}
@@ -354,6 +369,8 @@ const AdminBackupScreen: React.FC = () => {
               style={styles.submitButton}
               onPress={handleCreate}
               disabled={creating}
+              accessibilityLabel="Create the backup"
+              accessibilityRole="button"
             >
               <Text style={styles.submitButtonText}>
                 {creating ? 'Creating…' : 'Create'}
@@ -362,6 +379,8 @@ const AdminBackupScreen: React.FC = () => {
             <TouchableOpacity
               style={styles.cancelButton}
               onPress={() => setCreateVisible(false)}
+              accessibilityLabel="Cancel creating a backup"
+              accessibilityRole="button"
             >
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>

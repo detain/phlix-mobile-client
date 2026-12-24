@@ -273,10 +273,15 @@ const AdminUsersScreen: React.FC = () => {
       </View>
 
       <View style={styles.actionRow}>
+        {/* S-mui-043 (mobile-ui-058): every row action names the user it
+            acts on — Reject/Delete are destructive, and a bare "Delete"
+            tells a screen-reader user nothing about WHICH row. */}
         {item.status === 'pending' ? (
           <TouchableOpacity
             style={styles.actionButton}
             onPress={() => handleApprove(item)}
+            accessibilityLabel={`Approve user ${item.username}`}
+            accessibilityRole="button"
           >
             <Text style={styles.actionText}>Approve</Text>
           </TouchableOpacity>
@@ -285,6 +290,8 @@ const AdminUsersScreen: React.FC = () => {
           <TouchableOpacity
             style={styles.actionButton}
             onPress={() => handleReject(item)}
+            accessibilityLabel={`Reject user ${item.username}`}
+            accessibilityRole="button"
           >
             <Text style={styles.actionTextDanger}>Reject</Text>
           </TouchableOpacity>
@@ -293,6 +300,8 @@ const AdminUsersScreen: React.FC = () => {
           <TouchableOpacity
             style={styles.actionButton}
             onPress={() => handleDisable(item)}
+            accessibilityLabel={`Disable user ${item.username}`}
+            accessibilityRole="button"
           >
             <Text style={styles.actionText}>Disable</Text>
           </TouchableOpacity>
@@ -300,6 +309,12 @@ const AdminUsersScreen: React.FC = () => {
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleToggleAdmin(item)}
+          accessibilityLabel={
+            item.is_admin
+              ? `Remove admin rights from user ${item.username}`
+              : `Grant admin rights to user ${item.username}`
+          }
+          accessibilityRole="button"
         >
           <Text style={styles.actionText}>
             {item.is_admin ? 'Unset admin' : 'Set admin'}
@@ -310,18 +325,24 @@ const AdminUsersScreen: React.FC = () => {
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => openEdit(item)}
+          accessibilityLabel={`Edit user ${item.username}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionText}>Edit</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleResetPassword(item)}
+          accessibilityLabel={`Reset password for user ${item.username}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionText}>Reset password</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleDelete(item)}
+          accessibilityLabel={`Delete user ${item.username}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionTextDanger}>Delete</Text>
         </TouchableOpacity>
@@ -407,7 +428,12 @@ const AdminUsersScreen: React.FC = () => {
         }
       />
 
-      <TouchableOpacity style={styles.addButton} onPress={openCreate}>
+      <TouchableOpacity
+        style={styles.addButton}
+        onPress={openCreate}
+        accessibilityLabel="Add a new user"
+        accessibilityRole="button"
+      >
         <Text style={styles.addButtonText}>+ Add User</Text>
       </TouchableOpacity>
 
@@ -422,6 +448,8 @@ const AdminUsersScreen: React.FC = () => {
           style={styles.modalOverlay}
           activeOpacity={1}
           onPress={() => setEditorVisible(false)}
+          accessibilityLabel="Close the user form"
+          accessibilityRole="button"
         >
           {/* MW-116: username/email/password fields must ride ABOVE the
               keyboard — single-source sheet padding. */}
@@ -479,6 +507,12 @@ const AdminUsersScreen: React.FC = () => {
               style={styles.submitButton}
               onPress={handleSubmitEditor}
               disabled={submitting}
+              accessibilityLabel={
+                editingUser
+                  ? `Save changes to user ${editingUser.username}`
+                  : 'Create the new user'
+              }
+              accessibilityRole="button"
             >
               <Text style={styles.submitButtonText}>
                 {submitting ? 'Saving…' : 'Save'}
@@ -487,6 +521,8 @@ const AdminUsersScreen: React.FC = () => {
             <TouchableOpacity
               style={styles.cancelButton}
               onPress={() => setEditorVisible(false)}
+              accessibilityLabel="Cancel editing the user"
+              accessibilityRole="button"
             >
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>

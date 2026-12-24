@@ -298,18 +298,25 @@ const AdminPluginsScreen: React.FC = () => {
           onValueChange={(next) => handleToggle(item, next)}
           disabled={busy === item.name}
           trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+          // S-mui-043 (mobile-ui-058): the row's enable switch is a row action
+          // too — unnamed it announces only "switch, on".
+          accessibilityLabel={`Enable plugin ${item.name}`}
         />
       </View>
       <View style={styles.actionRow}>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => openSettings(item.name)}
+          accessibilityLabel={`Settings for plugin ${item.name}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionText}>Settings</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.actionButton}
           onPress={() => handleUninstall(item)}
+          accessibilityLabel={`Uninstall plugin ${item.name}`}
+          accessibilityRole="button"
         >
           <Text style={styles.actionTextDanger}>Uninstall</Text>
         </TouchableOpacity>
@@ -347,6 +354,8 @@ const AdminPluginsScreen: React.FC = () => {
               style={styles.primaryButton}
               onPress={handleInstall}
               disabled={installing}
+              accessibilityLabel="Install a plugin from the entered URL"
+              accessibilityRole="button"
             >
               <Text style={styles.primaryButtonText}>
                 {installing ? 'Installing…' : 'Install'}
@@ -405,6 +414,8 @@ const AdminPluginsScreen: React.FC = () => {
           <TouchableOpacity
             style={styles.primaryButton}
             onPress={handleAddSource}
+            accessibilityLabel="Add the entered catalog source"
+            accessibilityRole="button"
           >
             <Text style={styles.primaryButtonText}>Add source</Text>
           </TouchableOpacity>
@@ -420,7 +431,11 @@ const AdminPluginsScreen: React.FC = () => {
                   {src === catalog.default_source ? '  (default)' : ''}
                 </Text>
                 {src === catalog.default_source ? null : (
-                  <TouchableOpacity onPress={() => handleRemoveSource(src)}>
+                  <TouchableOpacity
+                    onPress={() => handleRemoveSource(src)}
+                    accessibilityLabel={`Remove catalog source ${src}`}
+                    accessibilityRole="button"
+                  >
                     <Text style={styles.actionTextDanger}>Remove</Text>
                   </TouchableOpacity>
                 )}
@@ -467,6 +482,8 @@ const AdminPluginsScreen: React.FC = () => {
                   ) : (
                     <TouchableOpacity
                       onPress={() => handleInstallCatalogPlugin(cp)}
+                      accessibilityLabel={`Install plugin ${cp.name}`}
+                      accessibilityRole="button"
                     >
                       <Text style={styles.actionText}>Install</Text>
                     </TouchableOpacity>
@@ -506,6 +523,8 @@ const AdminPluginsScreen: React.FC = () => {
         <TouchableOpacity
           style={[styles.segment, tab === 'installed' && styles.segmentActive]}
           onPress={() => setTab('installed')}
+          accessibilityLabel="Show installed plugins"
+          accessibilityRole="button"
         >
           <Text
             style={[
@@ -519,6 +538,8 @@ const AdminPluginsScreen: React.FC = () => {
         <TouchableOpacity
           style={[styles.segment, tab === 'catalog' && styles.segmentActive]}
           onPress={() => setTab('catalog')}
+          accessibilityLabel="Show the plugin catalog"
+          accessibilityRole="button"
         >
           <Text
             style={[
@@ -544,6 +565,8 @@ const AdminPluginsScreen: React.FC = () => {
           style={styles.modalOverlay}
           activeOpacity={1}
           onPress={() => setEditorVisible(false)}
+          accessibilityLabel="Close the plugin settings editor"
+          accessibilityRole="button"
         >
           {/* M-MOBILE-47 (S-ui-05): the per-field inputs must ride ABOVE the
               keyboard — single-source sheet padding; the field scroll keeps
@@ -618,6 +641,8 @@ const AdminPluginsScreen: React.FC = () => {
                 style={styles.primaryButton}
                 onPress={handleSaveSettings}
                 disabled={savingSettings}
+                accessibilityLabel={`Save settings for plugin ${detail?.name ?? ''}`.trim()}
+                accessibilityRole="button"
               >
                 <Text style={styles.primaryButtonText}>
                   {savingSettings ? 'Saving…' : 'Save settings'}
@@ -627,6 +652,8 @@ const AdminPluginsScreen: React.FC = () => {
             <TouchableOpacity
               style={styles.closeButton}
               onPress={() => setEditorVisible(false)}
+              accessibilityLabel="Close the plugin settings editor without saving"
+              accessibilityRole="button"
             >
               <Text style={styles.closeButtonText}>Close</Text>
             </TouchableOpacity>

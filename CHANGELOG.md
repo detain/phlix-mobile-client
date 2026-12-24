@@ -32,6 +32,12 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — Admin row actions speak WHO they act on (mobile-ui-058) (phlix-mobile-client__ui::S-mui-043) — 2026-12-24
+
+- The three admin row surfaces — backups, plugins, users — shipped every row action as a bare verb: VoiceOver read "Delete, button" on a list of backups with no way to tell WHICH one the confirmation would destroy, and "Uninstall"/"Reject" alike. Every row pressable now carries a contextual `accessibilityLabel` that interpolates the row identity (`Delete backup ${label||id}`, `Uninstall plugin ${name}`, `Delete user ${username}`, and the non-destructive siblings — Restore, Upload to S3, Settings, Approve, Disable, Set/Unset admin, Edit, Reset password — likewise) plus `accessibilityRole="button"`; the plugin enable `Switch` gained `Enable plugin ${name}`. The screens' remaining fixed-chrome pressables (create/add buttons, modal close overlays, save/cancel) got static contextual labels too.
+- The acceptance census ships as `src/__tests__/screens/adminRowA11yCensus.test.ts`: across `src/screens/admin/` plus the root-level `AdminUsersScreen.tsx` (the seat names it under `admin/`; on disk it predates the folder), it pins that every danger-styled destructive site sits inside a labelled pressable, that per-file `accessibilityLabel` counts never fall below destructive counts, that labels are unique per file and interpolate row identity, and that every labelled pressable declares the button role. Census non-vacuity is pinned at 5 destructive sites.
+- Gates: `npm test` green (227 suites, 3430 passed, 1 skipped — baseline 226 + the new census), `npm run lint` 0 errors (6 pre-existing warnings in untouched files), `npm run typecheck` clean.
+
 ### Fixed — S-mui-041 round 2: the + button stacks, the ⤓ arm closes, the room row speaks its facts, and the pins the last entry claimed now exist (mobile-ui-054) (phlix-mobile-client__ui::S-mui-041) — 2026-12-24
 
 - The r1 review of S-mui-041 found three majors and two minors that the landing commit shipped with. This round cures all five and corrects the record below.
