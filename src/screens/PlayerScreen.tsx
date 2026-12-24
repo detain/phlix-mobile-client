@@ -99,6 +99,11 @@ import {
 import { describeSyncPlayError } from '../syncplay/syncplayErrors';
 import { useSyncplayStore } from '../store/syncplayStore';
 import { resolveNextEpisodeId } from '../utils/autoplayNextEpisode';
+// S-mobile-once-07 (finding mobile-once-005): continuous album play — the
+// music queue store owns the 'ended' advance for a queued track, and the
+// sibling-track walk is the no-queue fallback on the /music rail.
+import { useQueueStore } from '../stores/useQueueStore';
+import { resolveNextTrackId } from '../utils/albumTrackWalk';
 import {
   memberJoinedNotice,
   memberLeftNotice,
@@ -452,13 +457,27 @@ const PlayerScreen: React.FC = () => {
   // poster the detail page shows — captured from the ONE title read below (no
   // extra wire call; the live lane stays read-free, M-MOBILE-15 law holds).
   const [castPoster, setCastPoster] = useState<string | undefined>(undefined);
+  // S-mobile-once-07 (finding mobile-once-005): the boot title read already
+  // fetches the detail row — capture its TYPE so the 'ended' seam can pick the
+  // right resolver (track → the /music sibling walk, everything else → the
+  // episode walk) with ZERO new wire reads (M-MOBILE-15 read discipline).
+  // Declared here: the boot effect below is its writer, the advance seam is
+  // its reader.
+  const autoplayItemTypeRef = useRef<string | null>(null);
   useEffect(() => {
     if (liveTitle || isLiveStream || !itemId) return undefined;
+    // S-mobile-once-07: a new item re-arms the type capture — a stale 'track'
+    // from the previous item must not route the next 'ended' into the music
+    // walk.
+    autoplayItemTypeRef.current = null;
     let cancelled = false;
     Promise.resolve()
       .then(() => libraryManager.getMediaItem(itemId))
       .then((item) => {
         if (!cancelled && item) {
+          if (typeof item.type === 'string' && item.type) {
+            autoplayItemTypeRef.current = item.type;
+          }
           if (typeof item.name === 'string' && item.name) {
             setMediaTitle(item.name);
           }
@@ -1640,6 +1659,37 @@ const PlayerScreen: React.FC = () => {
     if (useSyncplayStore.getState().currentGroup !== null) {
       return; // the SyncPlay group owns media selection, not this screen
     }
+    // S-mobile-once-07: the music queue owns the advance AHEAD of the episode
+    // toggle — the tap that built the queue is an explicit intent to play the
+    // album through, whatever the VOD toggle says. The one-shot guard is
+    // shared: any consumption of an 'ended' disarms the walk for this item.
+    const queue = useQueueStore.getState();
+    if (queue.ownsItem(itemId)) {
+      if (autoplayAttemptedForRef.current === itemId) {
+        return; // already tried for this item: no retry storm
+      }
+      autoplayAttemptedForRef.current = itemId;
+      const next = queue.advanceAtEnd();
+      if (next === null) {
+        return; // end of album with repeat 'off': the disclosed stop
+      }
+      if (next.id === itemId) {
+        // repeat 'one': restart in place. A replace() onto the SAME id does
+        // not remount the route param, so drive the bridge instead — and
+        // re-arm the one-shot, because a genuine repeat must answer the NEXT
+        // 'ended' too (the anti-retry-storm law guards a failed resolve, not
+        // a mode that fires every track).
+        autoplayAttemptedForRef.current = null;
+        dispatchPlayerCommand(playerRef, 'seekTo', [0]);
+        dispatchPlayerCommand(playerRef, 'play');
+        return;
+      }
+      const queueNav = navigation as {
+        replace?: (name: string, params: RootStackParamList['Player']) => void;
+      };
+      queueNav.replace?.('Player', { itemId: next.id, startPosition: 0 });
+      return;
+    }
     if (useSettingsStore.getState().autoPlayNextEpisode !== true) {
       return; // toggle OFF (or a legacy snapshot without the key): stop
     }
@@ -1647,7 +1697,15 @@ const PlayerScreen: React.FC = () => {
       return; // already tried for this item: no retry storm
     }
     autoplayAttemptedForRef.current = itemId;
-    resolveNextEpisodeId(itemId)
+    // S-mobile-once-07: a TRACK with no queue behind it (search play, hub-
+    // relay frame, deep link) continues through its album via the sibling-
+    // track walk on the /music rail. Every other type keeps the episode
+    // walk byte-for-byte.
+    const resolvedNext: Promise<string | null> =
+      autoplayItemTypeRef.current === 'track'
+        ? resolveNextTrackId(itemId)
+        : resolveNextEpisodeId(itemId);
+    resolvedNext
       .then((nextId) => {
         if (nextId === null) {
           return; // movie / finale / unanchored: the old stop-behavior

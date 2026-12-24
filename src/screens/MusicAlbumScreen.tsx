@@ -28,6 +28,7 @@ import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { ErrorView } from '../components/ui/ErrorView';
 import { EmptyState } from '../components/ui/EmptyState';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { useQueueStore } from '../stores/useQueueStore';
 import {
   albumSubtitle,
   trackSubtitle,
@@ -70,8 +71,23 @@ const MusicAlbumScreen: React.FC = () => {
   // them (cold-load guard above keeps the repaint silent).
   useFocusRefetch(load);
 
-  const handleTrackPress = (track: Track) =>
+  // S-mobile-once-07 (finding mobile-once-005): a track tap is a promise of
+  // CONTINUOUS album play, not a one-shot. The whole (already disc/track
+  // sorted) album list becomes the queue with the tapped track active;
+  // PlayerScreen's advance seam walks it at 'ended' (queue-first, ahead of
+  // the episode toggle — the tap is explicit intent). End of the album stops
+  // and the dock discloses it; there is no next-album walk and no
+  // background-audio bed on either native bridge (README law).
+  const handleTrackPress = (track: Track) => {
+    useQueueStore
+      .getState()
+      .setQueue(
+        tracks.map((t) => ({ id: t.id, name: t.name, artist: t.artist, album: t.album })),
+        tracks.indexOf(track),
+        albumName,
+      );
     navigation.navigate('Player', { itemId: track.id });
+  };
 
   if (isLoading) {
     return <LoadingSpinner fullScreen />;

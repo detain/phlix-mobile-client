@@ -321,6 +321,27 @@ jest.mock('../../api/SyncPlayManager', () => ({
   },
 }));
 
+// S-mobile-once-07 (finding mobile-once-005): the music queue reads the store
+// imperatively at 'ended' — mirror the zustand hook+getState surface with a
+// MUTABLE fake the queue describe arms directly. Default: no queue, so every
+// sibling suite (incl. the M-MOBILE-15 episode law) falls through the queue
+// arm untouched.
+jest.mock('../../stores/useQueueStore', () => {
+  const state = {
+    ownsItem: jest.fn(() => false),
+    advanceAtEnd: jest.fn(() => null),
+  };
+  const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
+    getState: () => state,
+  });
+  return { __state: state, useQueueStore: hook };
+});
+// S-mobile-once-07: the track walk's default deps are the live musicManager —
+// mock the module so the track arm never touches the real API.
+jest.mock('../../api/MusicManager', () => ({
+  musicManager: { getTrack: jest.fn(), getAlbum: jest.fn() },
+}));
+
 // useRoute/useNavigation are mocked globally in jest.setup.js (params: {}).
 
 // Import AFTER the mocks are registered (jest hoists the mock calls).
@@ -360,6 +381,11 @@ const mockSyncplayStore = (jest.requireMock('../../store/syncplayStore') as any)
 // M-MOBILE-15: the autoplay resolver's wire surface (getMediaItem + browseMedia).
 const mockLibrary = (jest.requireMock('../../api/LibraryManager') as any)
   .libraryManager as { getMediaItem: jest.Mock; browseMedia: jest.Mock };
+// S-mobile-once-07: the queue arm's store surface.
+const mockQueueStore = (jest.requireMock('../../stores/useQueueStore') as any)
+  .__state as { ownsItem: jest.Mock; advanceAtEnd: jest.Mock };
+const mockMusicManager = (jest.requireMock('../../api/MusicManager') as any)
+  .musicManager as { getTrack: jest.Mock; getAlbum: jest.Mock };
 const mockSyncPlaySvc = () =>
   (jest.requireMock('../../syncplay/SyncPlayService') as any).syncPlayService as {
     sendPlay: jest.Mock;
@@ -607,6 +633,13 @@ beforeEach(() => {
   // start each test blank (a leaked mockResolvedValue would fake a "next").
   mockLibrary.getMediaItem.mockReset();
   mockLibrary.browseMedia.mockReset();
+  // S-mobile-once-07: same law for the queue arm + the track walk's rail —
+  // the honest default is NO queue (every sibling suite keeps the episode
+  // law), and a leaked ownsItem:true would fake a queue into all of them.
+  mockQueueStore.ownsItem = jest.fn(() => false);
+  mockQueueStore.advanceAtEnd = jest.fn(() => null);
+  mockMusicManager.getTrack.mockReset();
+  mockMusicManager.getAlbum.mockReset();
   mockPlayerStore.subtitleTracks = [];
   mockPlayerStore.currentSubtitleTrackId = null;
   mockPlayerStore.audioTracks = [];
@@ -1931,6 +1964,186 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     expect(mockLibrary.getMediaItem).not.toHaveBeenCalled();
     expect(mockNavigation.replace).not.toHaveBeenCalled();
     expect(mockReporter.complete).not.toHaveBeenCalled();
+  });
+});
+
+// ── S-mobile-once-07 (finding mobile-once-005): continuous album play ─────
+// The music queue store owns the 'ended' advance for a QUEUED track, ahead of
+// the episode toggle (the tap that built the queue is explicit intent). A
+// track with NO queue behind it continues through its album via the sibling-
+// track walk on the /music rail. Every other type keeps the M-MOBILE-15
+// episode law byte-for-byte. These cases pin the SEAM (the store's own cursor
+// laws live in useQueueStore.test.ts; the walk's ordering in
+// albumTrackWalk.test.ts).
+describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    delete mockReporterRouteParams.streamUrl;
+  });
+
+  const fireEnded = (h: { host: HookHost }) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onPlaybackEvent as (e: unknown) => void)({
+      nativeEvent: { event: 'ended', currentTime: 600, duration: 600 },
+    });
+  };
+
+  // A boot read that types the item (the seam picks the resolver off it).
+  const bootAsType = (type: string) => {
+    mockLibrary.getMediaItem.mockImplementation(async () => ({
+      id: 'm-1',
+      name: 'T',
+      type,
+    }));
+  };
+
+  it('queue owns the item → replace() into the next track, WITHOUT the episode toggle', async () => {
+    // The toggle stays OFF (the beforeEach default): queue-first is the whole
+    // point — a queued album plays through regardless of the VOD setting.
+    mockQueueStore.ownsItem = jest.fn((id: string) => id === 'm-1');
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2' }));
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockNavigation.replace).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.replace).toHaveBeenCalledWith('Player', {
+      itemId: 'm-2',
+      startPosition: 0,
+    });
+    // The queue consumption is TOTAL: the episode wire is never consulted.
+    expect(mockLibrary.browseMedia).not.toHaveBeenCalled();
+    // The finish signal still lands.
+    expect(mockReporter.complete).toHaveBeenCalledWith('m-1');
+  });
+
+  it('queue tail (advance answers null) → the disclosed stop, no replace', async () => {
+    mockQueueStore.ownsItem = jest.fn(() => true);
+    mockQueueStore.advanceAtEnd = jest.fn(() => null);
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    expect(mockLibrary.browseMedia).not.toHaveBeenCalled();
+  });
+
+  it('repeat-one (advance returns the SAME id) → no replace, and the one-shot re-arms', async () => {
+    mockQueueStore.ownsItem = jest.fn(() => true);
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-1' }));
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    // replace() onto the same id does not remount the param — the seam drives
+    // the bridge instead (a no-op under the jest UIManager stub), so the
+    // observable law is: never replace, and answer the NEXT ended too.
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    fireEnded(h);
+    await flush();
+    expect(mockQueueStore.advanceAtEnd).toHaveBeenCalledTimes(2);
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+  });
+
+  it('a queued track is consumed by the QUEUE arm, never the episode walk', async () => {
+    // Even with the episode toggle ON and a resolvable episode wire, a queued
+    // item must not fall through to the episode resolver.
+    mockSettings.autoPlayNextEpisode = true;
+    mockQueueStore.ownsItem = jest.fn(() => true);
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2' }));
+    const h = await bootDirectPlay();
+    mockLibrary.getMediaItem.mockClear(); // boot title read is not an episode-walk read
+    fireEnded(h);
+    await flush();
+    expect(mockLibrary.getMediaItem).not.toHaveBeenCalled(); // episode walk skipped
+    expect(mockNavigation.replace).toHaveBeenCalledWith('Player', { itemId: 'm-2', startPosition: 0 });
+  });
+
+  it('syncplay group + a queued item → the group still owns selection (no advance)', async () => {
+    mockQueueStore.ownsItem = jest.fn(() => true);
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2' }));
+    mockSyncplayStore.currentGroup = { id: 'g-1', name: 'party' };
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockQueueStore.advanceAtEnd).not.toHaveBeenCalled();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    mockSyncplayStore.currentGroup = null;
+  });
+
+  it('live stream + a queued item → no advance (live has no next)', async () => {
+    mockQueueStore.ownsItem = jest.fn(() => true);
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2' }));
+    mockReporterRouteParams.streamUrl = 'https://live.example/cam.m3u8';
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockQueueStore.advanceAtEnd).not.toHaveBeenCalled();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+  });
+
+  it('unqueued TRACK + toggle ON → continues through the album via the music rail', async () => {
+    mockSettings.autoPlayNextEpisode = true;
+    bootAsType('track');
+    mockMusicManager.getTrack.mockResolvedValue({ id: 'm-1', name: 'A', album: 'Al' });
+    mockMusicManager.getAlbum.mockResolvedValue({
+      name: 'Al',
+      artist: 'X',
+      year: null,
+      track_count: 2,
+      tracks: [
+        { id: 'm-1', metadata: { title: 'A', track_number: 1 } },
+        { id: 'm-2', metadata: { title: 'B', track_number: 2 } },
+      ],
+    });
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockMusicManager.getTrack).toHaveBeenCalledWith('m-1');
+    expect(mockNavigation.replace).toHaveBeenCalledWith('Player', { itemId: 'm-2', startPosition: 0 });
+    // The episode walk never ran.
+    expect(mockLibrary.browseMedia).not.toHaveBeenCalled();
+  });
+
+  it('unqueued track, end of album → the disclosed stop, no replace', async () => {
+    mockSettings.autoPlayNextEpisode = true;
+    bootAsType('track');
+    mockMusicManager.getTrack.mockResolvedValue({ id: 'm-2', name: 'B', album: 'Al' });
+    mockMusicManager.getAlbum.mockResolvedValue({
+      name: 'Al',
+      artist: 'X',
+      year: null,
+      track_count: 2,
+      tracks: [
+        { id: 'm-1', metadata: { title: 'A', track_number: 1 } },
+        { id: 'm-2', metadata: { title: 'B', track_number: 2 } },
+      ],
+    });
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+  });
+
+  it('unqueued MOVIE + toggle ON → the episode walk still runs (music rail untouched)', async () => {
+    mockSettings.autoPlayNextEpisode = true;
+    bootAsType('movie');
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockMusicManager.getTrack).not.toHaveBeenCalled();
+    // resolveNextEpisodeId reads the detail row first — the movie resolves null.
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+  });
+
+  it('a track whose type was never captured (failed boot read) → episode walk, not the music rail', async () => {
+    // The type capture is fail-soft: a boot read that rejects leaves the ref
+    // null, and the seam must default to the OLD episode law (never guess the
+    // music rail for an item it could not type).
+    mockSettings.autoPlayNextEpisode = true;
+    mockLibrary.getMediaItem.mockRejectedValue(new Error('boot read failed'));
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    expect(mockMusicManager.getTrack).not.toHaveBeenCalled();
   });
 });
 

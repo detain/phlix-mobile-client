@@ -12,4 +12,5 @@ export { QualityMenu } from './QualityMenu';
 export { AudioTrackList } from './AudioTrackList';
 export { SubtitleTrackList } from './SubtitleTrackList';
 export { SleepTimerMenu, SleepTimerDisplay, useSleepTimer } from './SleepTimer';
+export { default as MiniPlayerDock } from './MiniPlayerDock';
 export type { QualityOption } from './quality';

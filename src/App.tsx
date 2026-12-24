@@ -12,6 +12,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { RootNavigator, navigationRef } from './navigation';
+import MiniPlayerDock from './components/player/MiniPlayerDock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useAuthStore } from './stores/useAuthStore';
 import { useSettingsStore } from './stores/useSettingsStore';
@@ -152,6 +153,13 @@ const App: React.FC = () => {
             the white screen / silent exit the release build used to have. */}
         <ErrorBoundary>
           <RootNavigator />
+          {/* S-mobile-once-07 (finding mobile-once-005): the music queue's
+              mini-player dock. Self-hiding: renders only while a queue is
+              active AND the Player screen is not the focused route, so
+              mounting it app-wide is the whole wiring. Below the navigator
+              in the column, it sits at the bottom edge (NavigationContainer
+              fills flex:1). */}
+          <MiniPlayerDock />
         </ErrorBoundary>
       </SafeAreaProvider>
     </GestureHandlerRootView>

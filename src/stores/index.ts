@@ -15,6 +15,7 @@ export { useAdminStore } from './useAdminStore';
 export { useCastStore } from './useCastStore';
 export { useLiveTvStore } from './useLiveTvStore';
 export { useMusicStore } from './useMusicStore';
+export { useQueueStore } from './useQueueStore';
 export { usePhotoStore } from './usePhotoStore';
 export { useCollectionStore } from './useCollectionStore';
 export { useSearchStore } from './useSearchStore';
