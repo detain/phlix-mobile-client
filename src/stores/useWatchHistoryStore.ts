@@ -43,6 +43,17 @@ const initialState = {
   error: null as string | null,
 };
 
+/**
+ * S-mdata-021 (phlix-mobile-data-011): module-level epoch disarming the
+ * in-flight load (M-MOBILE-18 async-writer law, src/store/serverScope.ts).
+ * The hub server switch calls reset() while a loadHistory is still awaiting
+ * the wire; unguarded, the OLD server's promise then repopulates the cache
+ * the sweep just dropped — the old rows present as new-server truth. reset()
+ * bumps the epoch; a writer that captured an older value skips every
+ * post-await set().
+ */
+let resetEpoch = 0;
+
 export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
   ...initialState,
 
@@ -50,11 +61,20 @@ export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
     if (get().loading) {
       return;
     }
+    const epoch = resetEpoch;
     set({ loading: true, error: null });
     try {
       const items = await userManager.getRecentlyWatched();
+      if (epoch !== resetEpoch) {
+        // The server switched mid-flight: these rows belong to the previous
+        // server and reset() already dropped them — do not repopulate.
+        return;
+      }
       set({ items, loading: false });
     } catch (error) {
+      if (epoch !== resetEpoch) {
+        return;
+      }
       set({
         error: apiErrorMessage(error, 'Failed to load watch history'),
         loading: false,
@@ -84,5 +104,10 @@ export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
     }
   },
 
-  reset: () => set({ ...initialState }),
+  reset: () => {
+    // Arm the disarm BEFORE the sweep: any loadHistory still awaiting the
+    // wire captured the previous epoch and must not write back (S-mdata-021).
+    resetEpoch += 1;
+    set({ ...initialState });
+  },
 }));

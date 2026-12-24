@@ -90,6 +90,68 @@ describe('useWatchHistoryStore', () => {
     });
   });
 
+  // S-mdata-021 (phlix-mobile-data-011): the M-MOBILE-18 async-writer law
+  // (src/store/serverScope.ts) — a hub server switch calls reset() while a
+  // load is still on the wire; the OLD server's promise must not repopulate
+  // the cache the sweep just dropped.
+  describe('in-flight writer disarm across reset (S-mdata-021)', () => {
+    it('reset() during an in-flight load leaves the cache empty when the old promise resolves', async () => {
+      let resolveLoad: (items: MediaItem[]) => void = () => {};
+      mockedUserManager.getRecentlyWatched.mockImplementationOnce(
+        () => new Promise<MediaItem[]>((resolve) => { resolveLoad = resolve; }),
+      );
+
+      const load = useWatchHistoryStore.getState().loadHistory();
+      expect(useWatchHistoryStore.getState().loading).toBe(true);
+
+      // Server switch mid-flight: the sweep drops the cache.
+      useWatchHistoryStore.getState().reset();
+
+      // The OLD server's promise lands after the switch.
+      resolveLoad([item('old-1'), item('old-2')]);
+      await load;
+
+      const state = useWatchHistoryStore.getState();
+      expect(state.items).toEqual([]);
+      expect(state.loading).toBe(false);
+      expect(state.error).toBeNull();
+    });
+
+    it('reset() during an in-flight load suppresses the old rejection too', async () => {
+      let rejectLoad: (err: unknown) => void = () => {};
+      mockedUserManager.getRecentlyWatched.mockImplementationOnce(
+        () => new Promise<MediaItem[]>((_resolve, reject) => { rejectLoad = reject; }),
+      );
+
+      const load = useWatchHistoryStore.getState().loadHistory();
+      useWatchHistoryStore.getState().reset();
+      rejectLoad(new Error('old server down'));
+      await load;
+
+      expect(useWatchHistoryStore.getState().error).toBeNull();
+    });
+
+    it('a load started after the switch still writes — the superseded writer lands late and is skipped', async () => {
+      let resolveStale: (items: MediaItem[]) => void = () => {};
+      mockedUserManager.getRecentlyWatched.mockImplementationOnce(
+        () => new Promise<MediaItem[]>((resolve) => { resolveStale = resolve; }),
+      );
+
+      const stale = useWatchHistoryStore.getState().loadHistory();
+      useWatchHistoryStore.getState().reset();
+
+      // New server: a fresh load after the switch must win.
+      const freshItems = [item('new-1')];
+      mockedUserManager.getRecentlyWatched.mockResolvedValueOnce(freshItems);
+      await useWatchHistoryStore.getState().loadHistory();
+
+      resolveStale([item('old-1')]);
+      await stale;
+
+      expect(useWatchHistoryStore.getState().items).toEqual(freshItems);
+    });
+  });
+
   describe('deleteItem', () => {
     it('removes item from list after deletion', async () => {
       useWatchHistoryStore.setState({ items: [item('m1'), item('m2'), item('m3')] });
