@@ -518,7 +518,7 @@ home for auth JWTs — four `react-native-keychain` generic-password slots
 | Key | Contents |
 |-----|----------|
 | `phlix_hub_session` | Sanitized hub envelope `{ hubUrl, session: { expiresAt, userId }, activeServerId, connectionMode }` — written through the single `buildSanitizedHubBlob` builder, so a JWT field can never drift back into it |
-| `user` | Server user profile (from the auth response / `getMe`) — the one live key without the `phlix_` prefix |
+| `phlix_auth_user` | Server user profile (from the auth response / `getMe`) — the authenticated-boot marker (S-data-11: vault leads, marker trails). S-mdata-015 moved it off the bare `user` name; the bare key gets a one-shot legacy read that migrates-then-deletes, and is inert to this client after that |
 | `phlix.access_issued_host` | Which host minted the stored server pair — integrity metadata, not a credential: the direct SyncPlay dial is checked against it |
 | `phlix.access_issued_origin` | The RAW minting base URL of the stored server pair (MW-108) — integrity metadata, not a credential: the logout revoke leg calls back at this origin even after the current-server setting moves; stored only when the writer handed an absolute http(s) URL, and consumers fall back to the current setting otherwise |
 | `phlix.hub_issued_host` | Which hub host minted the stored hub pair (MOB-8) — integrity metadata, not a credential: welded to the hub slots' lifecycle (written by `storeHubTokens`, wiped by `clearHubTokens`); consumers FAIL CLOSED for a pre-pin pair |
@@ -538,7 +538,10 @@ exists on either side — the corpse blob is swept and the user signs in
 again; there is never a credential-less fallback session.
 
 **Sign-out wipes both halves.** `AuthManager.logout()` clears the server
-slots, the minted-host pin, the legacy keys, and the `user` profile;
+slots, the minted-host pin, the legacy keys, and the `phlix_auth_user`
+marker (its legacy bare `user` twin rides along in the same sweep, so a
+logout can never strand a ghost marker for the one-shot read to migrate
+back);
 `signOutOfHub()` removes the `phlix_hub_session` blob and the hub slots.
 A failing vault read is treated as signed-out (`getAccessToken()` returns
 null), never as a plaintext fallback.

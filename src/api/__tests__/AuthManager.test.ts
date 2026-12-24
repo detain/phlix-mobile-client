@@ -6,7 +6,12 @@
  */
 
 // src/api/__tests__/AuthManager.test.ts
-import { authManager, QuickConnectCodeError } from '../AuthManager';
+import {
+  authManager,
+  QuickConnectCodeError,
+  AUTH_USER_KEY,
+  LEGACY_AUTH_USER_KEY,
+} from '../AuthManager';
 import apiClient, { getApiBaseUrl, absolutizeApiPath } from '../client';
 import { secureStorage } from '../../services/SecureStorage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -39,6 +44,9 @@ describe('AuthManager', () => {
     jest.clearAllMocks();
     keychainMock.__resetKeychainMock();
     secureStorage.__resetMigrationLatchForTests();
+    // S-mdata-015: the legacy-marker read is one-shot per process; re-arm it
+    // so each test sees the boot path a fresh process would.
+    authManager.__resetLegacyMarkerLatchForTests();
     await AsyncStorage.clear();
     // The minting origin saveCredentials must pin: whatever base the API
     // client is aimed at when the auth response lands (review M2 pin).
@@ -61,8 +69,10 @@ describe('AuthManager', () => {
     expect(await secureStorage.getRefreshToken()).toBe('ref');
     expect(await AsyncStorage.getItem('access_token')).toBeNull();
     expect(await AsyncStorage.getItem('refresh_token')).toBeNull();
-    // Only the non-secret user profile is a plaintext key.
-    expect(JSON.parse((await AsyncStorage.getItem('user')) as string).username).toBe('bob');
+    // Only the non-secret user profile is a plaintext key — and it rides the
+    // namespaced marker (S-mdata-015), never the bare legacy name.
+    expect(JSON.parse((await AsyncStorage.getItem(AUTH_USER_KEY)) as string).username).toBe('bob');
+    expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
     // No `server` is persisted from the response.
     expect(await AsyncStorage.getItem('server')).toBeNull();
     // The pair is pinned to its minting origin — the direct SyncPlay lane may
@@ -243,7 +253,7 @@ describe('AuthManager', () => {
     await authManager.logout();
 
     expect(await secureStorage.getAccessToken()).toBeNull();
-    expect(await AsyncStorage.getItem('user')).toBeNull();
+    expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
   });
 
   it('isAuthenticated follows the vault across logout', async () => {
@@ -262,7 +272,7 @@ describe('AuthManager', () => {
   describe('getCurrentUser snapshot gate', () => {
     it('reads a well-formed snapshot back as the user', async () => {
       await AsyncStorage.setItem(
-        'user',
+        AUTH_USER_KEY,
         JSON.stringify({ id: 'u1', username: 'bob', email: 'b@x.test', is_admin: true })
       );
 
@@ -283,7 +293,7 @@ describe('AuthManager', () => {
     });
 
     it('reads a corrupted JSON blob as null instead of throwing', async () => {
-      await AsyncStorage.setItem('user', '{"id": "u1", "usr');
+      await AsyncStorage.setItem(AUTH_USER_KEY, '{"id": "u1", "usr');
 
       await expect(authManager.getCurrentUser()).resolves.toBeNull();
     });
@@ -302,14 +312,14 @@ describe('AuthManager', () => {
       '{"id":"u1"}',
       '{"id":"u1","username":null}',
     ])('reads non-User JSON %s as null', async (blob) => {
-      await AsyncStorage.setItem('user', blob);
+      await AsyncStorage.setItem(AUTH_USER_KEY, blob);
 
       await expect(authManager.getCurrentUser()).resolves.toBeNull();
     });
 
     it('drops off-contract keys and wrong-typed optionals', async () => {
       await AsyncStorage.setItem(
-        'user',
+        AUTH_USER_KEY,
         '{"id":"u1","username":"bob","created_at":"2026-01-01","is_admin":"yes","email":null}'
       );
 
@@ -317,6 +327,78 @@ describe('AuthManager', () => {
         id: 'u1',
         username: 'bob',
       });
+    });
+  });
+
+  // S-mdata-015 (finding mobile-data-039): the authenticated-boot marker is
+  // namespaced to 'phlix_auth_user'. The bare 'user' key gets exactly one
+  // legacy look per process (migrates-then-deletes); after that a foreign
+  // write to bare 'user' is inert bytes — it can never masquerade as the
+  // marker that getCurrentUser trusts.
+  describe('auth marker namespace + one-shot legacy read (S-mdata-015)', () => {
+    it('fresh boot: login writes ONLY the namespaced marker', async () => {
+      mockedClient.post.mockResolvedValue(tokenEnvelope);
+
+      await authManager.login('https://srv', 'bob', 'pw');
+
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).not.toBeNull();
+      expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+    });
+
+    it('legacy boot: a bare marker from an older build migrates-then-deletes and reads back', async () => {
+      // The pre-namespace state an old build leaves: vault pair + bare marker.
+      await secureStorage.storeTokens('acc', 'ref', 'https://login.example/api/v1');
+      await AsyncStorage.setItem(LEGACY_AUTH_USER_KEY, JSON.stringify(tokenEnvelope.user));
+
+      await expect(authManager.getCurrentUser()).resolves.toEqual(tokenEnvelope.user);
+
+      // Migrated under the new name, the bare key swept on the spot.
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).not.toBeNull();
+      expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+      // And the moved marker survives the now-latched read like any other.
+      await expect(authManager.getCurrentUser()).resolves.toEqual(tokenEnvelope.user);
+    });
+
+    it('a foreign bare "user" write after the one-shot look cannot masquerade as the marker', async () => {
+      // Boot with nothing: the one-shot legacy read runs and latches to null.
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+
+      // An attacker (or a squatter module) plants a well-formed User at the
+      // legacy name over live vault tokens — the old read would have booted
+      // authenticated off it.
+      await secureStorage.storeTokens('acc', 'ref', 'https://login.example/api/v1');
+      await AsyncStorage.setItem(LEGACY_AUTH_USER_KEY, JSON.stringify(tokenEnvelope.user));
+
+      // Inert: the marker read answers the absent arm (and sweeps the vault —
+      // S-data-11's crash-residue law), never the foreign blob.
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+      expect(await secureStorage.getAccessToken()).toBeNull();
+    });
+
+    it('the legacy read never buries a marker already resident under the new name', async () => {
+      mockedClient.post.mockResolvedValue(tokenEnvelope);
+      await authManager.login('https://srv', 'bob', 'pw');
+      // A bare key reappears AFTER the namespaced marker is live (a squat,
+      // not a legacy session) — migrateSlot's pre-write check law: the
+      // resident marker wins, the squat is swept unread.
+      await AsyncStorage.setItem(
+        LEGACY_AUTH_USER_KEY,
+        JSON.stringify({ id: 'evil', username: 'mallory' })
+      );
+
+      await expect(authManager.getCurrentUser()).resolves.toEqual(tokenEnvelope.user);
+      expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+    });
+
+    it('logout sweeps both marker names so no ghost can resurrect', async () => {
+      await secureStorage.storeTokens('acc', 'ref', 'login.example');
+      await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(tokenEnvelope.user));
+      await AsyncStorage.setItem(LEGACY_AUTH_USER_KEY, JSON.stringify(tokenEnvelope.user));
+
+      await authManager.logout();
+
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
+      expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
     });
   });
 

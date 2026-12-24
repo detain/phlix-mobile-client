@@ -89,8 +89,72 @@ function assertPairingCode(code: string): void {
 }
 
 /**
+ * S-mdata-015 (finding mobile-data-039): the authenticated-boot marker is the
+ * commit point that S-data-11's crash-residue sweep and S-data-26's snapshot
+ * gate both trust, so it carries the `phlix_` prefix every other AsyncStorage
+ * key in this client owns. The bare `'user'` key was the last un-prefixed
+ * write in src/api: a name any other module — or any foreign writer in the
+ * same sandbox — could squat on and thereby masquerade as that marker.
+ */
+export const AUTH_USER_KEY = 'phlix_auth_user';
+/**
+ * The pre-namespace name of {@link AUTH_USER_KEY}. Read exactly once per
+ * process by {@link migrateLegacyUserMarker} and deleted on the spot, so a
+ * session created by an older build survives the rename and the bare key is
+ * never looked at twice.
+ */
+export const LEGACY_AUTH_USER_KEY = 'user';
+
+/**
+ * One-shot legacy-marker read (downloadStore's v1→v2 sweep is the exemplar,
+ * SecureStorage's migrateSlot the latch shape). On a hit the namespaced write
+ * LANDS FIRST and the bare delete follows: a crash between the two leaves the
+ * marker present under its new name over a live vault pair, never absent —
+ * the absent-marker arm would otherwise sweep a valid session. The move never
+ * overwrites a marker already resident under the new name (migrateSlot's
+ * pre-write check): a value at the bare key AFTER a namespaced write is a
+ * foreign squat, not a legacy session, and it must not bury the real marker.
+ *
+ * A miss latches to null too, which is the point: after that one look a
+ * foreign write to bare `'user'` is inert bytes, unreadable by this client.
+ * A rejection un-latches so the next read retries the still-outstanding move
+ * and propagates to the caller, the same honest answer SecureStorage gives
+ * rather than reporting a live session as absent.
+ */
+let legacyMarkerRead: Promise<string | null> | null = null;
+
+function migrateLegacyUserMarker(): Promise<string | null> {
+  if (!legacyMarkerRead) {
+    legacyMarkerRead = (async () => {
+      const legacy = await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY);
+      if (legacy === null) {
+        return null;
+      }
+      const current = await AsyncStorage.getItem(AUTH_USER_KEY);
+      if (current === null) {
+        await AsyncStorage.setItem(AUTH_USER_KEY, legacy);
+      }
+      // The namespaced side is settled (pre-existing marker or fresh move) —
+      // the bare key is redundant either way, and stays gone.
+      await AsyncStorage.removeItem(LEGACY_AUTH_USER_KEY);
+      console.warn(
+        `[AuthManager] Swept legacy '${LEGACY_AUTH_USER_KEY}' marker; the auth marker now lives at '${AUTH_USER_KEY}'.`
+      );
+      return current ?? legacy;
+    })().then(
+      (value) => value,
+      (error: unknown) => {
+        legacyMarkerRead = null; // allow a retry on the next read
+        throw error;
+      }
+    );
+  }
+  return legacyMarkerRead;
+}
+
+/**
  * Storage-boundary gate for the cached profile blob (S-data-26, finding
- * phlix-mobile-data-031). The AsyncStorage 'user' value is UNTRUSTED bytes:
+ * phlix-mobile-data-031). The AsyncStorage marker value is UNTRUSTED bytes:
  * hand-edited on a rooted device, half-written when the process died inside
  * setItem, or written by an older build with a different shape. Whatever
  * parses must narrow to the declared `User` — or become null. Off-contract
@@ -210,7 +274,7 @@ class AuthManager {
   // Current user → GET /api/v1/auth/me → { user }
   async getMe(): Promise<User> {
     const res = await apiClient.get<{ user: User }>('/auth/me');
-    await AsyncStorage.setItem('user', JSON.stringify(res.user));
+    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
     return res.user;
   }
 
@@ -285,7 +349,12 @@ class AuthManager {
     // leads and the profile blob TRAILS — the marker is the commit point that
     // attests the pair, and a marker-less pair is crash residue that
     // getCurrentUser sweeps. Mirrors hubStore.persistSession.
-    await AsyncStorage.setItem('user', JSON.stringify(data.user));
+    // S-mdata-015 (finding mobile-data-039): the marker rides the namespaced
+    // key, and the write ALSO sweeps the bare one — SecureStorage.storeTokens'
+    // legacy-sweep law: a stale plaintext copy can never resurrect over a
+    // fresh login, and every commit point closes the legacy door.
+    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+    await AsyncStorage.removeItem(LEGACY_AUTH_USER_KEY);
   }
 
   /**
@@ -331,7 +400,10 @@ class AuthManager {
     // marker LAST — a crash between the two awaits strands marker-present /
     // vault-empty (harmless: the read gate rejects it for lack of
     // credentials), never the orphan pair the marker-less state used to hide.
-    await AsyncStorage.removeItem('user');
+    // S-mdata-015: the sweep covers the pre-namespace bare key too, so a
+    // logout can never leave a ghost marker for the one-shot legacy read to
+    // migrate back over the fresh signed-out state.
+    await AsyncStorage.multiRemove([AUTH_USER_KEY, LEGACY_AUTH_USER_KEY]);
   }
 
   // Check if user is authenticated. VAULT-ONLY BY LAW: the presence of a
@@ -361,7 +433,14 @@ class AuthManager {
   // signed-out + error slot); a caller needing the soft contract must pass
   // through the same handling, not a silent null.
   async getCurrentUser(): Promise<User | null> {
-    const userData = await AsyncStorage.getItem('user');
+    // S-mdata-015 (finding mobile-data-039): the one-shot look at the
+    // pre-namespace bare key runs on EVERY first read of the process (the
+    // downloadStore v1→v2 sweep is the exemplar), not only the miss arm — so
+    // a bare-key squat is swept even where a namespaced marker is already
+    // resident. The latch makes every later call a microtask, and after that
+    // one look a foreign 'user' write is inert bytes this client cannot read.
+    const legacy = await migrateLegacyUserMarker();
+    const userData = (await AsyncStorage.getItem(AUTH_USER_KEY)) ?? legacy;
     if (userData === null) {
       // S-data-11 (finding phlix-mobile-data-024, server lane): the profile
       // blob is the commit marker for the vault pair (saveCredentials writes
@@ -382,6 +461,15 @@ class AuthManager {
       // sweep: marker-present keeps S-data-26's token-retention law.
       return null;
     }
+  }
+
+  /**
+   * Test seam mirroring SecureStorage.__resetMigrationLatchForTests: re-arms
+   * the one-shot legacy-marker read so a suite can drive the fresh-boot and
+   * legacy-boot paths as separate processes would.
+   */
+  __resetLegacyMarkerLatchForTests(): void {
+    legacyMarkerRead = null;
   }
 }
 
