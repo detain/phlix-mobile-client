@@ -270,9 +270,15 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
             <ScrollView style={styles.memberList}>
               {currentGroup.members.map((member) => (
                 <View key={member.id} style={styles.memberRow}>
-                  <Text style={styles.memberName}>
-                    {member.name} {member.id === currentGroup.hostId ? '👑' : ''}
-                  </Text>
+                  <Text style={styles.memberName}>{member.name}</Text>
+                  {/* mobile-ui-054 (S-mui-041): the crown duplicates the
+                      "Host:" line above — decoration, so it rides outside
+                      the announcement; the name carries the meaning. */}
+                  {member.id === currentGroup.hostId && (
+                    <Text style={styles.memberCrown} accessibilityRole="presentation">
+                      👑
+                    </Text>
+                  )}
                 </View>
               ))}
             </ScrollView>
@@ -370,6 +376,11 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                       testID="syncplay-room-row"
                       onPress={() => handleJoinRoom(room.id)}
                       disabled={isJoining}
+                      // mobile-ui-054 (S-mui-041): the bare ▶ said nothing
+                      // aloud — VoiceOver hit an unlabeled glyph. The row now
+                      // carries a real label; the arrow is decoration.
+                      accessibilityRole="button"
+                      accessibilityLabel={`Join ${room.name}`}
                     >
                       <View style={styles.roomInfo}>
                         <Text style={styles.roomName}>{room.name}</Text>
@@ -377,7 +388,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                           {pluralize(room.memberCount, 'member')} • Host: {room.hostName}
                         </Text>
                       </View>
-                      <Text style={styles.joinIcon}>▶</Text>
+                      <Text style={styles.joinIcon} accessibilityRole="presentation">▶</Text>
                     </TouchableOpacity>
                   ))}
                 </ScrollView>
@@ -648,6 +659,10 @@ const styles = StyleSheet.create({
   memberName: {
     color: colors.textPrimary,
     fontSize: 16,
+  },
+  memberCrown: {
+    fontSize: 16,
+    marginLeft: 4,
   },
   leaveButton: {
     backgroundColor: colors.danger,

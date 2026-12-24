@@ -99,7 +99,9 @@ const DownloadItemRow: React.FC<{
       onPress={() => onPlay(task)}
       accessibilityLabel="Play offline download"
     >
-      <Text style={styles.actionBtnText}>▶️</Text>
+      {/* mobile-ui-054 (S-mui-041): the button label carries the meaning;
+          the glyph is decoration. */}
+      <Text style={styles.actionBtnText} accessibilityRole="presentation">▶️</Text>
     </TouchableOpacity>
   ) : null;
 
@@ -164,7 +166,7 @@ const DownloadItemRow: React.FC<{
             onPress={() => onResume(task.id)}
             accessibilityLabel="Resume download"
           >
-            <Text style={styles.actionBtnText}>▶️</Text>
+            <Text style={styles.actionBtnText} accessibilityRole="presentation">▶️</Text>
           </TouchableOpacity>
         )}
         {isDownloading && (

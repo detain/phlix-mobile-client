@@ -253,7 +253,11 @@ const LiveTvRecordingsScreen: React.FC = () => {
           <View style={styles.header}>
             <Text style={styles.headerTitle}>Recordings</Text>
             <TouchableOpacity style={styles.createButton} onPress={openCreate}>
-              <Text style={styles.createButtonText}>+ Schedule</Text>
+              {/* mobile-ui-054 (S-mui-041): the leading + read as "plus"
+                  before the label; it is decoration, so it rides outside the
+                  announcement. */}
+              <Text style={styles.createButtonText} accessibilityRole="presentation">+ </Text>
+              <Text style={styles.createButtonText}>Schedule</Text>
             </TouchableOpacity>
           </View>
         }

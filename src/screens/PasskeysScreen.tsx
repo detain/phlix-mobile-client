@@ -180,7 +180,12 @@ const PasskeysScreen: React.FC = () => {
             {adding ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <Text style={styles.addButtonText}>+ Add a passkey</Text>
+              // mobile-ui-054 (S-mui-041): the leading + read as "plus"
+              // before the label; it is decoration, so it rides outside the
+              // announcement.
+              <Text style={styles.addButtonText}>
+                <Text accessibilityRole="presentation">+ </Text>Add a passkey
+              </Text>
             )}
           </TouchableOpacity>
         }

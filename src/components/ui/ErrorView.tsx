@@ -17,7 +17,10 @@ interface ErrorViewProps {
 export const ErrorView: React.FC<ErrorViewProps> = ({ message, onRetry }) => {
   return (
     <View style={styles.container}>
-      <Text style={styles.icon}>⚠️</Text>
+      {/* mobile-ui-054 (S-mui-041): the warning glyph duplicates the message
+          below it — VoiceOver read "warning sign" before the live-region
+          sentence. Decoration; the meaning rides the words. */}
+      <Text style={styles.icon} accessibilityRole="presentation">⚠️</Text>
       <Text style={styles.message} accessibilityLiveRegion="polite">
         {message}
       </Text>
