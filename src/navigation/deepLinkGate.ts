@@ -23,9 +23,11 @@
 //    (prefix strip → getStateFromPath → CommonActions.reset), so warm and
 //    post-login links share one resolution law.
 //  - A link that still cannot resolve (unknown path, ref not ready) is
-//    dropped exactly as react-navigation drops it — honest failure, no
-//    phantom routes. THE LAW of `linking.ts` (only real routes are mapped)
-//    applies unchanged here.
+//    dropped exactly as react-navigation drops it — no phantom routes.
+//    THE LAW of `linking.ts` (only real routes are mapped) applies
+//    unchanged here. S-mui-032 (finding mobile-ui-042) cured only the
+//    SILENCE of that drop: the drain arm speaks once through the notice
+//    constants below — honest failure, but spoken, not mute.
 //
 // The OS plumbing (`Linking.getInitialURL` / `url` event) is injected via
 // `DeepLinkSource` so the gate logic is unit-testable without the react-native
@@ -96,6 +98,21 @@ export function takePendingDeepLink(): string | null {
 export function clearPendingDeepLink(): void {
   pendingUrl = null;
 }
+
+// ---------------------------------------------------------------------------
+// The replay-failure notice (S-mui-032, finding mobile-ui-042)
+// ---------------------------------------------------------------------------
+
+/** The one sentence a dropped replay is allowed to say. refreshNotice
+ *  vocabulary (LibraryScreen MOB-S6): short, non-blocking, no blame —
+ *  and no foreign input rides it, so the prose-quarantine law is moot. */
+export const DEEP_LINK_NOTICE_TEXT = "Couldn't open that link";
+
+/** How long the notice stands. A one-time toast, not a banner: the drop
+ *  has been spoken; nothing about it outranks the screen the user lands
+ *  on. Exported so fake-timer tests import the number instead of
+ *  re-typing it (S-mui-018 law). */
+export const DEEP_LINK_NOTICE_MS = 4000;
 
 // ---------------------------------------------------------------------------
 // The gate

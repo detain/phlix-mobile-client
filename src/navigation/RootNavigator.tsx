@@ -28,20 +28,32 @@ import { RootStackParamList, TabParamList, HomeStackParamList, LibraryStackParam
 // park-and-replay gate so a link that arrives signed-out survives sign-in.
 import {
   createGatedLinking,
+  DEEP_LINK_NOTICE_MS,
+  DEEP_LINK_NOTICE_TEXT,
   RN_DEEP_LINK_SOURCE,
   replayDeepLinkUrl,
   takePendingDeepLink,
   clearPendingDeepLink,
 } from './deepLinkGate';
 
-/** Drain the park slot against this module's container. False = nothing was
- *  replayed (empty slot, or ref not ready — an honest drop, never a hang). */
-function replayPendingDeepLink(): boolean {
+/** Drain the park slot against this module's container. 'replayed' = the
+ *  reset landed; 'empty' = nothing was parked (silence is honest — there
+ *  was no link to speak of); 'failed' = a URL WAS drained and could not be
+ *  replayed (ref not ready, or an unmapped/foreign path). S-mui-032
+ *  (finding mobile-ui-042): the drop law is unchanged — an unmapped path
+ *  still resolves to nothing, never a phantom route — but it no longer
+ *  dies mute: the caller raises the one-time notice on 'failed'. */
+function replayPendingDeepLink(): 'replayed' | 'empty' | 'failed' {
   const url = takePendingDeepLink();
-  if (url === null || !navigationRef.isReady()) {
-    return false;
+  if (url === null) {
+    return 'empty';
   }
-  return replayDeepLinkUrl(url, (action) => navigationRef.dispatch(action));
+  if (!navigationRef.isReady()) {
+    return 'failed';
+  }
+  return replayDeepLinkUrl(url, (action) => navigationRef.dispatch(action))
+    ? 'replayed'
+    : 'failed';
 }
 import { CastSessionPill } from '../components/cast';
 import { InsecureConnectionBanner } from '../components/ui/InsecureConnectionBanner';
@@ -276,6 +288,43 @@ export const OFFLINE_PILL_TEXT = 'No internet connection';
  *  with Wi-Fi on). */
 const OFFLINE_PILL_STACK_ABOVE_CAST = 44;
 
+// S-mui-032 (finding mobile-ui-042): a parked link that fails to replay
+// after sign-in used to die mute — the drain dropped it exactly as react-
+// navigation drops an unmapped URL and the viewer landed on Home with no
+// signal the tap had been swallowed. This is the cure: the replay-false arm
+// speaks once through a NON-BLOCKING notice in refreshNotice vocabulary
+// (LibraryScreen MOB-S6: a polite live-region sentence, no modal, no
+// Retry). The copy and lifetime constants live in deepLinkGate beside the
+// drop that produces them; RootNavigator owns the one-shot slot.
+const DeepLinkNotice: React.FC<{ text: string | null }> = ({ text }) => {
+  // Same band law as the surfaces it shares the bottom with (M-MOBILE-77):
+  // it rides the tab band where the cast pill normally sits — the notice is
+  // transient, so while it stands it outranks the persistent pills.
+  const insets = useSafeAreaInsets();
+  if (text === null) {
+    return null;
+  }
+  return (
+    <View
+      testID="deep-link-notice"
+      accessibilityRole="alert"
+      style={[
+        styles.deepLinkNotice,
+        { bottom: 60 + Math.max(0, insets.bottom - 8) + 14 },
+      ]}
+    >
+      <Text
+        style={styles.deepLinkNoticeText}
+        numberOfLines={1}
+        accessibilityLiveRegion="polite"
+        maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
+      >
+        {text}
+      </Text>
+    </View>
+  );
+};
+
 const OfflineConnectionPill: React.FC = () => {
   // Same insets law as the surfaces it shares the band with (M-MOBILE-77).
   const insets = useSafeAreaInsets();
@@ -327,6 +376,10 @@ const OfflineConnectionPill: React.FC = () => {
 const RootNavigator = () => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const isLoading = useAuthStore((state) => state.isLoading);
+  // S-mui-032 (finding mobile-ui-042): one-shot slot for the replay-failure
+  // notice. Null = nothing to say; the drain effect fills it ONLY on the
+  // 'failed' arm, and the auto-retire timer below clears it on its own.
+  const [deepLinkNotice, setDeepLinkNotice] = useState<string | null>(null);
 
   // M-MOBILE-67: the gate reads auth state through a ref so the one built
   // `gatedLinking` object never needs rebuilding across login/logout — the
@@ -345,10 +398,25 @@ const RootNavigator = () => {
       return;
     }
     const timer = setTimeout(() => {
-      replayPendingDeepLink();
+      if (replayPendingDeepLink() === 'failed') {
+        setDeepLinkNotice(DEEP_LINK_NOTICE_TEXT);
+      }
     }, 0);
     return () => clearTimeout(timer);
   }, [isAuthenticated]);
+
+  // S-mui-032: the notice is ONE-TIME and non-blocking — no dismiss button,
+  // no modal, nothing to retry (the link is gone). It retires itself on the
+  // gate's own timer, the way every transient root surface in this repo does.
+  useEffect(() => {
+    if (deepLinkNotice === null) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDeepLinkNotice(null);
+    }, DEEP_LINK_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [deepLinkNotice]);
 
   // phlix-mobile-ui-048 (review mobile__privacy Low): `pendingUrl` is module
   // state, so a link parked while account A was the one looking at the login
@@ -760,6 +828,9 @@ const RootNavigator = () => {
           branch on purpose: the Login screen is exactly where a dead WAN
           must announce itself before any request fails silently. */}
       <OfflineConnectionPill />
+      {/* S-mui-032: one-time spoken drop for a parked link that failed to
+          replay after sign-in; a null slot renders nothing. */}
+      <DeepLinkNotice text={deepLinkNotice} />
       {/* M-MOBILE-35: hardware-back exit confirm at dead roots. */}
       <RootExitGuard />
     </NavigationContainer>
@@ -807,6 +878,30 @@ const styles = StyleSheet.create({
   },
   offlinePillText: {
     color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+    maxWidth: 240,
+  },
+  // S-mui-032: the offline pill's box shape (the repo's notice idiom) in
+  // neutral ink — a spoken drop, not an alarm. zIndex one above the
+  // offline pill's 1001: the notice is transient and must be READ while
+  // it stands. Text rides refreshNotice's own ink (#ccc / 14).
+  deepLinkNotice: {
+    position: 'absolute',
+    // bottom is derived per-device from the tab-band law above
+    // (never a static number — M-MOBILE-77).
+    alignSelf: 'center',
+    backgroundColor: '#2d2d44',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#888',
+    zIndex: 1002,
+    elevation: 8,
+  },
+  deepLinkNoticeText: {
+    color: '#ccc',
     fontSize: 14,
     fontWeight: '600',
     maxWidth: 240,
