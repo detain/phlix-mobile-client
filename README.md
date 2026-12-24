@@ -60,8 +60,11 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
 > **Background/lock-screen audio playback is iOS-only today — Picture in
 > picture is not.** The iOS player activates a `.playback` `AVAudioSession`
-> and the app declares `UIBackgroundModes = [audio]`, so a "music in pocket"
-> track keeps playing. PiP is genuinely live on BOTH platforms: the 📺
+> and the app declares `UIBackgroundModes = [audio, fetch]`: `audio` is what
+> keeps a "music in pocket" track playing, and `fetch` is the documented mode
+> for continuing network content retrieval in the background — the honest
+> declaration for the download/resume work this app does (the rationale
+> ships as a comment beside the key in `ios/PhlixMobile/Info.plist`). PiP is genuinely live on BOTH platforms: the 📺
 > control renders on Android as well, whose command surface implements
 > startPiP/stopPiP (S-mobile-once-13 / finding mobile-once-031) — the
 > floating window works from the foreground, and both exit edges
@@ -193,7 +196,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   as Unlimited).<!-- S-mobile-once-32 -->
 - **Cast**: A Cast button on the media detail screen opens a discovery picker that finds **Chromecast, Roku, AirPlay, and DLNA** devices on your network, sends the item to the chosen device, and shows a live transport view (status badge polled every 2.5s, Play/Pause, Stop, and a seek bar). Capability-gated controls reflect what each backend supports (DLNA has no resume; Roku has no stop/seek; AirPlay has no seek). Leaving the screen keeps the device playing — only **Stop** halts it.
 - **Music**: Tapping a music library opens a dedicated Music screen with a segmented **Artists | Albums | Tracks** view. Artists list their albums in-screen; albums open an ordered track list (sorted by disc then track number); the Tracks tab pages through every track. Tapping any track plays it through the standard player (a track id is a media-item id — there is no separate audio player). Music aggregates across all music libraries server-side, so the per-library entry is informational.
-- **Photos**: Tapping a photo library opens a dedicated Photos screen that groups your pictures into **date-based albums** (a 2-column grid with cover thumbnails and per-album counts; a library picker appears when you have more than one photo library). Opening an album shows a 3-column thumbnail grid, and tapping a photo launches a full-screen, swipeable viewer. In the viewer, a tap toggles an **EXIF info overlay** (camera, lens, dimensions, date, GPS) and a **Slideshow** button auto-advances the album at the server's configured interval. All images load over signed URLs, so no extra authentication is needed.
+- **Photos**: Tapping a photo library opens a dedicated Photos screen that groups your pictures into **date-based albums** (a **responsive** grid with cover thumbnails and per-album counts — 2 columns on phones, 3 on small tablets, up to 4 on large screens; `searchGridColumns` in `src/screens/search/searchScreenHelpers.ts` picks the count from the live window width; a library picker appears when you have more than one photo library). Opening an album shows the same responsive thumbnail grid, and tapping a photo launches a full-screen, swipeable viewer. In the viewer, a tap toggles an **EXIF info overlay** (camera, lens, dimensions, date, GPS) and a **Slideshow** button auto-advances the album at the server's configured interval. All images load over signed URLs, so no extra authentication is needed.
 - **Collections**: **Settings → Library → Collections** lists your collections — named groupings of media within a library. Create a new collection (name + library picker), tap one to open its items in a poster grid (tap a poster to jump to its detail screen), remove items from a manual collection, and delete a collection with confirm. Collections come in two kinds: **manual** ones you curate by hand, and **smart** ones (marked ⚡) that the server builds from a saved smart-playlist — smart collections are **refresh-only** (a Refresh button re-evaluates the playlist; you can't add or remove their items by hand).
 - **Favorites & Ratings**: When you're signed in, the media detail screen shows a **heart toggle** to favorite/un-favorite an item and a **1–10 star rating** (five stars, each worth two points — tap to set, re-tap the current rating to clear). **Settings → Library → Favorites** lists everything you've favorited in a poster grid (pull to refresh, pages in as you scroll); tap a poster to open its detail. Favorites and ratings are stored per account on the server.
 - **Passkeys (WebAuthn)**: Sign in without a password. On the login screen, **Sign in with a passkey** runs your device's native passkey ceremony (Face ID / Touch ID / fingerprint / device PIN) and logs you straight in. **Settings → Security → Passkeys** lists your registered passkeys (with created/last-used dates), lets you **add a passkey** (a one-tap registration ceremony, optional label) and remove one. The passkey button and the Passkeys screen only appear on devices that support platform passkeys (iOS 15+ / Android with Credential Manager and a configured screen lock).
@@ -372,8 +375,8 @@ Before you begin, ensure you have the following installed:
 - **CocoaPods — via the repo's Bundler pin (canonical form).** The repo
   ships `Gemfile` + `Gemfile.lock` pinning `cocoapods` 1.17.0, and CI
   installs pods with `bundle install` + `bundle exec pod install
-  --project-directory=ios` (`ruby/setup-ruby` 3.3 with `bundler-cache`,
-  `.github/workflows/build-ios.yml`); run exactly that form locally from
+  --project-directory=ios` (`ruby/setup-ruby@v1.346.0` pinning Ruby 3.3 with
+  `bundler-cache`, `.github/workflows/build-ios.yml`); run exactly that form locally from
   the repo root. A global CocoaPods (Homebrew or `sudo gem install
   cocoapods`) is not what the repo is built with, and using one is not
   harmless: `ios/Podfile.lock` was generated by CocoaPods 1.17.0 (its
@@ -512,18 +515,21 @@ The TypeScript surface is `src/native/types.ts` (`PhlixWebAuthnInterface`) wrapp
 #### Build Commands
 
 ```bash
-# Using xcodebuild (requires macOS)
+# Using xcodebuild (requires macOS). "iPhone 16" is an ILLUSTRATIVE device
+# name — the Xcode 16.1 floor ships iPhone 16/17-family runtimes, and which
+# simulators exist is per-machine: run `xcrun simctl list devices available`
+# and substitute one of the names it prints.
 xcodebuild -workspace ios/PhlixMobile.xcworkspace \
   -scheme PhlixMobile \
   -configuration Debug \
-  -destination 'platform=iOS Simulator,name=iPhone 15' \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
   build
 
 # Or build for release
 xcodebuild -workspace ios/PhlixMobile.xcworkspace \
   -scheme PhlixMobile \
   -configuration Release \
-  -destination 'platform=iOS Simulator,name=iPhone 15' \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
   build
 ```
 
@@ -533,11 +539,14 @@ xcodebuild -workspace ios/PhlixMobile.xcworkspace \
 # Start Metro bundler
 npm start
 
-# In another terminal, run on iOS simulator
+# In another terminal, run on the default iOS simulator
 npx react-native run-ios
 
-# Or specify a device
-npx react-native run-ios --device "iPhone 15"
+# Or pick a simulator by name. --simulator selects a SIMULATOR; --device
+# names a PHYSICAL device, so it is not the flag for a simulator name.
+# "iPhone 16" is illustrative — `xcrun simctl list devices available` shows
+# the real names on your machine.
+npx react-native run-ios --simulator "iPhone 16"
 ```
 
 ### Building for Android

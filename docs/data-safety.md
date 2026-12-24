@@ -45,7 +45,7 @@ subtree is selected with store access (Q3).
 | Play Data-Safety mapping | **Email** (from register) and **User IDs** (account name / JWT subject the server hands back) — collected for account functionality, sent only to the user's server. Whether the **Password** type is declared (sent-but-not-stored, hashed at rest server-side) → **OPEN (Q3)**. |
 | Apple label | `NSPrivacyCollectedDataTypeEmailAddress` and `NSPrivacyCollectedDataTypeUserID` — linked, not tracking (declared). The password itself is NOT declared — the recorded rationale lives in the signing.md manifest row (S-mobile-once-06): it travels only to the service answering that request and is retained server-side as a one-way hash. |
 
-## Row 3 — `POST_NOTIFICATIONS` (`android/app/src/main/AndroidManifest.xml:11`)
+## Row 3 — `POST_NOTIFICATIONS` (`android.permission.POST_NOTIFICATIONS` `<uses-permission>` in `android/app/src/main/AndroidManifest.xml`)
 
 | Field | Value |
 |---|---|
@@ -54,7 +54,7 @@ subtree is selected with store access (Q3).
 | Play Data-Safety mapping | No collected data type. The Play Console *sensitive-permissions* disclosure answers: notifications — used solely for the app's own download/playback status shown on-device. |
 | Apple label | Not applicable (iOS does not gate local notifications behind a declared data type). |
 
-## Row 4 — Cleartext lane (`android/app/src/main/AndroidManifest.xml:65`, `usesCleartextTraffic="true"`)
+## Row 4 — Cleartext lane (`android:usesCleartextTraffic="true"` on the `<application>` element of `android/app/src/main/AndroidManifest.xml`)
 
 | Field | Value |
 |---|---|

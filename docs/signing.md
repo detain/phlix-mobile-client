@@ -92,7 +92,7 @@ Alternatively, configure signing in the Xcode project directly:
 > **What the committed project actually carries** (M-MOBILE-21, review
 > mobile__devops MIN-4): the project ships **half-manual** — the app target
 > configurations set `"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer"`
-> (a deprecated generic identity; `project.pbxproj:317,402`) and define **no
+> (a deprecated generic identity; `project.pbxproj:321,406`) and define **no
 > `DEVELOPMENT_TEAM` and no `CODE_SIGN_STYLE`** anywhere (greps: zero hits).
 > CI never exercises any of it (all three `build-ios.yml` compile legs —
 > steps 'Build iOS (Debug)', 'Build iOS (Release)', 'Build iOS (Release,
@@ -299,7 +299,7 @@ keytool -genkey -v -storetype PKCS12 \
 
 > **Read this first** (M-MOBILE-21, review mobile__devops MIN-4): the
 > committed release configuration **debug-signs** the build — the `release`
-> block in `android/app/build.gradle:63-79` sets
+> block in `android/app/build.gradle:119-141` sets
 > `signingConfig signingConfigs.debug`, so `assembleRelease` emits an
 > installable, debug-signed **`app-release.apk`**, never an
 > `app-release-unsigned.apk`. What the 'Upload Release APK artifact' step in
@@ -413,7 +413,7 @@ The signed AAB is output to: `android/app/build/outputs/bundle/release/app-relea
 ### Stable-Sideload / Store Release Signing — `KEYSTORE_*` env-driven recipe
 
 **Honest state of the committed build (phlix-mobile-once-022):** the
-`release` block in `android/app/build.gradle:63-79` signs with
+`release` block in `android/app/build.gradle:119-141` signs with
 `signingConfigs.debug` — there is **no release-signing machinery in this
 repo's Gradle or CI today** (no workflow reads a keystore secret, no tag
 trigger exists). That is deliberate for the debug-signed sideload artifact
