@@ -206,7 +206,9 @@ jest.mock('@react-navigation/native', () => ({
 }));
 
 // Import AFTER the mocks are registered (jest hoists the mock calls).
-import LiveTvScreen from '../LiveTvScreen';
+// S-mui-018 (phlix-mobile-ui-020): NOW_TICK_MS is imported, not mirrored —
+// retuning the screen's cadence moves this test world with it.
+import LiveTvScreen, { NOW_TICK_MS } from '../LiveTvScreen';
 
 type MockState = {
   channels: Channel[];
@@ -450,10 +452,10 @@ describe('now ticker (phlix-mobile-ui-050)', () => {
     host.rerender();
     expect(textOf(guideRow(host, CH1))).toContain('Now: Live One');
 
-    // Leg B: advance past a full 45s tick window — the interval fires, the
+    // Leg B: advance ONE tick in tick-count units — the interval fires, the
     // state clock moves, and STILL there is zero data mutation. (Fake-timer
     // setSystemTime semantics vary, so a full window is the honest floor.)
-    jest.advanceTimersByTime(45_000);
+    jest.advanceTimersByTime(NOW_TICK_MS);
     host.rerender();
     expect(textOf(guideRow(host, CH1))).toContain('Now: Live Two');
 
@@ -475,8 +477,13 @@ describe('now ticker (phlix-mobile-ui-050)', () => {
       boolean,
     ];
     expect(typeof cb).toBe('function');
-    expect(period).toBeGreaterThanOrEqual(30_000);
-    expect(period).toBeLessThanOrEqual(60_000);
+    // S-mui-018 (phlix-mobile-ui-020): the period is pinned to the screen's
+    // OWN exported cadence (mutation probe: change NOW_TICK_MS here and this
+    // assertion follows), and the finding's 30-60 s window is asserted of the
+    // constant itself, so a retune outside the window still reddens.
+    expect(period).toBe(NOW_TICK_MS);
+    expect(NOW_TICK_MS).toBeGreaterThanOrEqual(30_000);
+    expect(NOW_TICK_MS).toBeLessThanOrEqual(60_000);
     expect(enabled).toBe(true);
 
     expect(jest.getTimerCount()).toBe(1);

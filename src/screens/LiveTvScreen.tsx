@@ -40,7 +40,10 @@ type LiveTvNavProp = NativeStackNavigationProp<RootStackParamList, 'LiveTv'>;
 // RENDER time only — a resident guide froze its 'Now:' labels until some
 // unrelated data mutation re-rendered the screen. A 45s ticker owns the clock
 // so the live edge advances on its own (the finding's 30-60s window).
-const NOW_TICK_MS = 45_000;
+// S-mui-018 (phlix-mobile-ui-020): exported — the ticker test asserts the
+// seam's period against this constant and advances by whole ticks, so
+// retuning the window moves the test world with it.
+export const NOW_TICK_MS = 45_000;
 
 const LiveTvScreen: React.FC = () => {
   const navigation = useNavigation<LiveTvNavProp>();

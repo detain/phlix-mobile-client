@@ -167,13 +167,16 @@ jest.mock('@react-navigation/native', () => ({
   useNavigation: () => mockNavigation,
 }));
 
-import AdminLibrariesScreen from '../../AdminLibrariesScreen';
+import AdminLibrariesScreen, {
+  POLL_INTERVAL_MS,
+} from '../../AdminLibrariesScreen';
 import type { Library } from '../../../types/media';
 import type { ScanJob } from '../../../types/admin';
 
-// Mirror of the screen's private POLL_INTERVAL_MS; if the cadence changes the
-// resume assertion below reddens, forcing a deliberate re-pin.
-const TICK_MS = 2500;
+// S-mui-018 (phlix-mobile-ui-020): the screen's POLL_INTERVAL_MS is IMPORTED,
+// not mirrored — the advanceTimersByTime calls below move in tick-count units,
+// so retuning the cadence in the screen moves the test world with it (the old
+// `const TICK_MS = 2500` mirror let the two drift apart silently).
 
 const LIB: Library = {
   id: 'lib1',
@@ -321,7 +324,7 @@ describe('AdminLibrariesScreen — S-ui-37 pollOnce in-flight latch', () => {
 
     // Two full interval ticks land while pass #1 still awaits → both skipped:
     // zero extra status calls for the same library.
-    jest.advanceTimersByTime(2 * TICK_MS);
+    jest.advanceTimersByTime(2 * POLL_INTERVAL_MS);
     await flush();
     expect(mockAdminState.getScanStatus).toHaveBeenCalledTimes(1);
 
@@ -335,7 +338,7 @@ describe('AdminLibrariesScreen — S-ui-37 pollOnce in-flight latch', () => {
 
     // Latch cleared → the NEXT tick polls again. Overlapping ticks were
     // skipped; the interval was not killed.
-    jest.advanceTimersByTime(TICK_MS);
+    jest.advanceTimersByTime(POLL_INTERVAL_MS);
     await flush();
     expect(mockAdminState.getScanStatus).toHaveBeenCalledTimes(2);
   });
@@ -367,7 +370,7 @@ describe('AdminLibrariesScreen — S-ui-37 pollOnce in-flight latch', () => {
 
     // Pass #1 completed, latch released; timer was cleared as idle, so no
     // further calls arrive.
-    jest.advanceTimersByTime(3 * TICK_MS);
+    jest.advanceTimersByTime(3 * POLL_INTERVAL_MS);
     await flush();
     expect(mockAdminState.getScanStatus).toHaveBeenCalledTimes(1);
   });

@@ -29,6 +29,10 @@ describe('S-mobile-once-56 — interim new-arrivals poll wiring', () => {
   it('the poll rides the app-active interval, never a bare setInterval', () => {
     expect(home).toContain('useAppActiveInterval');
     expect(home).toContain('RECENTLY_ADDED_POLL_MS');
+    // S-mui-018 (phlix-mobile-ui-020): the cadence is an EXPORT, not a private
+    // literal — the seam a fake-timer test imports instead of mirroring the
+    // value (mutation probe: drop the export and this pin reddens).
+    expect(home).toMatch(/export const RECENTLY_ADDED_POLL_MS = [\d_]+;/);
     expect(home).not.toMatch(/\bsetInterval\s*\(/);
   });
 

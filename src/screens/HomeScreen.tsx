@@ -57,7 +57,11 @@ type HomeNavigationProp = NativeStackNavigationProp<any>;
 // is deliberately coarse — the rail itself refreshes on mount/focus/pull —
 // this only has to catch arrivals made while the screen sits open, and
 // useAppActiveInterval never ticks a backgrounded app.
-const RECENTLY_ADDED_POLL_MS = 60_000;
+// S-mui-018 (phlix-mobile-ui-020): the cadence is a named EXPORT handed to the
+// seam, not a private literal — HomeScreen cannot be rendered in this repo's
+// harness, so recentlyAddedPollPins.test.ts reads the export as the seam a
+// future fake-timer test imports instead of mirroring 60_000.
+export const RECENTLY_ADDED_POLL_MS = 60_000;
 
 const HomeScreen: React.FC = () => {
   const navigation = useNavigation<HomeNavigationProp>();

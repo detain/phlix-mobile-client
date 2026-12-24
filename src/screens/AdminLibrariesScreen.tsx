@@ -45,7 +45,10 @@ import { t } from '../i18n'; // S-ui-04b (phlix-mobile-ui-004): catalog-backed f
 import { quarantineServerProse } from '../utils/quarantineProse'; // S-mui-031 (phlix-mobile-ui-040): server prose quarantine
 import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
-const POLL_INTERVAL_MS = 2500;
+// S-mui-018 (phlix-mobile-ui-020): exported so the fake-timer tests advance in
+// THIS screen's tick units. They used to mirror the literal (`TICK_MS = 2500`),
+// which let the cadence retune here while the test world stayed frozen.
+export const POLL_INTERVAL_MS = 2500;
 
 // S-mui-031 (phlix-mobile-ui-040): a failed job's `error_message` is raw
 // server-sourced prose — untrusted input. It reaches a Text only through
