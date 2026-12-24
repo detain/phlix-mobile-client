@@ -70,7 +70,7 @@
 
 import { useSyncplayStore } from '../store/syncplayStore';
 import { useHubStore } from '../store/hubStore';
-import { wireMsToSeconds } from './wireUnits';
+import { wireMsToSeconds, wirePlaybackState } from './wireUnits';
 import {
   resolveSyncPlayWsEndpoint,
   SyncPlayHostPinError,
@@ -89,6 +89,15 @@ import type {
 } from '@phlix/syncplay';
 
 const MSG = SYNCPLAY_MESSAGE_TYPES;
+
+/**
+ * The playback-state boundary parser moved to `./wireUnits` in S-mdata-032
+ * (finding mobile-data-036) so the REST leg in `api/SyncPlayManager` reuses
+ * the SAME whitelist instead of a 3-member local twin that erased
+ * `buffering`. The re-export keeps this module's surface unchanged for every
+ * existing importer (the wireUnits.test.ts pin imports through here).
+ */
+export { wirePlaybackState };
 
 // ---------------------------------------------------------------------------
 // Reconnect ladder (audit M5) — mirrors the capped ladder of
@@ -229,33 +238,10 @@ function wireNudgePresent(value: unknown): boolean {
 }
 
 /**
- * Narrow an untrusted `playback_state` into the typed union at the boundary.
- *
- * A rogue/compromised server (or MITM on an `http://` lane) can send ANY value
- * here; the old `as` cast let a number/object/garbage string flow into the
- * typed `SyncPlayGroup['playbackState']`, which downstream consumers compare
- * against 'playing'/'paused' to drive the native player and the outbound
- * `is_playing` flag. Anything not in the whitelist falls back to 'stopped'
- * (review M-MOBILE-26/54).
- *
- * MW-011 (review mobile__crossfe): the whitelist IS the library union —
- * typing the array `readonly PlaybackState[]` pins the parity from BOTH
- * sides at build time: forgetting a member here is a jest red in
- * wireUnits.test.ts, and any new member the library grows is a `tsc` red on
- * this literal plus on the exhaustive `Record` the test carries. `buffering`
- * is a REAL server-sent state (SPEC §4) and was collapsing to `stopped`.
+ * The playback-state whitelist (`PLAYBACK_STATES` + `wirePlaybackState`)
+ * lived here until S-mdata-032 moved it to the pure `./wireUnits` boundary
+ * module — see the re-export at the top of this file.
  */
-const PLAYBACK_STATES: readonly PlaybackState[] = [
-  'playing',
-  'paused',
-  'buffering',
-  'stopped',
-];
-export function wirePlaybackState(value: unknown): PlaybackState {
-  return (PLAYBACK_STATES as readonly unknown[]).includes(value)
-    ? (value as PlaybackState)
-    : 'stopped';
-}
 
 type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';
 

@@ -67,6 +67,48 @@ describe('SyncPlayManager.joinRoom — S441 inbound ms→s decode (REST leg)', (
   });
 });
 
+// S-mdata-032 (finding mobile-data-036) — the REST join leg decodes playback
+// state through the SAME whitelist the WS lane pinned after MW-011: the
+// library's 4-member SPEC §4 union, so `buffering` survives instead of being
+// erased to `stopped` for every REST-joining member, and the position is
+// floored at the decode like every service-side leg (M-MOBILE-27).
+describe('SyncPlayManager.joinRoom — S-mdata-032 playback-set parity + position floor', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("round-trips 'buffering' — a REST-joining member sees 'buffering', not 'stopped'", async () => {
+    mockPost.mockResolvedValueOnce(
+      joinedGroup({ playback_state: 'buffering', playback_position: 12_300 }),
+    );
+
+    const result = await syncPlayManager.joinRoom('g1');
+
+    expect(result.currentState.playbackState).toBe('buffering');
+    // The unit decode stays single-pass: 12 300 ms is 12.3 s, not 12 300.
+    expect(result.currentState.position).toBe(12.3);
+  });
+
+  it('floors a negative wire position to 0 s like every service-side decode', async () => {
+    mockPost.mockResolvedValueOnce(
+      joinedGroup({ playback_state: 'playing', playback_position: -42_500 }),
+    );
+
+    const result = await syncPlayManager.joinRoom('g1');
+
+    expect(result.currentState.position).toBe(0);
+    expect(result.currentState.playbackState).toBe('playing');
+  });
+
+  it('still degrades a rogue state to stopped — reusing the whitelist keeps the M-MOBILE-26/54 law', async () => {
+    mockPost.mockResolvedValueOnce(joinedGroup({ playback_state: 'playing-fast' }));
+
+    const result = await syncPlayManager.joinRoom('g1');
+
+    expect(result.currentState.playbackState).toBe('stopped');
+  });
+});
+
 // S-data-19 — the outbound gate arms of the REST join (phlix-mobile-data-030).
 // The join body must speak phlix-syncplay SPEC §4 like the WS lane: the gate
 // rides as `password_hash` (unsalted SHA-256 hex, canonical lowercase). The

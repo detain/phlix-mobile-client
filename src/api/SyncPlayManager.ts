@@ -9,8 +9,9 @@
 import apiClient, { getApiBaseUrl } from './client';
 import { secureStorage } from '../services/SecureStorage';
 import { buildDirectSyncPlayWsUrl } from '../syncplay/wsEndpoint';
-import { wireMsToSeconds } from '../syncplay/wireUnits';
+import { wireMsToSeconds, wirePlaybackState } from '../syncplay/wireUnits';
 import { hashGroupPassword } from '../syncplay/sha256';
+import type { PlaybackState } from '@phlix/syncplay';
 
 /**
  * SyncPlay Room DTOs matching phlix-server API contract.
@@ -69,7 +70,15 @@ export interface SyncPlayMember {
 }
 
 export interface SyncPlayPlaybackState {
-  playbackState: 'playing' | 'paused' | 'stopped';
+  /**
+   * S-mdata-032 (finding mobile-data-036): this used to be a 3-member local
+   * twin that silently erased the library's `buffering` state to `stopped`
+   * for every REST-joining member. It is now the canonical SPEC §4 union
+   * from @phlix/syncplay — `playing | paused | buffering | stopped` — the
+   * same set the WS lane pinned after MW-011 (`PLAYBACK_STATES` in
+   * `syncplay/wireUnits.ts`), so both decode legs share one truth.
+   */
+  playbackState: PlaybackState;
   /** Playhead in SECONDS — the app-internal unit (S441: wire ms decoded once at the mapper). */
   position: number;
   serverTime: number;
@@ -168,15 +177,16 @@ function mapMembers(raw: RawSyncPlayGroup): SyncPlayMember[] {
 }
 
 function mapPlaybackState(raw: RawSyncPlayGroup): SyncPlayPlaybackState {
-  const state =
-    raw.playback_state === 'playing' || raw.playback_state === 'paused'
-      ? raw.playback_state
-      : 'stopped';
   return {
-    playbackState: state,
+    // S-mdata-032: the boundary parser IS the service lane's MW-011 whitelist
+    // — `buffering` survives the REST decode, and a rogue value still falls
+    // back to 'stopped' (review M-MOBILE-26/54 law, one implementation).
+    playbackState: wirePlaybackState(raw.playback_state),
     // S441 — the wire carries MILLISECONDS; decoded ONCE here, so every
     // consumer of this DTO sees the app-internal unit (SECONDS).
-    position: wireMsToSeconds(raw.playback_position) ?? 0,
+    // S-mdata-032: floored at the decode like every service-side leg
+    // (M-MOBILE-27) — a negative wire position never reaches a player.
+    position: Math.max(0, wireMsToSeconds(raw.playback_position) ?? 0),
     serverTime: raw.last_activity_at ?? Math.floor(Date.now() / 1000),
   };
 }
