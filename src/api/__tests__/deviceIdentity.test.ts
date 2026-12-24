@@ -119,6 +119,52 @@ describe('deviceIdentity', () => {
       expect(await deviceIdentity.getDeviceId()).toBe(realId);
       expect(deviceIdentity.getCachedDeviceId()).toBe(realId);
     });
+
+    // S-mdata-014 (phlix-mobile-data-027): a stored value failing the
+    // /^[0-9a-f-]{36}$/i shape gate is corrupt — it must be discarded,
+    // re-minted, and re-persisted BEFORE any request carries it. Needs a
+    // fresh module instance (same reason as the data-037 test above).
+    it('discards a corrupt stored id, re-mints a valid UUID, and re-persists it before use', async () => {
+      jest.resetModules();
+      const storage = require('@react-native-async-storage/async-storage');
+      const deviceIdentity = jest.requireActual('../deviceIdentity');
+
+      const corrupt = 'not-a-uuid!!';
+      await storage.setItem('phlix_device_id', corrupt);
+
+      const id = await deviceIdentity.getDeviceId();
+
+      // The corrupt blob never reaches the caller...
+      expect(id).not.toBe(corrupt);
+      // ...the re-minted id is a valid v4 UUID (passes the 36-char gate).
+      expect(id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      );
+      // Disk was rewritten with the fresh id — the corrupt value is gone,
+      // so the NEXT boot restores the good id rather than re-minting again.
+      expect(await storage.getItem('phlix_device_id')).toBe(id);
+      // The sync accessor (what client.ts puts on X-Phlix-Device-ID and
+      // what feeds X-Device-Id on login) hands out the re-minted id.
+      expect(deviceIdentity.getCachedDeviceId()).toBe(id);
+    });
+
+    it('discards a whitespace-padded stored id and re-persists a clean UUID', async () => {
+      jest.resetModules();
+      const storage = require('@react-native-async-storage/async-storage');
+      const deviceIdentity = jest.requireActual('../deviceIdentity');
+
+      // Well-formed UUID bytes, but 38 chars once padded — fails the shape
+      // gate, so it must not be cached verbatim.
+      const padded = ' 3f2504e0-4f89-41d3-9a0c-4fff9141bcbd ';
+      await storage.setItem('phlix_device_id', padded);
+
+      const id = await deviceIdentity.getDeviceId();
+
+      expect(id).not.toBe(padded);
+      expect(id).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(await storage.getItem('phlix_device_id')).toBe(id);
+      expect(deviceIdentity.getCachedDeviceId()).toBe(id);
+    });
   });
 
   describe('getCachedDeviceId', () => {

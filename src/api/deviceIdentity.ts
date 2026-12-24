@@ -12,7 +12,10 @@
 // login device-binding header (`X-Device-Id`).
 //
 // The device id is a v4 UUID persisted in AsyncStorage under `phlix_device_id`.
-// It is generated once on first access and reused forever after.
+// It is generated once on first access and reused forever after. On restore the
+// persisted value is shape-validated: a blob that does not look like a UUID is
+// corrupt, discarded, and re-minted — the fresh id is re-persisted before any
+// request carries it (phlix-mobile-data-027).
 //
 // `buildPhlixHeaders` (from `@phlix/contracts`) is synchronous and runs on every
 // outgoing request, so `client.ts` needs the id WITHOUT awaiting. To bridge the
@@ -26,6 +29,14 @@ import { Platform } from 'react-native';
 import { nativeRandomHex } from '../native/PhlixRandom';
 
 const DEVICE_ID_KEY = 'phlix_device_id';
+
+/**
+ * On-disk shape gate for a persisted device id (phlix-mobile-data-027):
+ * 36 hex-and-dash characters. Anything else (truncated write, hand-edited
+ * store, migration debris, whitespace-padded value) is corrupt and must be
+ * discarded + re-minted rather than carried on the wire.
+ */
+const DEVICE_ID_SHAPE = /^[0-9a-f-]{36}$/i;
 
 /** Generate an RFC-4122 v4 UUID using Math.random (no native crypto needed).
  * Kept as the DOCUMENTED fallback for Jest / a missing native module; the
@@ -98,11 +109,19 @@ export const getDeviceId = async (): Promise<string> => {
   resolvePromise = (async () => {
     try {
       const stored = await AsyncStorage.getItem(DEVICE_ID_KEY);
-      if (stored && stored.trim() !== '') {
+      // phlix-mobile-data-027: trust the persisted value only if it still
+      // has the UUID shape. A corrupt blob is discarded here (the old arm
+      // accepted anything non-blank and cached it forever) so it can never
+      // reach a request header; we fall through to re-mint + re-persist.
+      if (stored && DEVICE_ID_SHAPE.test(stored)) {
         cachedDeviceId = stored;
         return stored;
       }
       const fresh = await generateUuidV4Async();
+      // Persist the minted UUID BEFORE it is cached or returned: the first
+      // request that carries it already has a durable copy on disk, which
+      // narrows the window in which the Math.random TEMP id is the value on
+      // the wire, and overwrites any corrupt blob we just discarded.
       await AsyncStorage.setItem(DEVICE_ID_KEY, fresh);
       cachedDeviceId = fresh;
       return fresh;
