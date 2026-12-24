@@ -14,6 +14,25 @@ export interface HubSession {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
+  /**
+   * S-mdata-006 (finding mobile-data-032): the wall-clock instant (UNIX
+   * seconds) the session's TTL window STARTS from — the hub's JWT `iat` when
+   * the envelope carries it, otherwise the local clock at issuance. With
+   * {@link HubSession.monoIssuedMs} it is the pair that lets
+   * {@link hubSessionIsExpired} measure the session's age on a MONOTONIC
+   * clock instead of asking `Date.now()` twice and hoping the user's device
+   * clock never moves. Optional because a session restored from a pre-this-
+   * commit `phlix_hub_session` blob carries neither field; the hubStore
+   * hydration path re-anchors both at boot.
+   */
+  issuedAt?: number;
+  /**
+   * S-mdata-006: the monotonic reading (ms, Hermes `performance.now()`) taken
+   * in the SAME frame as {@link HubSession.issuedAt}. A device that sleeps,
+   * or whose owner changes the clock, changes neither the elapsed monotonic
+   * span nor the verdict derived from it.
+   */
+  monoIssuedMs?: number;
   userId: string;
   /**
    * MW-025 (review mobile__casualgamer #4): the hub's friendly identity —
@@ -22,6 +41,56 @@ export interface HubSession {
    * when the hub's `user` row carries neither (nothing is invented).
    */
   displayName?: string;
+}
+
+/**
+ * S-mdata-006 (finding mobile-data-032): the monotonic millisecond reading.
+ * Hermes (and every modern runtime this client ships on) exposes
+ * `performance.now()` as a clock that only ever moves forward at a fixed
+ * rate — immune to the user changing the device clock, to NTP corrections,
+ * and to the wall clock standing still while the device sleeps. The
+ * `globalThis` lookup (never a bare `performance`) keeps the call safe on a
+ * runtime that carries no such global; `Date.now()` is the last-resort
+ * fallback there, which degrades to exactly the pre-cure wall-clock law.
+ * Tests freeze this anchor through `jest.spyOn(globalThis.performance, 'now')`.
+ */
+export function monotonicNowMs(): number {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  if (perf && typeof perf.now === 'function') {
+    return perf.now();
+  }
+  return Date.now();
+}
+
+/**
+ * S-mdata-006 (finding mobile-data-032): the ONE expiry verdict for a hub
+ * session. A session carrying the {@link HubSession.issuedAt} /
+ * {@link HubSession.monoIssuedMs} anchor pair is judged on ELAPSED MONOTONIC
+ * TIME against its TTL (`expiresAt - issuedAt`): a forward wall-clock jump no
+ * longer expires a live session early (no forced re-auth, no re-run of the
+ * MOB-31 cleartext gate through the revive arm), and a backward jump no
+ * longer extends local trust past the session's real server expiry — the
+ * elapsed clock simply keeps running while `Date.now()` pretends otherwise.
+ * A session WITHOUT the pair (restored from a pre-cure `phlix_hub_session`
+ * blob — the shape has no anchor to re-derive) falls back to the old
+ * wall-clock comparison, byte-for-byte the pre-cure behavior; every boot
+ * path re-anchors before this predicate judges it (hubStore hydration).
+ *
+ * `monoNowMs` is a parameter (defaulting to {@link monotonicNowMs}) so the
+ * expiry boundary has exactly one clock read to freeze in tests.
+ */
+export function hubSessionIsExpired(
+  session: HubSession,
+  monoNowMs: number = monotonicNowMs()
+): boolean {
+  if (typeof session.issuedAt === 'number' && typeof session.monoIssuedMs === 'number') {
+    const ttlSeconds = session.expiresAt - session.issuedAt;
+    // Clamped at zero: an anchor stamped after the reading (or a monotonic
+    // clock that somehow went backwards) must never mint extra trust.
+    const elapsedSeconds = Math.max(0, (monoNowMs - session.monoIssuedMs) / 1000);
+    return elapsedSeconds >= ttlSeconds;
+  }
+  return session.expiresAt <= Math.floor(Date.now() / 1000);
 }
 
 export interface HubServer {
@@ -205,6 +274,18 @@ function requireFiniteNumber(value: unknown, fieldName: string, context: string)
     throw new Error(`${context} carried no usable \`${fieldName}\``);
   }
   return value;
+}
+
+/**
+ * S-mdata-006: optional UNIX-seconds read for the server-issued expiry pair
+ * (`claims.exp` / `claims.iat`). Deliberately NOT a `requireFiniteNumber`:
+ * the hub's `createAuthResponse` ships both (phlix-hub AuthController
+ * tokenResponse → shared `JwtClaims::toPayload()`, which always carries
+ * `iat`/`exp`), but an older hub or a trimmed envelope must degrade to the
+ * local-anchor arm, never sink a valid sign-in.
+ */
+function wireTimestamp(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /**
@@ -452,10 +533,39 @@ export class HubAuthService {
     const refreshToken = requireWireString(data?.refresh_token, 'refresh_token', context);
     const expiresInSeconds = requireFiniteNumber(data?.expires_in, 'expires_in', context);
 
+    // S-mdata-006 (finding mobile-data-032): the old `Date.now()/1000 +
+    // expires_in` made local trust a pure function of the DEVICE clock — a
+    // forward jump expired a live session early (forced re-auth; the boot
+    // revive arm re-ran the cleartext gate), a backward jump rode a dead
+    // bearer until the 401 heal caught it. The session now carries its own
+    // anchor pair ({@link HubSession.issuedAt} + {@link HubSession.monoIssuedMs})
+    // and every verdict runs through {@link hubSessionIsExpired}, which
+    // measures elapsed time on the monotonic clock. The pair prefers the
+    // hub's SERVER-issued window (`claims.iat`/`claims.exp`, minted by the
+    // shared `JwtClaims::toPayload()`): one clock's two numbers, so their
+    // difference — the TTL this client actually enforces — is immune to
+    // client/server clock skew. The arm is all-or-nothing on purpose: a lone
+    // `exp` or lone `iat` would put the deadline and its start on DIFFERENT
+    // clocks, and that mixed difference is exactly the skew hazard the cure
+    // exists to remove, so a half-window is refused and both fields anchor to
+    // the local wall clock instead (the pre-cure one-shot read, with the
+    // elapsed-monotonic law still applying afterwards).
+    const wallNowSeconds = Math.floor(Date.now() / 1000);
+    const serverIssuedAt = wireTimestamp(data?.claims?.iat);
+    const serverExpiresAt = wireTimestamp(data?.claims?.exp);
+    const serverWindow =
+      serverIssuedAt !== undefined &&
+      serverExpiresAt !== undefined &&
+      serverExpiresAt > serverIssuedAt
+        ? { issuedAt: serverIssuedAt, expiresAt: serverExpiresAt }
+        : null;
+
     return {
       accessToken,
       refreshToken,
-      expiresAt: Math.floor(Date.now() / 1000) + expiresInSeconds,
+      expiresAt: serverWindow?.expiresAt ?? wallNowSeconds + expiresInSeconds,
+      issuedAt: serverWindow?.issuedAt ?? wallNowSeconds,
+      monoIssuedMs: monotonicNowMs(),
       userId: this.resolveUserId(data),
       displayName: this.resolveDisplayName(data),
     };

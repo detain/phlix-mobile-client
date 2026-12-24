@@ -8,6 +8,8 @@
 // src/__tests__/hub/HubAuthService.test.ts
 import {
   HubAuthService,
+  hubSessionIsExpired,
+  monotonicNowMs,
   setCleartextConfirmer,
   __resetCleartextConfirmForTests,
 } from '../../hub/HubAuthService';
@@ -83,6 +85,11 @@ describe('HubAuthService', () => {
         accessToken: 'hub-access-token',
         refreshToken: 'hub-refresh-token',
         expiresAt: expect.any(Number),
+        // S-mdata-006 (mobile-data-032): the session now carries its own
+        // anchor pair — the TTL start and the monotonic reading taken in the
+        // same frame. See the 'monotonic expiry anchor' suite below.
+        issuedAt: expect.any(Number),
+        monoIssuedMs: expect.any(Number),
         userId: 'user-123',
       });
       expect(result.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000));
@@ -579,5 +586,197 @@ describe('HubAuthService display identity (MW-025)', () => {
     const session = await identityService.refresh('https://hub.example.com', 'r');
 
     expect(session.displayName).toBe('ada');
+  });
+});
+
+// S-mdata-006 (finding phlix-mobile-data-032): hub-session expiry re-anchors
+// to ELAPSED MONOTONIC time, not the wall clock. Pre-cure, `parseSession`
+// baked `Date.now()/1000 + expires_in` into `expiresAt` and every verdict
+// re-read `Date.now()` — so a FORWARD device-clock jump expired a live
+// session early (forced re-auth; the boot revive arm re-ran the MOB-31
+// cleartext gate) and a BACKWARD jump extended local trust past the real
+// server expiry (the client rode a dead bearer until the 401 heal caught
+// it). The session now carries its own anchor pair (`issuedAt` +
+// `monoIssuedMs`, stamped in one frame at issuance) and
+// `hubSessionIsExpired` measures the TTL's passage on `performance.now()`
+// (the Hermes monotonic clock), preferring the hub's SERVER-issued window
+// (`claims.iat`/`claims.exp`, always on the wire per phlix-hub
+// AuthController::tokenResponse → shared JwtClaims::toPayload()) when the
+// envelope carries the whole pair. Tests freeze the monotonic anchor and
+// shift `Date.now()` ±1h — both arms must not move.
+describe('HubAuthService monotonic expiry anchor (S-mdata-006)', () => {
+  const HOUR_SECONDS = 3600;
+  const HOUR_MS = HOUR_SECONDS * 1000;
+  const BASE_WALL_SECONDS = 1_780_000_000;
+  const BASE_WALL_MS = BASE_WALL_SECONDS * 1000;
+  const BASE_MONO_MS = 500_000;
+
+  const anchorService = new HubAuthService();
+
+  const wallBaseMs = BASE_WALL_MS;
+  let wallSpy: jest.SpyInstance<number, []>;
+  let monoSpy: jest.SpyInstance<number, []>;
+
+  beforeAll(() => {
+    // Installed at run time (not collection) so the suites above observe the
+    // real clock while this file is being collected.
+    wallSpy = jest.spyOn(Date, 'now').mockReturnValue(wallBaseMs);
+    monoSpy = jest.spyOn(globalThis.performance, 'now').mockReturnValue(BASE_MONO_MS);
+  });
+
+  beforeEach(() => {
+    wallSpy.mockReturnValue(wallBaseMs);
+    monoSpy.mockReturnValue(BASE_MONO_MS);
+  });
+
+  afterAll(() => {
+    wallSpy.mockRestore();
+    monoSpy.mockRestore();
+  });
+
+  const envelope = (claims?: Record<string, unknown>) => ({
+    data: {
+      access_token: 'a',
+      refresh_token: 'r',
+      expires_in: HOUR_SECONDS,
+      user: { id: 'u1' },
+      ...(claims ? { claims } : {}),
+    },
+  });
+
+  it('signIn stamps the anchor pair in the same frame as the deadline', async () => {
+    mockPost.mockResolvedValueOnce(envelope());
+
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    expect(session.issuedAt).toBe(BASE_WALL_SECONDS);
+    expect(session.monoIssuedMs).toBe(BASE_MONO_MS);
+    expect(session.expiresAt).toBe(BASE_WALL_SECONDS + HOUR_SECONDS);
+  });
+
+  it('a forward wall-clock jump no longer forces re-auth (monotonic elapsed wins)', async () => {
+    mockPost.mockResolvedValueOnce(envelope());
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    // The owner sets the clock +1h; the monotonic clock has barely moved.
+    wallSpy.mockReturnValue(BASE_WALL_MS + HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + 60_000);
+
+    expect(hubSessionIsExpired(session)).toBe(false);
+  });
+
+  it('a backward wall-clock jump no longer extends trust past the real TTL', async () => {
+    mockPost.mockResolvedValueOnce(envelope());
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    // The clock steps BACK an hour — the pre-cure verdict read
+    // `expiresAt <= Date.now()/1000` and called the session good for two
+    // more hours. The monotonic clock says the hour is actually up.
+    wallSpy.mockReturnValue(BASE_WALL_MS - HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + HOUR_MS + 1000);
+
+    expect(hubSessionIsExpired(session)).toBe(true);
+  });
+
+  it('the boundary second itself expires (elapsed >= TTL)', async () => {
+    mockPost.mockResolvedValueOnce(envelope());
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    monoSpy.mockReturnValue(BASE_MONO_MS + HOUR_MS);
+    expect(hubSessionIsExpired(session)).toBe(true);
+
+    monoSpy.mockReturnValue(BASE_MONO_MS + HOUR_MS - 1);
+    expect(hubSessionIsExpired(session)).toBe(false);
+  });
+
+  it('prefers the server-issued absolute window when claims carries iat+exp', async () => {
+    // The hub mints iat/exp on ITS clock, 5 minutes ahead of this device.
+    const serverSkewSeconds = 300;
+    mockPost.mockResolvedValueOnce(
+      envelope({
+        sub: 'u1',
+        iat: BASE_WALL_SECONDS + serverSkewSeconds,
+        exp: BASE_WALL_SECONDS + serverSkewSeconds + HOUR_SECONDS,
+      })
+    );
+
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    expect(session.issuedAt).toBe(BASE_WALL_SECONDS + serverSkewSeconds);
+    expect(session.expiresAt).toBe(
+      BASE_WALL_SECONDS + serverSkewSeconds + HOUR_SECONDS
+    );
+    // The TTL read off the pair is the window the server actually granted,
+    // and the monotonic arm — not the skewed wall numbers — judges it:
+    expect(hubSessionIsExpired(session, BASE_MONO_MS + HOUR_MS - 1)).toBe(false);
+    expect(hubSessionIsExpired(session, BASE_MONO_MS + HOUR_MS)).toBe(true);
+  });
+
+  it('a HALF server window (exp without iat) is refused — both clocks anchor locally', async () => {
+    // Mixing a server-issued deadline with a client-issued start is exactly
+    // the skew hazard the cure exists to remove: the pair is all-or-nothing.
+    mockPost.mockResolvedValueOnce(
+      envelope({ sub: 'u1', exp: BASE_WALL_SECONDS + 86_400 })
+    );
+
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    expect(session.issuedAt).toBe(BASE_WALL_SECONDS);
+    expect(session.expiresAt).toBe(BASE_WALL_SECONDS + HOUR_SECONDS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + HOUR_MS);
+    expect(hubSessionIsExpired(session)).toBe(true);
+  });
+
+  it('a HALF server window (iat without exp) is refused too', async () => {
+    mockPost.mockResolvedValueOnce(
+      envelope({ sub: 'u1', iat: BASE_WALL_SECONDS + 300 })
+    );
+
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    expect(session.issuedAt).toBe(BASE_WALL_SECONDS);
+    expect(session.expiresAt).toBe(BASE_WALL_SECONDS + HOUR_SECONDS);
+  });
+
+  it('a non-positive server window (exp <= iat) is refused', async () => {
+    mockPost.mockResolvedValueOnce(
+      envelope({ sub: 'u1', iat: 2000, exp: 2000 })
+    );
+
+    const session = await anchorService.signIn('https://hub.example.com', 'u', 'p');
+
+    expect(session.issuedAt).toBe(BASE_WALL_SECONDS);
+    expect(session.expiresAt).toBe(BASE_WALL_SECONDS + HOUR_SECONDS);
+  });
+
+  it('refresh stamps the pair too (same parseSession leg)', async () => {
+    mockPost.mockResolvedValueOnce(envelope());
+
+    const session = await anchorService.refresh('https://hub.example.com', 'r');
+
+    expect(session.issuedAt).toBe(BASE_WALL_SECONDS);
+    expect(session.monoIssuedMs).toBe(BASE_MONO_MS);
+  });
+
+  it('a pre-cure session WITHOUT the pair keeps the old wall-clock verdict', async () => {
+    // Honest fallback: a blob written before this commit has no anchor to
+    // re-derive, so the legacy comparison stands until the boot re-anchor
+    // stamps the pair (hubStore hydration).
+    const legacy = {
+      accessToken: 'a',
+      refreshToken: 'r',
+      expiresAt: BASE_WALL_SECONDS + HOUR_SECONDS,
+      userId: 'u1',
+    };
+
+    expect(hubSessionIsExpired(legacy)).toBe(false);
+
+    wallSpy.mockReturnValue(BASE_WALL_MS + HOUR_MS);
+    expect(hubSessionIsExpired(legacy)).toBe(true);
+  });
+
+  it('monotonicNowMs reads the performance clock', () => {
+    monoSpy.mockReturnValue(1234.5);
+    expect(monotonicNowMs()).toBe(1234.5);
   });
 });

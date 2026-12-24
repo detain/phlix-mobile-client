@@ -25,7 +25,20 @@ import { secureStorage } from '../../services/SecureStorage';
 import { authManager } from '../../api/AuthManager';
 
 jest.mock('@react-native-async-storage/async-storage');
-jest.mock('../../hub/HubAuthService');
+// S-mdata-006 (finding mobile-data-032): the store's expiry verdict now runs
+// through the REAL `hubSessionIsExpired`/`monotonicNowMs` — the suite pins
+// that behavior, so a blanket automock (which would stub them to `undefined`
+// and silently disable the revive arm) is replaced by a factory that mocks
+// only the wire singleton's methods and keeps the pure helpers actual.
+jest.mock('../../hub/HubAuthService', () => ({
+  ...jest.requireActual('../../hub/HubAuthService'),
+  hubAuthService: {
+    signIn: jest.fn(),
+    listServers: jest.fn(),
+    refresh: jest.fn(),
+    signOut: jest.fn(),
+  },
+}));
 // The M-MOBILE-18 cascade is observed at THIS seam (hubStore → serverScope);
 // what the cascade actually clears is pinned by the cascade's own law test
 // (src/store/__tests__/serverScope.test.ts). Mocking keeps the hub auth
@@ -63,6 +76,19 @@ describe('hubStore', () => {
     expiresAt: Date.now() / 1000 + 3600,
     userId: 'user-123',
   };
+
+  // S-mdata-006 (finding mobile-data-032): hydration RE-ANCHORS a restored
+  // session — the sanitized blob carries no anchor at all (a persisted
+  // `monoIssuedMs` would be meaningless: the monotonic clock is PROCESS
+  // uptime), so `loadPersistedState` stamps the pair itself. Every restore
+  // pin below therefore expects the blob session PLUS the two anchor
+  // fields. The exact values are pinned with both clocks frozen by the
+  // S-mdata-006 suite at the end of this file.
+  const anchored = (session: Record<string, unknown>) => ({
+    ...session,
+    issuedAt: expect.any(Number),
+    monoIssuedMs: expect.any(Number),
+  });
 
   const mockServers = [
     {
@@ -546,7 +572,7 @@ describe('hubStore', () => {
 
       const state = useHubStore.getState();
       expect(state.hubUrl).toBe('https://hub.example.com');
-      expect(state.session).toEqual(mockSession);
+      expect(state.session).toEqual(anchored(mockSession));
       expect(state.activeServerId).toBe('server-2');
       expect(state.connectionMode).toBe('relay');
       expect(state.effectiveServerUrl).toBe('https://relay.phlix.app/relay/server-2');
@@ -576,7 +602,7 @@ describe('hubStore', () => {
 
       const state = useHubStore.getState();
       expect(state.hubUrl).toBe('https://hub.example.com');
-      expect(state.session).toEqual(mockSession);
+      expect(state.session).toEqual(anchored(mockSession));
       expect(state.activeServerId).toBeNull();
       expect(state.servers).toEqual([]);
       expect(state.effectiveServerUrl).toBe('');
@@ -613,7 +639,7 @@ describe('hubStore', () => {
 
       const state = useHubStore.getState();
       expect(state.hubUrl).toBe('https://hub.example.com');
-      expect(state.session).toEqual(mockSession);
+      expect(state.session).toEqual(anchored(mockSession));
       expect(state.activeServerId).toBe('server-2');
       expect(state.servers).toEqual([]);
       // With no roster row the URL can only read "no hub server selected"
@@ -648,7 +674,7 @@ describe('hubStore', () => {
       await useHubStore.getState().loadPersistedState();
 
       expect(midFrame).not.toBeNull();
-      expect(midFrame!.session).toEqual(mockSession);
+      expect(midFrame!.session).toEqual(anchored(mockSession));
       expect(midFrame!.servers).toEqual([]);
       expect(midFrame!.effectiveServerUrl).toBe('');
 
@@ -975,7 +1001,7 @@ describe('hubStore', () => {
       expect(sanitized).not.toContain('hub-access-token');
       expect(sanitized).not.toContain('hub-refresh-token');
       // …and the session hydrated fully (never orphaned).
-      expect(useHubStore.getState().session).toEqual(mockSession);
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
     });
 
     it('vault-hydrated round trip: sanitized blob + slots restore the full session', async () => {
@@ -1005,7 +1031,7 @@ describe('hubStore', () => {
 
       await useHubStore.getState().loadPersistedState();
 
-      expect(useHubStore.getState().session).toEqual(mockSession);
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
       expect(useHubStore.getState().connectionMode).toBe('relay');
       // signIn auto-selects the first server — server-1, relayed.
       expect(useHubStore.getState().effectiveServerUrl).toBe(
@@ -1198,10 +1224,10 @@ describe('hubStore', () => {
       await useHubStore.getState().loadPersistedState();
 
       // Never orphan: the in-memory session hydrates from the plaintext pair…
-      expect(useHubStore.getState().session).toEqual(mockSession);
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
       expect(
         mockedHubAuthService.hubAuthService.listServers
-      ).toHaveBeenCalledWith('https://hub.example.com', mockSession);
+      ).toHaveBeenCalledWith('https://hub.example.com', anchored(mockSession));
       // …and the row survives untouched — no sanitize rewrite, no sweep of a
       // recoverable session. Deleting the try/catch in loadPersistedState so
       // the throw falls through to the unsalvageable sweep reddens this pair
@@ -1264,12 +1290,12 @@ describe('hubStore', () => {
       await useHubStore.getState().loadPersistedState();
 
       // Vault wins over the older plaintext pair.
-      const hydrated = {
+      const hydrated = anchored({
         accessToken: 'vault-access',
         refreshToken: 'vault-refresh',
         expiresAt: mockSession.expiresAt,
         userId: mockSession.userId,
-      };
+      });
       expect(useHubStore.getState().session).toEqual(hydrated);
       expect(mockedHubAuthService.hubAuthService.listServers).toHaveBeenCalledWith(
         'https://hub.example.com',
@@ -2194,5 +2220,199 @@ describe('hub access-token refresh wiring (S-data-08)', () => {
     );
     expect(store).toContain('hubAuthService.refresh(hubUrl, hydrated.refreshToken)');
     expect(store).toContain('await get().refreshHubSession()');
+  });
+});
+
+// ============================================================================
+// S-mdata-006 (finding phlix-mobile-data-032): the hub session's expiry is
+// judged on ELAPSED MONOTONIC time (Hermes `performance.now()`), not on the
+// wall clock. Pre-cure, both verdict sites in this file (`hubSessionAccess-
+// Lapsed` and the boot revive arm) compared `expiresAt` against a fresh
+// `Date.now()` read — so local trust was a function of a clock the user
+// owns: a FORWARD jump expired a live session early (forced re-auth, and
+// the revive arm re-ran the MOB-31 cleartext gate); a BACKWARD jump
+// extended trust past the session's real server expiry. The session now
+// carries an `issuedAt` + `monoIssuedMs` anchor pair (stamped by
+// HubAuthService.parseSession at issuance, and RE-ANCHORED here at boot —
+// the monotonic clock is process uptime, so the sanitized blob
+// deliberately persists neither field), and every verdict runs through the
+// shared `hubSessionIsExpired`. These cases freeze the monotonic anchor and
+// shift `Date.now()` ±1h to prove both arms.
+// ============================================================================
+describe('hub session expiry re-anchors to elapsed monotonic time (S-mdata-006)', () => {
+  const keychainMock = jest.requireMock('react-native-keychain') as {
+    __resetKeychainMock: () => void;
+  };
+
+  const HOUR_MS = 3_600_000;
+  const BASE_WALL_MS = 1_780_000_000_000;
+  const BASE_MONO_MS = 250_000;
+
+  let wallSpy: jest.SpyInstance<number, []>;
+  let monoSpy: jest.SpyInstance<number, []>;
+
+  const wallSeconds = () => BASE_WALL_MS / 1000;
+
+  // A sanitized marker (the shape buildSanitizedHubBlob writes: expiresAt +
+  // identity ONLY — no anchor fields, no tokens).
+  const markerWith = (expiresAt: number) =>
+    JSON.stringify({
+      hubUrl: 'https://hub.example.com',
+      session: { expiresAt, userId: 'user-123' },
+      activeServerId: 'server-2',
+      connectionMode: 'direct',
+    });
+
+  const rosterServer = [
+    {
+      serverId: 'server-2',
+      serverName: 'Other Server',
+      version: '0.9.0',
+      status: 'online' as const,
+      hostname: 'https://192.168.1.101:32400',
+    },
+  ];
+
+  // A session in the shape parseSession now produces: anchored pair present.
+  const anchoredSession = (expiresAt: number) => ({
+    accessToken: 'hub-access-token',
+    refreshToken: 'hub-refresh-token',
+    expiresAt,
+    issuedAt: wallSeconds(),
+    monoIssuedMs: BASE_MONO_MS,
+    userId: 'user-123',
+  });
+
+  beforeAll(() => {
+    // Run-time installation (not collection) keeps every earlier suite in
+    // this file on the real clock.
+    wallSpy = jest.spyOn(Date, 'now').mockReturnValue(BASE_WALL_MS);
+    monoSpy = jest.spyOn(globalThis.performance, 'now').mockReturnValue(BASE_MONO_MS);
+  });
+
+  afterAll(() => {
+    wallSpy.mockRestore();
+    monoSpy.mockRestore();
+  });
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    wallSpy.mockReturnValue(BASE_WALL_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS);
+    keychainMock.__resetKeychainMock();
+    secureStorage.__resetMigrationLatchForTests();
+    __resetHubHydrationForTests();
+    useHubStore.setState({
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      connectionMode: 'direct',
+      effectiveServerUrl: '',
+      serverGeneration: 0,
+      isLoading: false,
+      error: null,
+    });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
+    (AsyncStorage.removeItem as jest.Mock).mockResolvedValue(undefined);
+    await secureStorage.storeHubTokens(
+      'hub-access-token',
+      'hub-refresh-token',
+      'https://hub.example.com'
+    );
+  });
+
+  it('hubSessionAccessLapsed: forward wall jump does NOT lapse an anchored session', () => {
+    useHubStore.setState({
+      hubUrl: 'https://hub.example.com',
+      session: anchoredSession(wallSeconds() + 3600),
+    });
+    expect(hubSessionAccessLapsed()).toBe(false);
+
+    // Owner moves the clock forward a full hour; only 60s truly elapsed.
+    // Pre-cure this flipped the heal trigger and forced a re-auth leg.
+    wallSpy.mockReturnValue(BASE_WALL_MS + HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + 60_000);
+    expect(hubSessionAccessLapsed()).toBe(false);
+  });
+
+  it('hubSessionAccessLapsed: backward wall jump does NOT extend trust past the real TTL', () => {
+    useHubStore.setState({
+      hubUrl: 'https://hub.example.com',
+      session: anchoredSession(wallSeconds() + 3600),
+    });
+
+    // The clock steps BACK an hour (pre-cure: the deadline recedes with it
+    // and the client rides a dead bearer until the 401 heal catches it),
+    // while the monotonic clock says the hour is actually up.
+    wallSpy.mockReturnValue(BASE_WALL_MS - HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + HOUR_MS + 1);
+    expect(hubSessionAccessLapsed()).toBe(true);
+  });
+
+  it('healLapsedHubSession: a forward-jump-only session spends NO refresh leg', async () => {
+    useHubStore.setState({
+      hubUrl: 'https://hub.example.com',
+      session: anchoredSession(wallSeconds() + 3600),
+    });
+    wallSpy.mockReturnValue(BASE_WALL_MS + HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + 60_000);
+
+    await expect(healLapsedHubSession()).resolves.toBe(false);
+    expect(mockedHubAuthService.hubAuthService.refresh).not.toHaveBeenCalled();
+  });
+
+  it('boot RE-ANCHORS a restored session: the blob carries no pair, hydration stamps one', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+      markerWith(wallSeconds() + 3600)
+    );
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    const session = useHubStore.getState().session;
+    expect(session).not.toBeNull();
+    // Anchor = the boot wall clock + the monotonic reading of the same frame.
+    expect(session!.issuedAt).toBe(wallSeconds());
+    expect(session!.monoIssuedMs).toBe(BASE_MONO_MS);
+    expect(HubAuthService.hubSessionIsExpired(session!)).toBe(false);
+
+    // The whole point of the re-anchor: AFTER boot, the wall clock may do
+    // anything — the verdict follows the monotonic elapsed span only.
+    wallSpy.mockReturnValue(BASE_WALL_MS + HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + 60_000);
+    expect(hubSessionAccessLapsed()).toBe(false);
+
+    wallSpy.mockReturnValue(BASE_WALL_MS - HOUR_MS);
+    monoSpy.mockReturnValue(BASE_MONO_MS + HOUR_MS + 1);
+    expect(hubSessionAccessLapsed()).toBe(true);
+  });
+
+  it('boot revive arm still fires on a genuinely lapsed envelope (anchor elapsed = 0, TTL already negative)', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+      markerWith(wallSeconds() - 5)
+    );
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValue({
+      ...anchoredSession(wallSeconds() + 3600),
+      accessToken: 'new-access',
+      refreshToken: 'new-refresh',
+    });
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledTimes(1);
+    expect(useHubStore.getState().session?.accessToken).toBe('new-access');
+  });
+
+  it('source pin: hubStore.ts carries NO raw wall-clock expiry comparison anymore', () => {
+    const store = fs.readFileSync(
+      path.resolve(__dirname, '../../store/hubStore.ts'),
+      'utf8'
+    );
+    expect(store).not.toMatch(/expiresAt\s*<=\s*Math\.floor\(Date\.now\(\)/);
+    expect(store).toContain('hubSessionIsExpired(hydrated)');
+    expect(store).toContain('hubSessionIsExpired(session)');
   });
 });

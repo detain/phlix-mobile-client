@@ -8,7 +8,13 @@
 // src/store/hubStore.ts
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { HubSession, HubServer, hubAuthService } from '../hub/HubAuthService';
+import {
+  HubSession,
+  HubServer,
+  hubAuthService,
+  hubSessionIsExpired,
+  monotonicNowMs,
+} from '../hub/HubAuthService';
 import { apiErrorMessage, setRestBaseAuthority, type RestBaseAuthority } from '../api/client';
 import { hostOf } from '../utils/serverHost';
 import { secureStorage } from '../services/SecureStorage';
@@ -582,10 +588,27 @@ export const useHubStore = create<HubState>((set, get) => {
               return;
             }
           }
+          // S-mdata-006 (finding mobile-data-032): the boot re-anchor. A
+          // persisted `monoIssuedMs` could never be reused anyway — the
+          // monotonic clock is PROCESS uptime, so the blob deliberately
+          // carries no anchor at all (buildSanitizedHubBlob). Here a fresh
+          // pair is stamped: `issuedAt` = the wall clock at boot,
+          // `monoIssuedMs` = the monotonic clock in the same frame. The
+          // session's remaining life at boot is whatever its wall-clock
+          // deadline still claims (`expiresAt - issuedAt`), and from this
+          // instant on that remainder is measured on the monotonic clock —
+          // so a clock change after boot can neither expire a live session
+          // early nor stretch a dead one. At this first frame the elapsed
+          // span is 0, so `hubSessionIsExpired(hydrated)` below agrees with
+          // the pre-cure wall-clock check exactly; the divergence starts the
+          // moment the device clock moves.
+          const bootWallSeconds = Math.floor(Date.now() / 1000);
           let hydrated: HubSession = {
             accessToken,
             refreshToken,
             expiresAt: envelope.expiresAt,
+            issuedAt: bootWallSeconds,
+            monoIssuedMs: monotonicNowMs(),
             userId: envelope.userId,
             ...(typeof envelope.displayName === 'string' &&
               envelope.displayName !== '' && { displayName: envelope.displayName }),
@@ -605,7 +628,7 @@ export const useHubStore = create<HubState>((set, get) => {
           // committed, and the memo is re-armed explicitly (the early return
           // skips the `deferred` tail below — same law as the outer catch) so
           // the next read retries the revive.
-          if (hydrated.expiresAt <= Math.floor(Date.now() / 1000)) {
+          if (hubSessionIsExpired(hydrated)) {
             try {
               const fresh = await hubAuthService.refresh(hubUrl, hydrated.refreshToken);
               hydrated =
@@ -810,10 +833,15 @@ async function persistSession(
  * tells them apart for free. Lapsed stamp → the dead-credential case the
  * dial ladder can never heal on its own; fresh stamp → a blip, and the
  * capped retry legs already own the recovery.
+ *
+ * S-mdata-006 (finding phlix-mobile-data-032): the verdict is the shared
+ * {@link hubSessionIsExpired} — elapsed MONOTONIC time against the session's
+ * TTL when the anchor pair is present, so a device-clock jump can neither
+ * force this heal early nor extend trust past the real server expiry.
  */
 export function hubSessionAccessLapsed(): boolean {
   const session = useHubStore.getState().session;
-  return session !== null && session.expiresAt <= Math.floor(Date.now() / 1000);
+  return session !== null && hubSessionIsExpired(session);
 }
 
 /**
