@@ -37,6 +37,18 @@
 // didWriteData). The forced final EVENT_PROGRESS at settle stays
 // unconditional.
 //
+// S-mnative-002 (finding mobile-native-002): transient faults get a
+// bounded, backed-off re-drive instead of a dead row. An IOException
+// (every OkHttp connect/read/timeout break surfaces as one) or an HTTP
+// 5xx arms Result.retry() while runAttemptCount < MAX_ATTEMPTS - 1, on
+// the EXPONENTIAL BackoffCriteria carried by the one shared work spec
+// (10s seed, doubling). Past the ceiling the transient arm degrades
+// into exactly the terminal behavior it came from: finishError +
+// Result.failure(). The verdicts stay terminal and un-retried: HTTP
+// 4xx, containment and scheme refusals, the foreign-range fail-closed,
+// byte-count validation, publish failure. Cancel/pause keep their
+// silent exits — a user flag can never arm a retry.
+//
 // S-native-13 fix1 (review r1 MAJOR-1/MAJOR-2/MINOR-1): the foreground
 // contract is COMPLETED here — getForegroundInfo() is overridden so the
 // SystemForegroundService restore path re-presents the same promotion the
@@ -58,6 +70,8 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffCriteria
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
@@ -73,6 +87,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
@@ -118,6 +133,18 @@ class PhlixDownloadWorker(
         private const val FOREGROUND_PROMOTION_TIMEOUT_SECONDS = 2L
         private const val TAG = "PhlixDownloadWorker"
 
+        // S-mnative-002 (mobile-native-002): bounded retry. Five drives
+        // total — the first run plus four backoff retries — then the
+        // transient arms fall through to the terminal behavior they came
+        // from. runAttemptCount is 0 on the first run, so the gate is
+        // `runAttemptCount < MAX_ATTEMPTS - 1` (canRetryTransient()).
+        private const val MAX_ATTEMPTS = 5
+
+        // Exponential backoff seed. WorkManager enforces a 5s floor on
+        // this value; 10s doubles to 20s/40s/80s across the retry budget
+        // — minutes of recovery for a flaky network, never a hot loop.
+        private const val BACKOFF_MIN_MILLIS = 10_000L
+
         // Process-wide HTTP client, same timeouts as the pre-WorkManager
         // module instance (S-native-08 / phlix-mobile-native-015 law kept:
         // the Call travels on the control so cancel can interrupt it).
@@ -159,6 +186,18 @@ class PhlixDownloadWorker(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
                         .build()
+                )
+                // S-mnative-002 (mobile-native-002): the re-drive pacing
+                // for the Result.retry() arms below. EXPONENTIAL: each
+                // successive retry doubles from the seed. It rides the
+                // ONE shared spec builder, so every enqueue path — fresh
+                // start and facade REPLACE alike — carries it.
+                .setBackoffCriteria(
+                    BackoffCriteria(
+                        BackoffPolicy.EXPONENTIAL,
+                        BACKOFF_MIN_MILLIS,
+                        TimeUnit.MILLISECONDS,
+                    )
                 )
                 .build()
         }
@@ -348,6 +387,26 @@ class PhlixDownloadWorker(
         control?.call?.cancel()
     }
 
+    /**
+     * S-mnative-002 (finding mobile-native-002): the ONE gate every
+     * transient verdict passes through before it may arm Result.retry().
+     * Three laws, all required:
+     *  - the attempt ceiling: runAttemptCount is 0 on the first drive, so
+     *    the gate `runAttemptCount < MAX_ATTEMPTS - 1` lets the first
+     *    MAX_ATTEMPTS-1 drives arm a retry — MAX_ATTEMPTS drives in total;
+     *    on the last allowed drive the transient arms fall back
+     *    to the terminal finishError/failure behavior they came from;
+     *  - identity: only the generation that still owns the registry slot
+     *    may re-drive — a superseded worker's retry would fight the
+     *    replacement for the same row (S-native-08 law);
+     *  - user intent: a cancel or pause flag is a stop, not a hiccup.
+     */
+    private fun canRetryTransient(taskId: String, control: PhlixDownloadRegistry.Control): Boolean =
+        runAttemptCount < MAX_ATTEMPTS - 1 &&
+            PhlixDownloadRegistry.ownsSlot(taskId, control) &&
+            !control.cancelled &&
+            !control.paused
+
     private fun runDownload(
         taskId: String,
         httpUrl: HttpUrl,
@@ -384,6 +443,20 @@ class PhlixDownloadWorker(
             control.call = call
             call.execute().use { response ->
                 if (!response.isSuccessful) {
+                    // S-mnative-002 (mobile-native-002): a 5xx is the
+                    // server saying "not right now" — transient by wire
+                    // semantics. Re-drive on the backoff curve while this
+                    // generation may still retry; NO finishError, because
+                    // a retry is not a verdict and the JS row must stay
+                    // alive. 4xx (and every other non-2xx) is the server
+                    // saying "no" — terminal, exactly as before.
+                    if (response.code in 500..599 && canRetryTransient(taskId, control)) {
+                        Log.w(
+                            TAG,
+                            "Transient HTTP ${response.code}; retrying (drive ${runAttemptCount + 1} of $MAX_ATTEMPTS used)",
+                        )
+                        return Result.retry()
+                    }
                     PhlixDownloadRegistry.finishError(taskId, control, "HTTP ${response.code}")
                     return Result.failure()
                 }
@@ -564,10 +637,31 @@ class PhlixDownloadWorker(
                 return Result.success()
             }
         } catch (e: Throwable) {
+            // S-mnative-002 (mobile-native-002): the transient family.
+            // OkHttp surfaces every connect break, read timeout and
+            // mid-stream cut as an IOException (SocketTimeoutException is
+            // one) — while attempts remain AND this generation still owns
+            // its slot AND the user neither cancelled nor paused, hand the
+            // work back to WorkManager for a backed-off re-drive. The
+            // .part on disk makes the next drive a Range resume. A cancel
+            // lands here too (call.cancel() throws IOException("Canceled"))
+            // — the flags below keep it on the silent lane, never a retry
+            // the user asked to stop. Constraint loss interrupts WITHOUT
+            // the flags (onStopped law): its IOException retries, which is
+            // exactly what the CONNECTED constraint wants.
+            if (e is IOException && canRetryTransient(taskId, control)) {
+                Log.w(
+                    TAG,
+                    "Transient download fault; retrying (drive ${runAttemptCount + 1} of $MAX_ATTEMPTS used)",
+                    e,
+                )
+                return Result.retry()
+            }
             // phlix-mobile-native-004: every escape from the download body
             // lands as a task failure the JS lane can show. Cancel/pause
             // stay silent lanes (JS owns their UX, the control flags prove
-            // intent).
+            // intent). Past the attempt ceiling the transient family
+            // falls through to THIS terminal behavior unchanged.
             //
             // S-native-08 (phlix-mobile-native-014/015): the guard
             // consults THIS worker's own control, never the taskId slot
