@@ -315,6 +315,7 @@ const DOWNLOADING = task({ itemId: 'm-1', status: 'downloading', progress: 0.25 
 const QUEUED = task({ itemId: 'm-1', status: 'queued' });
 const PAUSED = task({ itemId: 'm-1', status: 'paused', downloadedBytes: 4096 });
 const FAILED = task({ itemId: 'm-1', status: 'failed', error: 'network down' });
+const CANCELLED = task({ itemId: 'm-1', status: 'cancelled' });
 
 let host: HookHost;
 let alertSpy: jest.SpyInstance;
@@ -476,14 +477,20 @@ describe('DownloadsScreen — destructive taps gate; honest taps fire (phlix-mob
     return host.rerender();
   }
 
-  it('only a FINISHED download carries the delete affordance — an in-flight asset cannot be 🗑-ed', async () => {
-    await mountDownloads({ 'dl-m-1': COMPLETED });
-    expect(findButton(downloadRowTree(COMPLETED), 'Delete download')).not.toBeNull();
-
-    for (const t of [DOWNLOADING, QUEUED, PAUSED, FAILED]) {
+  it('a TERMINAL download carries the delete affordance — an in-flight asset cannot be 🗑-ed', async () => {
+    // mobile-ui-003 (S-mui-003) widened this law: the old shape let only
+    // COMPLETED delete and pinned FAILED to retry-only, so junk terminal
+    // rows (failed/cancelled) could never leave the list. The in-flight
+    // half of the law stands — the partial file is abandoned via the
+    // cancel path, never silently unlinked mid-write.
+    for (const t of [COMPLETED, FAILED, CANCELLED]) {
       await mountDownloads({ [String(t.id)]: t });
-      // No delete button on any non-completed row (the partial file is
-      // abandoned via the cancel path, never silently unlinked mid-write).
+      expect(findButton(downloadRowTree(t), 'Delete download')).not.toBeNull();
+    }
+
+    for (const t of [DOWNLOADING, QUEUED, PAUSED]) {
+      await mountDownloads({ [String(t.id)]: t });
+      // No delete button on any in-flight row.
       expect(findButton(downloadRowTree(t), 'Delete download')).toBeNull();
     }
   });

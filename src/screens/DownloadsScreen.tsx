@@ -25,6 +25,8 @@ function getStatusColor(status: DownloadStatus): string {
     case 'paused': return '#ffc107';
     case 'completed': return '#28a745';
     case 'failed': return '#dc3545';
+    // mobile-ui-032 (S-mui-003): cancelled is a first-class terminal arm.
+    case 'cancelled': return '#888';
     default: return '#888';
   }
 }
@@ -65,6 +67,7 @@ const DownloadItemRow: React.FC<{
   const isCompleted = task.status === 'completed';
   const isFailed = task.status === 'failed';
   const isQueued = task.status === 'queued';
+  const isCancelled = task.status === 'cancelled';
 
   const handleCancel = useCallback(() => {
     Alert.alert('Cancel download', cancelDownloadBody(task.item.name), [
@@ -138,6 +141,14 @@ const DownloadItemRow: React.FC<{
             Failed{task.error ? `: ${task.error}` : ''}
           </Text>
         )}
+        {isCancelled && (
+          <Text
+            style={[styles.statusText, { color: getStatusColor('cancelled') }]}
+            accessibilityLiveRegion="polite"
+          >
+            Cancelled
+          </Text>
+        )}
       </View>
     </View>
   );
@@ -200,7 +211,13 @@ const DownloadItemRow: React.FC<{
           </TouchableOpacity>
         )}
         {playAction}
-        {isCompleted && (
+        {/* mobile-ui-003 (S-mui-003): the delete remedy. Failed and cancelled
+            rows used to be terminal dead ends — a failed row was retry-only
+            (the shape retired here) and a cancelled row rendered no status at
+            all — so junk the user could not finish with stayed on the list
+            forever. 🗑 reuses the same confirm-gated handleDelete the
+            completed row already had. */}
+        {(isCompleted || isFailed || isCancelled) && (
           <TouchableOpacity
             style={styles.actionBtn}
             onPress={handleDelete}

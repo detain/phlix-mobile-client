@@ -20,7 +20,7 @@
 // component with its props.
 
 import { Alert as RNAlert } from 'react-native';
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { formatFileSize } from '../../utils/formatters';
 
 // ── controlled hook host (mirrors PlayerScreen.test.tsx) ───────────────────
@@ -231,6 +231,7 @@ function task(overrides: Record<string, unknown>): Record<string, unknown> {
 const COMPLETED = task({ itemId: 'm-1', status: 'completed', progress: 1, completedAt: 1700000001000 });
 const DOWNLOADING = task({ itemId: 'm-1', status: 'downloading', progress: 0.25 });
 const FAILED = task({ itemId: 'm-1', status: 'failed', error: 'network down' });
+const CANCELLED = task({ itemId: 'm-1', status: 'cancelled' });
 
 // The screen passes rows through FlatList's renderItem without materializing
 // them; pull the live callback and invoke the real row component with props.
@@ -342,13 +343,51 @@ describe('DownloadsScreen — completed downloads are playable (phlix-mobile-ui-
     expect(shell!.type).toBe(View);
   });
 
-  it('a failed row offers retry only — no fake play path (S-ui-18)', async () => {
+  it('a failed row offers retry AND delete — no fake play path (S-ui-18; retry-only shape retired by mobile-ui-003)', async () => {
     setTasks({ 'dl-m-1': FAILED });
     const tree = await boot();
     const row = rowTreeFor(tree, FAILED);
 
     expect(findButton(row, 'Retry download')).not.toBeNull();
     expect(findButton(row, 'Play offline download')).toBeNull();
+
+    // mobile-ui-003: the terminal row's remedy is 🗑, reusing the same
+    // confirm-gated delete the completed row has.
+    const del = findButton(row, 'Delete download');
+    expect(del).not.toBeNull();
+    mockDownloadService.deleteDownload.mockClear();
+    (del!.props.onPress as () => void)();
+    expect(mockDownloadService.deleteDownload).not.toHaveBeenCalled();
+    const alertCall = (RNAlert.alert as jest.Mock).mock.calls[0];
+    expect(alertCall[0]).toBe('Delete download');
+    const buttons = alertCall[2] as Array<{ text: string; onPress?: () => void }>;
+    buttons.find((b) => b.text === 'Delete')!.onPress!();
+    expect(mockDownloadService.deleteDownload).toHaveBeenCalledWith('dl-m-1');
+  });
+
+  it('a cancelled row prints the Cancelled status and offers delete (mobile-ui-032)', async () => {
+    setTasks({ 'dl-m-1': CANCELLED });
+    const tree = await boot();
+    const row = rowTreeFor(tree, CANCELLED);
+
+    // The arm used to render no status text at all — the row sat there
+    // looking like nothing happened.
+    const label = findEl(row, (el) => el.type === Text && el.props.children === 'Cancelled');
+    expect(label).not.toBeNull();
+
+    // No retry, no play — a cancelled download's only remedy is removal.
+    expect(findButton(row, 'Retry download')).toBeNull();
+    expect(findButton(row, 'Play offline download')).toBeNull();
+
+    const del = findButton(row, 'Delete download');
+    expect(del).not.toBeNull();
+    mockDownloadService.deleteDownload.mockClear();
+    (del!.props.onPress as () => void)();
+    expect(mockDownloadService.deleteDownload).not.toHaveBeenCalled();
+    const alertCall = (RNAlert.alert as jest.Mock).mock.calls[0];
+    const buttons = alertCall[2] as Array<{ text: string; onPress?: () => void }>;
+    buttons.find((b) => b.text === 'Delete')!.onPress!();
+    expect(mockDownloadService.deleteDownload).toHaveBeenCalledWith('dl-m-1');
   });
 
   it('still renders the empty state with the tap-to-play law when there are no tasks', async () => {
