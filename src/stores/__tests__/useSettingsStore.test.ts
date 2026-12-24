@@ -548,3 +548,169 @@ describe('downloadStore persist-failure law (S-data-04)', () => {
     expect(useDownloadStore.getState().error).toBeNull();
   });
 });
+
+// S-mdata-020 (phlix-mobile-data-028 + phlix-mobile-data-038) — the settings
+// write side: ONE revision-chained save, and a strict setServerUrl door.
+describe('useSettingsStore revision-chained save + URL door (S-mdata-020)', () => {
+  // Drain the module-level writeChain: every link is a promise chain, so one
+  // macrotask turn runs only after the whole pending microtask queue has.
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    await AsyncStorage.clear();
+    useSettingsStore.setState({ theme: 'dark', serverUrl: '', serverName: '', error: null });
+  });
+
+  describe('write chain (mobile-data-028)', () => {
+    it('overlapping saves serialize: the second write only starts after the first lands, in snapshot order', async () => {
+      const setItem = AsyncStorage.setItem as jest.Mock;
+      const started: string[] = [];
+      let releaseFirst: () => void = () => {};
+      const first = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      setItem
+        .mockImplementationOnce((_key: string, val: string) => {
+          started.push(JSON.parse(val).theme);
+          return first;
+        })
+        .mockImplementationOnce((_key: string, val: string) => {
+          started.push(JSON.parse(val).theme);
+          return Promise.resolve();
+        });
+
+      useSettingsStore.getState().setTheme('light'); // rev N — hangs in flight
+      useSettingsStore.getState().setTheme('system'); // rev N+1 — must WAIT
+
+      await flush(); // let the chain's first link reach its write
+      // Pre-cure both AsyncStorage writes raced; chained, only the first has
+      // even been called while it is pending.
+      expect(started).toEqual(['light']);
+
+      releaseFirst();
+      await flush();
+
+      // Completion order equals snapshot order; the LAST write to reach disk
+      // is the newer snapshot (the mocked links bypass the mock store, so the
+      // payload order itself is the proof).
+      expect(started).toEqual(['light', 'system']);
+      expect(setItem).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(setItem.mock.calls[1][1]).theme).toBe('system');
+    });
+
+    it("an older write's success cannot heal a newer write's failure", async () => {
+      const setItem = AsyncStorage.setItem as jest.Mock;
+      let releaseOlder: () => void = () => {};
+      const older = new Promise<void>((resolve) => {
+        releaseOlder = resolve;
+      });
+      setItem
+        .mockImplementationOnce(() => older) // rev N: slow, will SUCCEED
+        .mockImplementationOnce(() => Promise.reject(new Error('newer write failed'))); // rev N+1: fails
+
+      useSettingsStore.getState().setTheme('light'); // rev N
+      useSettingsStore.getState().setTheme('system'); // rev N+1
+
+      releaseOlder();
+      await flush();
+
+      // Pre-cure, the older success resolved AFTER the newer failure and its
+      // unconditional "disk and memory agree" clear reported the divergence
+      // as healed. Chained + revision-gated, the verdict is the last
+      // revision's: the failure stands.
+      const error = useSettingsStore.getState().error;
+      expect(error).toContain('Failed to save settings to device storage');
+      expect(error).toContain('newer write failed');
+    });
+
+    it('concurrent saves end with a single verdict matching the last revision (healed)', async () => {
+      const setItem = AsyncStorage.setItem as jest.Mock;
+      setItem
+        .mockImplementationOnce(() => Promise.reject(new Error('older write failed'))) // rev N fails
+        .mockImplementationOnce(() => Promise.resolve()); // rev N+1 succeeds
+
+      useSettingsStore.getState().setTheme('light');
+      useSettingsStore.getState().setTheme('system');
+      await flush();
+
+      // The older failure may transiently speak, but the LAST revision
+      // healed: exactly one verdict remains, and it is the current one.
+      expect(useSettingsStore.getState().error).toBeNull();
+      expect(setItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('a reset disarms an in-flight older save', async () => {
+      const setItem = AsyncStorage.setItem as jest.Mock;
+      let rejectOlder: (err: Error) => void = () => {};
+      setItem.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectOlder = reject;
+          }),
+      );
+
+      useSettingsStore.getState().setTheme('light'); // rev N in flight
+      const reset = useSettingsStore.getState().resetSettings(); // newest intent
+      await flush(); // the link has now called setItem and handed us its rejecter
+      rejectOlder(new Error('stale write failed'));
+      await reset;
+
+      // The stale failure lands AFTER the reset cleared the slot and the
+      // blob — revision-gated, it must not re-wound the notice, and the
+      // removal rode the chain behind it so disk stays cleared.
+      expect(useSettingsStore.getState().error).toBeNull();
+      expect(await AsyncStorage.getItem('phlix_settings')).toBeNull();
+    });
+  });
+
+  describe('setServerUrl write door (mobile-data-038)', () => {
+    it('defaults the scheme to https and strips trailing slashes at the setter', () => {
+      useSettingsStore.getState().setServerUrl('  my.server.test  ');
+      expect(useSettingsStore.getState().serverUrl).toBe('https://my.server.test');
+
+      useSettingsStore.getState().setServerUrl('https://my.server.test:8096///');
+      expect(useSettingsStore.getState().serverUrl).toBe('https://my.server.test:8096');
+    });
+
+    it('honours the explicit cleartext opt-in and persists the normalized value', async () => {
+      // Audit-M6 law: http:// typed by hand stays http:// — never silently
+      // upgraded; what the setter stores is what the blob carries.
+      useSettingsStore.getState().setServerUrl('http://lan.test:8096');
+      expect(useSettingsStore.getState().serverUrl).toBe('http://lan.test:8096');
+
+      await flush();
+      const stored = JSON.parse((await AsyncStorage.getItem('phlix_settings'))!);
+      expect(stored.serverUrl).toBe('http://lan.test:8096');
+    });
+
+    it("the blank write stays the default lane (client.ts tiers aren't shadowed)", () => {
+      useSettingsStore.getState().setServerUrl('https://x.test');
+      useSettingsStore.getState().setServerUrl('');
+      expect(useSettingsStore.getState().serverUrl).toBe('');
+    });
+
+    it('rejects non-URL writes at set time — state untouched, nothing persisted', () => {
+      useSettingsStore.getState().setServerUrl('https://good.test');
+      const setItem = AsyncStorage.setItem as jest.Mock;
+      const callsBefore = setItem.mock.calls.length;
+
+      // Foreign scheme: rejected, not silently re-prefixed.
+      expect(() => useSettingsStore.getState().setServerUrl('ftp://nope.test')).toThrow(
+        /unsupported scheme/,
+      );
+      // Unparseable (spaces) / empty-authority: rejected at the setter.
+      expect(() => useSettingsStore.getState().setServerUrl('not a url at all')).toThrow(
+        /not a valid server URL/,
+      );
+      expect(() => useSettingsStore.getState().setServerUrl('https://')).toThrow(
+        /not a valid server URL/,
+      );
+
+      // The last good value stands — the bad writes never reached state…
+      expect(useSettingsStore.getState().serverUrl).toBe('https://good.test');
+      // …nor fired a save (the rejection is at the door, not per-request later).
+      expect(setItem.mock.calls.length).toBe(callsBefore);
+    });
+  });
+});

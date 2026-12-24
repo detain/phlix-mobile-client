@@ -130,6 +130,10 @@ interface SettingsState {
   resetServerThemeLive: () => void;
   setEnableNotifications: (enable: boolean) => void;
   setEnableBiometricAuth: (enable: boolean) => void;
+  // S-mdata-020 (phlix-mobile-data-038): the write door normalizes (default
+  // https://, strip trailing slashes) and THROWS on non-http(s) writes — the
+  // bad value never reaches state or the blob, so it cannot resurface as a
+  // per-request failure later. '' clears to the client.ts default lane.
   setServerUrl: (url: string) => void;
   setServerName: (name: string) => void;
   loadSettings: () => Promise<void>;
@@ -144,6 +148,76 @@ const SETTINGS_KEY = 'phlix_settings';
 /** Whitelist for the typed `theme` union — the generic scalar check below is
  * not enough for it (every string is `typeof 'dark'`). M-MOBILE-31. */
 const THEME_VALUES: readonly string[] = ['dark', 'light', 'system'];
+
+/**
+ * phlix-mobile-data-028 (S-mdata-020) — the ONE pending-write chain, on
+ * downloadStore's writeChain law (src/store/downloadStore.ts:260-269): every
+ * saveSettings() call takes its field snapshot synchronously at CALL time and
+ * its AsyncStorage write runs at the back of this chain, so overlapping
+ * fire-and-forget setters can never land an older blob after a newer one
+ * (completion order equals snapshot order). Each link swallows its own errors
+ * into the store `error` slot, so the chain never carries a rejected tail
+ * that would wedge all later persists.
+ */
+let writeChain: Promise<void> = Promise.resolve();
+
+/**
+ * phlix-mobile-data-028 — the chain's revision counter, bumped synchronously
+ * beside every queued save. Only the link still carrying the CURRENT revision
+ * may report a verdict (clear or set the persist-error slot): once a newer
+ * save is queued, an older write's agreement with disk is about a snapshot
+ * the store has already moved past, so its success can no longer heal a newer
+ * failure (nor its failure cry wolf about a write the newer one already
+ * answered). The final verdict on the slot is always the LAST revision's.
+ */
+let saveRevision = 0;
+
+/** A `<scheme>://` prefix on a server address (parse, never guess). */
+const SERVER_URL_SCHEME_RE = /^([a-z][a-z0-9+.-]*):\/\//i;
+
+/**
+ * phlix-mobile-data-038 (S-mdata-020) — the serverUrl WRITE door, mirroring
+ * sanitizeSettings's restore-door strictness on the other side of the
+ * boundary. Before this, the setter persisted whatever it was handed: a bad
+ * write survived until the NEXT request died inside getServerRoot() (playback
+ * included) and kept dying on every one after it until the user retyped.
+ * Now the setter is the last place a malformed address can die:
+ * 1. '' stays '' — the default lane (client.ts tier fallthrough; LoginScreen
+ *    MW-024's clear-write depends on it).
+ * 2. Missing scheme → https:// — the audit-M6 law LoginScreen already applies
+ *    at its own door: cleartext only by EXPLICIT opt-in, never by omission.
+ * 3. A present but non-http(s) scheme is REJECTED, not silently re-prefixed
+ *    (an `ftp://…` write is a mistake, not an https host).
+ * 4. WHATWG parse must succeed with a non-empty hostname — spaces,
+ *    out-of-range ports and empty authorities all die here.
+ * 5. Trailing slashes are stripped at write time, so the blob holds exactly
+ *    what resolveLoginRoot() would join anyway.
+ * @throws on any write that cannot become a valid http(s) origin.
+ */
+function normalizeAndValidateServerUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  const scheme = SERVER_URL_SCHEME_RE.exec(trimmed)?.[1]?.toLowerCase();
+  if (scheme !== undefined && scheme !== 'http' && scheme !== 'https') {
+    throw new Error(
+      `setServerUrl: unsupported scheme "${scheme}://" — server URLs must be http:// or https://`,
+    );
+  }
+  const withScheme = scheme === undefined ? `https://${trimmed}` : trimmed;
+  try {
+    if (new URL(withScheme).hostname === '') {
+      throw new Error('empty host');
+    }
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(
+      `setServerUrl: "${trimmed}" is not a valid server URL (${reason})`,
+    );
+  }
+  return withScheme.replace(/\/+$/, '');
+}
 
 /**
  * Keep only persisted keys that exist in `defaultSettings` AND carry a value
@@ -313,7 +387,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     get().saveSettings();
   },
   setServerUrl: (url) => {
-    set({ serverUrl: url });
+    // phlix-mobile-data-038 (S-mdata-020): normalize + validate AT the setter,
+    // mirroring sanitizeSettings's restore-door strictness on the write side.
+    // A rejected write throws before `set` — the caller learns at set time
+    // instead of every subsequent request dying inside getServerRoot().
+    const next = normalizeAndValidateServerUrl(url);
+    set({ serverUrl: next });
     get().saveSettings();
   },
   setServerName: (name) => {
@@ -341,48 +420,73 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   saveSettings: async () => {
-    try {
-      const state = get();
-      const settings = {
-        defaultQuality: state.defaultQuality,
-        autoplay: state.autoplay,
-        autoPlayNextEpisode: state.autoPlayNextEpisode,
-        defaultSubtitleLanguage: state.defaultSubtitleLanguage,
-        defaultAudioLanguage: state.defaultAudioLanguage,
-        // S-mobile-once-14: appearance fields are explicit persisted keys —
-        // the saveSettings field list is the write door (see the S-data-04
-        // docblock above: never a blob-wide spread).
-        subtitleFontSize: state.subtitleFontSize,
-        subtitleFontColor: state.subtitleFontColor,
-        subtitleBackgroundMode: state.subtitleBackgroundMode,
-        subtitleOffset: state.subtitleOffset,
-        downloadQuality: state.downloadQuality,
-        downloadOverWifiOnly: state.downloadOverWifiOnly,
-        downloadPath: state.downloadPath,
-        theme: state.theme,
-        // S-mobile-once-38: id mirror only — the resolved palette/note are
-        // derived transient state (see the slots' interface docblock).
-        serverTheme: state.serverTheme,
-        enableNotifications: state.enableNotifications,
-        enableBiometricAuth: state.enableBiometricAuth,
-        serverUrl: state.serverUrl,
-        serverName: state.serverName,
-      };
-      await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-      // S-data-04 (phlix-mobile-data-023): a successful write means disk and
-      // memory agree again, so retire any prior persist-failure notice.
-      if (get().error !== null) {
-        set({ error: null });
+    // phlix-mobile-data-028 (S-mdata-020) — downloadStore's persistTasks law,
+    // applied here: the snapshot is taken HERE, synchronously at call time
+    // (exactly what the old body serialized before its first await), but the
+    // write itself is appended to `writeChain` instead of racing every other
+    // setter's write. The returned promise settles with THIS link, so the
+    // awaited doors (setSubtitleAppearance, direct callers) still mean what
+    // they always meant.
+    const state = get();
+    const settings = {
+      defaultQuality: state.defaultQuality,
+      autoplay: state.autoplay,
+      autoPlayNextEpisode: state.autoPlayNextEpisode,
+      defaultSubtitleLanguage: state.defaultSubtitleLanguage,
+      defaultAudioLanguage: state.defaultAudioLanguage,
+      // S-mobile-once-14: appearance fields are explicit persisted keys —
+      // the saveSettings field list is the write door (see the S-data-04
+      // docblock above: never a blob-wide spread).
+      subtitleFontSize: state.subtitleFontSize,
+      subtitleFontColor: state.subtitleFontColor,
+      subtitleBackgroundMode: state.subtitleBackgroundMode,
+      subtitleOffset: state.subtitleOffset,
+      downloadQuality: state.downloadQuality,
+      downloadOverWifiOnly: state.downloadOverWifiOnly,
+      downloadPath: state.downloadPath,
+      theme: state.theme,
+      // S-mobile-once-38: id mirror only — the resolved palette/note are
+      // derived transient state (see the slots' interface docblock).
+      serverTheme: state.serverTheme,
+      enableNotifications: state.enableNotifications,
+      enableBiometricAuth: state.enableBiometricAuth,
+      serverUrl: state.serverUrl,
+      serverName: state.serverName,
+    };
+    const payload = JSON.stringify(settings);
+    const revision = ++saveRevision;
+    const write = writeChain.then(async () => {
+      // The chain serializes COMPLETION, so links already run oldest-first;
+      // the revision gate is what makes "oldest" mean "current": once a newer
+      // save (or a reset) has bumped the counter, this link's snapshot is
+      // history and its verdict describes a divergence nobody holds any more.
+      // Only the current revision may speak — heal or wound the slot.
+      const isCurrent = revision === saveRevision;
+      try {
+        await AsyncStorage.setItem(SETTINGS_KEY, payload);
+        if (isCurrent) {
+          // S-data-04 (phlix-mobile-data-023): a successful write means disk
+          // and memory agree again, so retire any prior persist-failure
+          // notice. S-mdata-020 narrowed it: only the LAST revision's
+          // agreement is the truth the slot reports.
+          if (get().error !== null) {
+            set({ error: null });
+          }
+        }
+      } catch (error) {
+        // S-data-04 (phlix-mobile-data-023): console.error alone let every
+        // autosave setter (setTheme, setServerUrl, …) report success on data
+        // that never reached disk — a quota/IO failure silently lost settings
+        // on the next kill. Surface it in the store `error` slot as well.
+        console.error('Failed to save settings:', error);
+        if (isCurrent) {
+          const reason = error instanceof Error ? error.message : String(error);
+          set({ error: `Failed to save settings to device storage (${reason})` });
+        }
       }
-    } catch (error) {
-      // S-data-04 (phlix-mobile-data-023): console.error alone let every
-      // autosave setter (setTheme, setServerUrl, …) report success on data
-      // that never reached disk — a quota/IO failure silently lost settings
-      // on the next kill. Surface it in the store `error` slot as well.
-      console.error('Failed to save settings:', error);
-      const reason = error instanceof Error ? error.message : String(error);
-      set({ error: `Failed to save settings to device storage (${reason})` });
-    }
+    });
+    writeChain = write;
+    return write;
   },
 
   resetSettings: async () => {
@@ -391,6 +495,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     // removeItem floated as an unhandled rejection (RedBox in dev, silent in
     // prod). The in-memory reset still lands first so the UI reflects intent,
     // and it clears any earlier save-failure notice along with the blob.
+    // phlix-mobile-data-028 (S-mdata-020): the reset is the NEWEST intent, so
+    // it bumps the revision — any save still queued on the chain goes verdict-
+    // silent (its success must not heal, and its failure must not re-wound,
+    // the slot this reset just cleared) — and the removal rides the chain
+    // BEHIND those pending writes, so an older blob can never land after the
+    // clear it was supposed to erase.
+    saveRevision += 1;
     set({
       ...defaultSettings,
       error: null,
@@ -400,12 +511,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       serverThemeNote: null,
       serverThemeDark: true,
     });
-    try {
-      await AsyncStorage.removeItem(SETTINGS_KEY);
-    } catch (error) {
-      console.error('Failed to clear settings:', error);
-      const reason = error instanceof Error ? error.message : String(error);
-      set({ error: `Failed to clear settings from device storage (${reason})` });
-    }
+    const removal = writeChain.then(async () => {
+      try {
+        await AsyncStorage.removeItem(SETTINGS_KEY);
+      } catch (error) {
+        console.error('Failed to clear settings:', error);
+        const reason = error instanceof Error ? error.message : String(error);
+        set({ error: `Failed to clear settings from device storage (${reason})` });
+      }
+    });
+    writeChain = removal;
+    return removal;
   },
 }));
