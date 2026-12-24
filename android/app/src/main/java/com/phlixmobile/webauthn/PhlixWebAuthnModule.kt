@@ -37,10 +37,11 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -56,14 +57,61 @@ class PhlixWebAuthnModule(
     // would be an orphan — nothing ever cancels it, so a pending Credential
     // Manager ceremony keeps running after the host/activity is gone and can
     // resolve its promise against a dead bridge.
-    private val ceremonyJob = Job()
+    //
+    // S-mnative-027 (finding mobile-native-029): the held Job is a SupervisorJob.
+    // Under a plain Job, one ceremony that fails or is cancelled propagates to
+    // the parent and tears down every SIBLING ceremony's coroutine too — and a
+    // coroutine killed that way never reaches its own catch, so the sibling's
+    // JS promise hangs until the 180 s backstop in WebAuthnService. Supervision
+    // keeps one ceremony's end its own business; invalidate() still cancels the
+    // parent, which reaches every child.
+    private val ceremonyJob = SupervisorJob()
     private val ceremonyScope = CoroutineScope(Dispatchers.Main + ceremonyJob)
+
+    // S-mnative-027: invalidate() flips this BEFORE cancelling, so a ceremony
+    // unwinding through CancellationException names the honest cause in its
+    // rejection: host_destroyed (the bridge is going away) vs cancelled (the
+    // ceremony itself was cancelled while the host lives).
+    private val hostDestroyed = AtomicBoolean(false)
 
     override fun invalidate() {
         // Tear down with the reactContext: cancel in-flight ceremonies instead of
-        // letting them outlive the bridge.
+        // letting them outlive the bridge. Their promises settle in the
+        // CancellationException legs below (S-mnative-027) — JS learns the host
+        // is gone immediately, not 180 s later at the backstop.
+        hostDestroyed.set(true)
         ceremonyJob.cancel()
         super.invalidate()
+    }
+
+    /**
+     * S-mnative-027: double-settle guard. The cancellation legs reject and then
+     * rethrow; if the ceremony had already settled in the same tick as the
+     * teardown, a second settle would throw from inside the catch and mask the
+     * cancellation. First settle wins, and a settle against an already-dead
+     * bridge is swallowed (runCatching) for the same reason — the rethrow must
+     * always survive.
+     */
+    private class SettleOnce(private val promise: Promise) {
+        private val settled = AtomicBoolean(false)
+
+        fun resolve(value: String?) {
+            if (settled.compareAndSet(false, true)) {
+                runCatching { promise.resolve(value) }
+            }
+        }
+
+        fun reject(code: String, message: String, error: Throwable? = null) {
+            if (settled.compareAndSet(false, true)) {
+                runCatching {
+                    if (error == null) {
+                        promise.reject(code, message)
+                    } else {
+                        promise.reject(code, message, error)
+                    }
+                }
+            }
+        }
     }
 
     private val credentialManager: CredentialManager by lazy {
@@ -164,6 +212,7 @@ class PhlixWebAuthnModule(
             requestJson = optionsJson
         )
 
+        val settle = SettleOnce(promise)
         ceremonyScope.launch {
             try {
                 val response = credentialManager.createCredential(
@@ -172,17 +221,27 @@ class PhlixWebAuthnModule(
                 ) as CreatePublicKeyCredentialResponse
                 // registrationResponseJson is the standard WebAuthn attestation
                 // JSON the server's verify endpoint expects.
-                promise.resolve(response.registrationResponseJson)
+                settle.resolve(response.registrationResponseJson)
             } catch (e: CreateCredentialCancellationException) {
-                promise.reject("user_canceled", "Passkey prompt was cancelled.", e)
+                settle.reject("user_canceled", "Passkey prompt was cancelled.", e)
             } catch (e: CancellationException) {
-                // Scope cancelled with the reactContext (invalidate()): nothing
-                // left to resolve against; rethrow so structured cancellation works.
+                // S-mnative-027 (finding mobile-native-029): settle the promise
+                // BEFORE rethrowing. Rethrowing alone strands the JS leg until
+                // the 180 s backstop; here the caller learns at once whether the
+                // ceremony was cancelled or the host is going away. The rethrow
+                // still happens — structured cancellation of this coroutine is
+                // required, and the SupervisorJob keeps it from taking a
+                // sibling ceremony down with it.
+                if (hostDestroyed.get()) {
+                    settle.reject("host_destroyed", "Passkey host was destroyed mid-ceremony.", e)
+                } else {
+                    settle.reject("cancelled", "Passkey ceremony was cancelled.", e)
+                }
                 throw e
             } catch (e: CreateCredentialException) {
-                promise.reject("ceremony_failed", e.message ?: "Passkey registration failed.", e)
+                settle.reject("ceremony_failed", e.message ?: "Passkey registration failed.", e)
             } catch (e: Exception) {
-                promise.reject("ceremony_failed", e.message ?: "Passkey registration failed.", e)
+                settle.reject("ceremony_failed", e.message ?: "Passkey registration failed.", e)
             }
         }
     }
@@ -207,6 +266,7 @@ class PhlixWebAuthnModule(
             credentialOptions = listOf(option)
         )
 
+        val settle = SettleOnce(promise)
         ceremonyScope.launch {
             try {
                 val response: GetCredentialResponse = credentialManager.getCredential(
@@ -217,23 +277,33 @@ class PhlixWebAuthnModule(
                 if (credential is PublicKeyCredential) {
                     // authenticationResponseJson is the standard WebAuthn
                     // assertion JSON the server's verify endpoint expects.
-                    promise.resolve(credential.authenticationResponseJson)
+                    settle.resolve(credential.authenticationResponseJson)
                 } else {
-                    promise.reject(
+                    settle.reject(
                         "unexpected_credential",
                         "Unexpected credential type returned."
                     )
                 }
             } catch (e: GetCredentialCancellationException) {
-                promise.reject("user_canceled", "Passkey prompt was cancelled.", e)
+                settle.reject("user_canceled", "Passkey prompt was cancelled.", e)
             } catch (e: CancellationException) {
-                // Scope cancelled with the reactContext (invalidate()): nothing
-                // left to resolve against; rethrow so structured cancellation works.
+                // S-mnative-027 (finding mobile-native-029): settle the promise
+                // BEFORE rethrowing. Rethrowing alone strands the JS leg until
+                // the 180 s backstop; here the caller learns at once whether the
+                // ceremony was cancelled or the host is going away. The rethrow
+                // still happens — structured cancellation of this coroutine is
+                // required, and the SupervisorJob keeps it from taking a
+                // sibling ceremony down with it.
+                if (hostDestroyed.get()) {
+                    settle.reject("host_destroyed", "Passkey host was destroyed mid-ceremony.", e)
+                } else {
+                    settle.reject("cancelled", "Passkey ceremony was cancelled.", e)
+                }
                 throw e
             } catch (e: GetCredentialException) {
-                promise.reject("ceremony_failed", e.message ?: "Passkey authentication failed.", e)
+                settle.reject("ceremony_failed", e.message ?: "Passkey authentication failed.", e)
             } catch (e: Exception) {
-                promise.reject("ceremony_failed", e.message ?: "Passkey authentication failed.", e)
+                settle.reject("ceremony_failed", e.message ?: "Passkey authentication failed.", e)
             }
         }
     }
