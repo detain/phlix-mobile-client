@@ -281,14 +281,19 @@ When you are ready to wire CI to sign builds automatically:
 If you do not yet have a keystore:
 
 ```bash
-keytool -genkey -v -storetype JKS \
+keytool -genkey -v -storetype PKCS12 \
   -keyalg RSA -keysize 2048 -validity 10000 \
-  -keystore my-release-keystore.jks \
+  -keystore my-release-keystore.p12 \
   -alias phlix-signing-key \
   -storepass <keystore-password> \
-  -keypass <key-password> \
   -dname "CN=Phlix, O=Phlix, C=US"
 ```
+
+> **PKCS12, not JKS** (mobile-once-035): `-storetype PKCS12` writes the
+> standard format Google recommends for new signing keys; JKS is the legacy
+> Java-only format. A PKCS12 keystore protects the private key with the
+> keystore password — there is no separate key password to pass or store —
+> and both `apksigner` and Gradle read `.p12` files directly.
 
 ### Step-by-Step Manual Signing
 
@@ -318,28 +323,58 @@ With the committed `signingConfig signingConfigs.debug` removed (see the read-th
 
 (If you left the committed debug signing in place, you instead get a signed `app-release.apk` and there is nothing to sign below.)
 
-#### 2. Sign the APK
+> **Why align FIRST, and why `apksigner` (mobile-once-035)**: the order of
+> these steps is load-bearing. `zipalign` shifts entry offsets inside the
+> archive, and the APK Signature Scheme v2/v3 blocks sign the whole file —
+> so aligning **after** signing breaks v2/v3, and the only signature that
+> survives a post-signing re-align is the v1 (JAR) signature. That is
+> exactly what the old jarsigner-then-zipalign recipe shipped: a **v1-only
+> APK**. `jarsigner -verify` reads the v1 block and still reports such an
+> APK green, but Android 11+ (API 30+) refuses to **install** an APK whose
+> `targetSdkVersion` is 30 or higher unless it carries v2 or better — and
+> this app targets SDK 36 (`android/build.gradle:9`, `targetSdkVersion =
+> 36`). The old order therefore produced releases that verified clean in
+> the terminal and could not be installed on any modern device. Sign with
+> `apksigner` AFTER aligning: it applies v1+v2+v3 over the final aligned
+> bytes, and `apksigner verify` checks the schemes that actually gate
+> installation.
+
+#### 2. Align the APK
 
 ```bash
-jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
-  -keystore /path/to/my-release-keystore.jks \
-  -storepass <keystore-password> \
-  -keypass <key-password> \
-  app-release-unsigned.apk \
-  phlix-signing-key
+zipalign -p -f 4 app-release-unsigned.apk app-release-aligned.apk
 ```
 
-#### 3. Verify the Signature
+`-p` page-aligns uncompressed shared libraries (required since
+`targetSdkVersion` 29+) and `-f` forces re-alignment of an already-aligned
+input; 4 is the mandatory entry-alignment value.
+
+#### 3. Sign the APK
 
 ```bash
-jarsigner -verify -verbose -certs app-release-unsigned.apk
+apksigner sign --ks /path/to/my-release-keystore.p12 \
+  --ks-key-alias phlix-signing-key \
+  --ks-pass pass:<keystore-password> \
+  app-release-aligned.apk
 ```
 
-#### 4. Align the APK (Recommended)
+`apksigner` ships in `$ANDROID_HOME/build-tools/` (30.0.0 or later — put
+that directory on `PATH`). It signs `app-release-aligned.apk` in place and
+writes the signature padding to a sibling `.idsig` file; keep the `.idsig`
+beside the APK if you ever rotate signing keys. A PKCS12 keystore protects
+the key with the keystore password, so there is no separate `--key-pass`.
+
+#### 4. Verify the Signature
 
 ```bash
-zipalign -v -p 4 app-release-unsigned.apk app-release-aligned.apk
+apksigner verify --print-certs app-release-aligned.apk
 ```
+
+Add `--verbose` to see exactly which scheme versions are present (a
+release APK for this app must list v2 or v3, never v1 alone).
+`--print-certs` names the signing certificate, so you can confirm the
+artifact carries YOUR release key identity — not the debug key — before
+publishing.
 
 #### 5. Build a Signed AAB (For Google Play Store)
 
@@ -494,7 +529,7 @@ state after this section is:
 ### Known Issues
 
 - **"Keystore was tampered with, or password was incorrect"**: The keystore password or key password is wrong. Double-check the credentials.
-- **"Single JAR signature" warning**: The APK was signed with an older `jarsigner` algorithm. Use `-sigalg SHA256withRSA -digestalg SHA-256` for modern compatibility.
+- **"Single JAR signature" warning**: The APK carries only a v1 (JAR) signature — the signature `jarsigner` produces. It verifies green but will not install on Android 11+ at this app's targetSdk 36; re-sign with the align-then-`apksigner` flow above rather than re-running `jarsigner` with different flags.
 - **Missing upload key for Google Play**: If you lose your signing key, Google Play App Signing can help recover — but only if you enrolled in Play App Signing before the issue occurred.
 
 ---
