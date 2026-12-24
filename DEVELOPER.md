@@ -313,7 +313,9 @@ the pinned tag (`github:detain/phlix-contracts#v0.5.9`) is the wire source
 of truth. Don't re-declare track shapes in this repo. Their `language`
 fields describe the MEDIA track (server-advertised per title) and say
 nothing about app UI language — the interface itself is **English-only
-today** (no i18n extraction yet; see README §User Features).
+today** (partial extraction underway — `en` catalog + parity guard
+(`npm run check:i18n`) + grow-only pinned list; no switcher yet; see
+README §User Features).
 <!-- S-mobile-once-39 -->
 
 ## State Management
@@ -462,12 +464,15 @@ interface SettingsState {
 `defaultSubtitleLanguage`/`defaultAudioLanguage` are typed, persisted and
 settable, but no Settings screen exposes them and no playback code reads
 them — dormant groundwork for future default-track selection, NOT a live
-preference. The app's own UI is likewise **English-only today**: strings are
-inline English with no translation catalog extracted (the estate precedent
-is the console client's `Lang` + `resources/lang/*` catalogs with a parity
-guard — a separate project here). The only user-facing "language" surface is
-per-title subtitle/audio track selection in the player. Do not add a locale
-switcher without first wiring that extraction.
+preference. The app's own UI is likewise **English-only today**: string
+extraction is a **partial extraction underway** — an `en` catalog
+(`src/i18n/lang/en.json`) behind one resolver, a key/placeholder parity
+guard (`npm run check:i18n`, ported from the console client's `Lang` +
+`resources/lang/*` precedent) and a grow-only pinned-file list of
+converted call sites — **no switcher yet**. The only user-facing "language"
+surface is per-title subtitle/audio track selection in the player. Do not
+add a locale switcher while `en` is the only catalog — a picker over one
+locale is the half-wired layer the finding warns against.
 
 The persisted blob (`phlix_settings` in AsyncStorage) passes through
 `sanitizeSettings` on load: unknown keys are dropped, wrong-typed scalars

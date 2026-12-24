@@ -104,9 +104,11 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   both kinds of row apply to the video live (an audio pick is remembered for
   the loaded title only, not on your account; see Subtitle & Audio Tracks
   above).
-  Extracting the app's own strings into translatable catalogs is a separate
-  project (the console client's `Lang` catalogs are the estate precedent),
-  not a setting available in this app today.<!-- S-mobile-once-39 -->
+  String extraction into translatable catalogs is a **partial extraction
+  underway** (the console client's `Lang` catalogs are the estate precedent):
+  an `en` catalog, a key/placeholder parity guard (`npm run check:i18n`) and
+  a grow-only list of converted files — no switcher yet, and none available
+  as a setting in this app today.<!-- S-mobile-once-39 -->
 - **Continue Watching**: Resume playback from where you left off
 - **Watch History & Recommendations**: **Settings → Library → Watch History** shows
   your recently watched titles in a poster grid, backed by your server account —
