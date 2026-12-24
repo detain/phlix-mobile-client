@@ -236,13 +236,18 @@ const MediaDetailScreen: React.FC = () => {
 
   // E4: subscribe to download-service updates and reflect this item's task
   // (any non-cancelled state — queued/downloading/paused/failed/completed).
+  // S-mui-028 (finding mobile-ui-036): getAllDownloads() hands back a fresh
+  // array on every service event, so `task` is a new reference even when the
+  // selected task is the same object. The prev===task guard below keeps React
+  // on its bail-out path (Object.is on the updater result) — without it, a
+  // service event at progress cadence storms the whole detail tree.
   useEffect(() => {
     const sync = () => {
       const task = downloadService
         .getAllDownloads()
         .filter((t) => t.itemId === itemId && t.status !== 'cancelled')
         .sort((a, b) => b.createdAt - a.createdAt)[0];
-      setDownloadTask(task);
+      setDownloadTask((prev) => (prev === task ? prev : task));
     };
     sync();
     const unsubscribe = downloadService.subscribe(() => sync());

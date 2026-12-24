@@ -49,6 +49,11 @@ class HookHost {
   private pending: Array<() => void> = [];
   private renderFn: (() => unknown) | null = null;
   tree: unknown = null;
+  // S-mui-028 (finding mobile-ui-036): React skips the re-render when a
+  // state setter's value is Object.is-equal to the current one. The host
+  // emulates that bail-out and counts the writes that would actually
+  // schedule a render — the render proxy the identity-guard legs read.
+  commits = 0;
 
   useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
     const i = this.cursor++;
@@ -58,7 +63,19 @@ class HookHost {
     }
     const slot = this.slots[i] as { value: T };
     const setter = (v: T | ((p: T) => T)) => {
-      slot.value = typeof v === 'function' ? (v as (p: T) => T)(slot.value) : v;
+      if (typeof v === 'function') {
+        const next = (v as (p: T) => T)(slot.value);
+        // An updater that hands back the current value is the screen's
+        // explicit no-change signal (S-mui-028): no write, no render.
+        if (Object.is(next, slot.value)) return;
+        slot.value = next;
+      } else {
+        // A plain-value store is an unconditional write — the screen asked
+        // to hold this reference. React's own same-value bailout is an
+        // optimization it does not guarantee, so the host does not fake it.
+        slot.value = v;
+      }
+      this.commits++;
     };
     return [slot.value, setter];
   }
@@ -1118,5 +1135,82 @@ describe('MediaDetailScreen — trailer cards open the trailer (S-monce-023)', (
     expect(findButton(tree, 'Play trailer Android Clip')).toBeNull();
     expect(textOf(tree)).not.toContain('Watch Trailer');
     expect(openUrlSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-mui-028 (finding mobile-ui-036) — download-task identity guard. The E4
+// subscription re-derives this item's task on EVERY service event, and
+// getAllDownloads() hands back a fresh array each call. The screen-side
+// contract the seat sets: when the derived task is the SAME reference the
+// state already holds, the subscription must not schedule another render
+// (the prev===task bail-out). The host counts state writes that would
+// schedule a render, so this is a live render-count assertion, not a grep.
+describe('MediaDetailScreen — download-task identity guard (S-mui-028 / mobile-ui-036)', () => {
+  let listeners: Array<() => void>;
+
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    listeners = [];
+    // Fresh ARRAY per call (the real service contract) holding the SAME task
+    // object — the identical-reference case the guard must bail on.
+    mockDownloadService.getAllDownloads.mockImplementation(() => [
+      COMPLETED_TASK,
+    ]);
+    mockDownloadService.subscribe.mockImplementation((fn: () => void) => {
+      listeners.push(fn);
+      return () => {
+        listeners = listeners.filter((l) => l !== fn);
+      };
+    });
+    mockNavigation.navigate.mockClear();
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+    // subscribe defaults back to the inert stub so no later describe can
+    // trip on a stale listener list.
+    mockDownloadService.subscribe.mockImplementation(() => () => undefined);
+  });
+
+  it('two identical-reference sync() calls add zero re-renders on top of the mount one', async () => {
+    const h = new HookHost();
+    mountedHost = h;
+    h.render(() => (MediaDetailScreen as unknown as () => unknown)());
+    await flush();
+    h.rerender();
+
+    // The screen subscribed exactly once and the mount sync() committed the
+    // task — the one legitimate render (undefined → task).
+    expect(listeners).toHaveLength(1);
+    expect(textOf(h.tree)).toContain('Downloaded ✓');
+
+    const before = h.commits;
+    listeners[0]();
+    listeners[0]();
+    // RED-FIRST AT THE PARENT: pre-fix the effect stored the derived
+    // reference unconditionally — `setDownloadTask(task)` — so every service
+    // event wrote state and scheduled a render of the whole detail tree.
+    expect(h.commits).toBe(before);
+  });
+
+  it('a genuinely different task still re-renders (guard is identity, not staleness)', async () => {
+    const h = new HookHost();
+    mountedHost = h;
+    h.render(() => (MediaDetailScreen as unknown as () => unknown)());
+    await flush();
+    h.rerender();
+
+    const CHANGED = makeTask({ status: 'downloading', progress: 0.4 });
+    mockDownloadService.getAllDownloads.mockImplementation(() => [CHANGED]);
+
+    const before = h.commits;
+    listeners[0]();
+    expect(h.commits).toBe(before + 1);
+    expect(textOf(h.rerender())).toContain('Downloading 40%');
   });
 });
