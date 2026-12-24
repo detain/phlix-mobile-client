@@ -4,9 +4,9 @@ Pod::Spec.new do |s|
   s.version      = "1.0.0"
   s.summary      = "Native video player for Phlix Mobile"
   s.description  = "AVKit-based video player with HLS support for Phlix Media Server"
-  s.homepage     = "https://github.com/phlix-media/phlix-mobile"
+  s.homepage     = "https://github.com/detain/phlix-mobile-client"
   s.license      = "MIT"
-  s.author       = { "Phlix" => "contact@phlix.media" }
+  s.author       = { "Joe Huss" => "detain@interserver.net" }
   s.platform     = :ios, "15.1"
   s.source       = { :path => "." }
   # The glob already includes PhlixWebAuthn.swift/.m (E10e passkey module) and

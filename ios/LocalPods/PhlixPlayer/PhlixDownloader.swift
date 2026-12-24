@@ -1,8 +1,10 @@
 // ios/LocalPods/PhlixPlayer/PhlixDownloader.swift
 //
-// UNTESTED-in-CI: no device/simulator build runs in this environment. The JS
-// layer (src/services/DownloadService.ts) falls back to a simulated downloader
-// when this native module is absent, so the app stays functional without it.
+// UNTESTED-in-CI: no device/simulator build runs in this environment. When
+// this native module is absent, the JS layer (src/services/DownloadService.ts)
+// fails the download LOUDLY with the named missing-module reason — MW-027
+// removed the old simulated-downloader fallback, so no build fakes a
+// completed offline file.
 //
 // Method signatures, event names and payload keys are kept IDENTICAL to the
 // Android module (android/.../download/PhlixDownloaderModule.kt) and the TS

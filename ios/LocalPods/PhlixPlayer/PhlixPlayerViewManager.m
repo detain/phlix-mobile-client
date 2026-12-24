@@ -21,7 +21,8 @@ RCT_EXPORT_VIEW_PROPERTY(onError, RCTDirectEventBlock)
 // command never reaches the view (the old reactTag-less externs made every
 // iOS command a silent no-op). Command names are unified with Android's
 // receiveCommand set (play/pause/seekTo/setVolume/setMuted/setPlaybackRate);
-// startPiP/stopPiP are iOS-only (no Android branch).
+// startPiP/stopPiP mirror Android's receiveCommand branches (S-mobile-once-13,
+// PhlixPlayerViewManager.kt).
 RCT_EXTERN_METHOD(play:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(pause:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(seekTo:(nonnull NSNumber *)reactTag position:(double)position)
