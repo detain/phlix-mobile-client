@@ -9,7 +9,7 @@
 // M3 (deferred lane): the data-plan classifier is the single trusted parse
 // point for BOTH gates (download hold, player notice) — its edges are law.
 import NetInfo from '@react-native-community/netinfo';
-import { isCellularConnection, isCellularNow, onNetworkChange } from '../networkState';
+import { isCellularCached, isCellularConnection, isCellularNow, onNetworkChange } from '../networkState';
 
 // The jest.setup.js stand-in exposes the control surface under double-underscore.
 const netinfo = NetInfo as unknown as {
@@ -89,5 +89,36 @@ describe('onNetworkChange (subscription seam)', () => {
     const unsub = onNetworkChange(() => undefined);
     expect(() => unsub()).not.toThrow();
     netinfo.addEventListener = original;
+  });
+});
+
+describe('isCellularCached (subscription-maintained cache, S-mnative-032)', () => {
+  it('the subscription seam maintains the cache: immediate delivery warms it, pushes refresh it', () => {
+    const unsub = onNetworkChange(() => undefined);
+    expect(isCellularCached()).toBe(false); // wifi baseline from subscribe-time delivery
+    netinfo.__setNetwork({ type: 'cellular' });
+    expect(isCellularCached()).toBe(true); // push refreshed the cache
+    netinfo.__setNetwork({ type: 'wifi' });
+    expect(isCellularCached()).toBe(false);
+    unsub();
+  });
+
+  it('a disconnected push caches non-cellular (fail-open law survives the cache)', () => {
+    const unsub = onNetworkChange(() => undefined);
+    netinfo.__setNetwork({ type: 'none', isConnected: false });
+    expect(isCellularCached()).toBe(false);
+    netinfo.__setNetwork({ type: 'wifi' });
+    unsub();
+  });
+
+  it('a throwing register leaves the cache untouched — the cold state is the caller\'s fallback, never a wrong answer', () => {
+    const before = isCellularCached();
+    const original = netinfo.addEventListener;
+    netinfo.addEventListener = jest.fn(() => {
+      throw new Error('native module missing');
+    });
+    onNetworkChange(() => undefined);
+    netinfo.addEventListener = original;
+    expect(isCellularCached()).toBe(before);
   });
 });

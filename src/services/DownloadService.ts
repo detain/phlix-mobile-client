@@ -13,7 +13,7 @@ import { useDownloadStore, isTerminalDownloadStatus, DownloadTask, type Download
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { playbackManager } from '../api/PlaybackManager';
 import { notificationService } from './NotificationService';
-import { isCellularNow, onNetworkChange } from '../utils/networkState';
+import { isCellularCached, isCellularNow, onNetworkChange } from '../utils/networkState';
 import {
   DOWNLOAD_EVENTS,
   type PhlixDownloaderInterface,
@@ -522,11 +522,23 @@ class DownloadService {
       // M3 (deferred lane): the Wi-Fi-only gate, made real by netinfo. Held
       // tasks STAY 'queued' (visible as waiting in the list) and start via the
       // watcher the moment the connection leaves cellular.
-      if (useSettingsStore.getState().downloadOverWifiOnly && (await isCellularNow())) {
-        return;
+      // S-mnative-032 (finding mobile-native-034): the verdict comes from the
+      // subscription-maintained cache, not a fresh probe. The wifi-gate
+      // watcher arms in ensureStarted before any pump can run, and NetInfo's
+      // contract fires the listener once with the CURRENT state on subscribe,
+      // so the gate is synchronous on the hot path. NetInfo.fetch() is dialed
+      // ONLY when the cache is still cold/unknown (a throwing register, or a
+      // pump that beat the first delivery).
+      if (useSettingsStore.getState().downloadOverWifiOnly) {
+        const cached = isCellularCached();
+        if (cached !== undefined ? cached : await isCellularNow()) {
+          return;
+        }
       }
-      // The probe above is async — re-read the slot; it may have been
-      // cancelled or started by a concurrent event while we awaited.
+      // The cold-cache fallback above may await — re-read the slot; it may
+      // have been cancelled or started by a concurrent event while we
+      // awaited. On the cached hot path there is no await and this stays
+      // synchronous.
       const fresh = useDownloadStore.getState().tasks[queued[0].id];
       if (!fresh || fresh.status !== 'queued') {
         continue;
