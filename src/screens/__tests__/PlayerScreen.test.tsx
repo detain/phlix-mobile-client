@@ -1019,6 +1019,105 @@ describe('PlayerScreen — MW-118 member play/pause re-anchor', () => {
   });
 });
 
+// ── S-mui-029 (finding mobile-ui-037): the room's playback state survives a
+// media change ─────────────────────────────────────────────────────────────
+// MW-125 made the phone FOLLOW the host's title change through replace(), but
+// it carried only the anchor: the fresh mount started under the PERSONAL
+// Autoplay setting, so a paused party flashed playing-then-paused on every
+// media change. The group-follow replace() now carries autoPlayStart (the
+// room's verdict, true only for 'playing') and the mount obeys it; every
+// other entry leaves the param undefined and M-MOBILE-01 holds unchanged.
+describe('PlayerScreen — S-mui-029 group media change carries playback state', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    delete mockReporterRouteParams.autoPlayStart;
+  });
+
+  // The shared findPlayer keys on autoPlay === true — a paused-room mount is
+  // exactly the tree that must stay findable, so key on the structural pair.
+  const findPlayerAny = (tree: unknown): El | null =>
+    findEl(
+      tree,
+      (el) => 'startPosition' in el.props && typeof el.props.onProgress === 'function',
+    );
+
+  function groupStateHandler(): (group: unknown) => void {
+    const svcOn = (jest.requireMock('../../syncplay/SyncPlayService') as any)
+      .syncPlayService.on as jest.Mock;
+    const handler = svcOn.mock.calls
+      .filter(([event]) => event === 'onGroupStateUpdate')
+      .map(([, h]) => h)
+      .pop() as (group: unknown) => void;
+    expect(handler).toBeDefined();
+    return handler;
+  }
+
+  // A room on a NEW title (m-2 ≠ the route's m-1) at a known anchor.
+  const room = (playbackState: string) => ({
+    id: 'g-1',
+    name: 'party',
+    members: [],
+    hostId: 'h-1',
+    hasPassword: false,
+    currentMediaId: 'm-2',
+    playbackState,
+    playbackPosition: 120,
+  });
+
+  it('a PAUSED room + media change → replace carries autoPlayStart:false', async () => {
+    await bootDirectPlay();
+    groupStateHandler()(room('paused'));
+    expect(mockNavigation.replace).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.replace).toHaveBeenCalledWith('Player', {
+      itemId: 'm-2',
+      startPosition: 120,
+      autoPlayStart: false,
+    });
+  });
+
+  it('a PLAYING room + media change → autoPlayStart:true (the party keeps rolling)', async () => {
+    await bootDirectPlay();
+    groupStateHandler()(room('playing'));
+    expect(mockNavigation.replace).toHaveBeenCalledWith('Player', {
+      itemId: 'm-2',
+      startPosition: 120,
+      autoPlayStart: true,
+    });
+  });
+
+  it("a BUFFERING room is not 'playing' → the mount holds still", async () => {
+    await bootDirectPlay();
+    groupStateHandler()(room('buffering'));
+    expect(mockNavigation.replace).toHaveBeenCalledWith('Player', {
+      itemId: 'm-2',
+      startPosition: 120,
+      autoPlayStart: false,
+    });
+  });
+
+  it('the mount obeys the carried verdict: a paused-room route never autoplays', async () => {
+    // The personal setting stays ON (beforeEach default) — only the room's
+    // false verdict may keep the native player from starting.
+    mockReporterRouteParams.autoPlayStart = false;
+    const h = await bootDirectPlay();
+    const player = findPlayerAny(h.host.tree);
+    expect(player).not.toBeNull();
+    expect(player!.props.autoPlay).toBe(false);
+  });
+
+  it('no verdict on the route → the personal Autoplay setting still owns the prop', async () => {
+    // autoPlayStart absent (every non-group entry): ON ⇒ true, OFF ⇒ false,
+    // exactly as M-MOBILE-01 pinned before this carry existed.
+    const h1 = await bootDirectPlay();
+    expect(findPlayer(h1.host.tree)!.props.autoPlay).toBe(true);
+    h1.host.unmount();
+    mockSettings.autoplay = false;
+    const h2 = await bootDirectPlay();
+    expect(findPlayerAny(h2.host.tree)!.props.autoPlay).toBe(false);
+  });
+});
+
 // ── S407: the track pickers are fed by the REAL playback-info payload ──────
 // The mocked `markerManager.getPlaybackInfo` is the fake wire; every assertion
 // below runs through the real PlayerScreen wiring. The subtitle picker ships

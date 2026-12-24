@@ -22,6 +22,13 @@ export type RootStackParamList = {
     startPosition?: number;
     streamUrl?: string;
     liveTitle?: string;
+    // S-mui-029 (finding mobile-ui-037): the ROOM's playback verdict carried
+    // across a SyncPlay media change. Present only on the group-follow
+    // replace(): true = the party is playing, so the new title starts with
+    // it; false = the party is not, so the mount never autoplays. Absent on
+    // every other entry, where the personal Autoplay setting owns the native
+    // start-immediately prop (M-MOBILE-01).
+    autoPlayStart?: boolean;
   };
   Profiles: undefined;
   AdminDashboard: undefined;

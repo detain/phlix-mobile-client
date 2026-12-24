@@ -32,6 +32,13 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fix — Group media change carries the room's playback state (mobile-ui-037) (phlix-mobile-client__ui::S-mui-029) — 2026-12-24
+
+- `src/screens/PlayerScreen.tsx` — MW-125 made the phone follow the host's title change through `replace()`, but the call carried only the position anchor: the fresh mount started under the PERSONAL Autoplay setting (M-MOBILE-01), so a paused party flashed playing-then-paused on every media change. `handleGroupMediaChange` now also carries `autoPlayStart: group.playbackState === 'playing'` (only the `playing` verdict starts; buffering/stopped/paused hold still and the next command drives the state), and the native `autoPlay` prop reads `autoPlayStart ?? autoplayEnabled` — the param is absent on every non-group entry, where the personal setting holds byte-for-byte.
+- `src/types/navigation.ts` — the additive `autoPlayStart?: boolean` on the `Player` route params, documented as the room's verdict written only by the group-follow replace.
+- `src/screens/__tests__/PlayerScreen.test.tsx` — five pins: paused/playing/buffering rooms carry the right verdict through the `onGroupStateUpdate` handler; a paused-room route mounts with `autoPlay === false` while the personal setting stays ON; with no verdict on the route the prop still follows the setting ON→true / OFF→false.
+- Gates: `npm test` green (233 suites, 3583 passed, 1 skipped), `npm run lint` (0 errors, pre-existing warnings only) and `npm run typecheck` clean.
+
 ### Test — Stable module-level navigation spy behind the global nav mock (mobile-ui-019) (phlix-mobile-client__ui::S-mui-017) — 2026-12-24
 
 - `jest.setup.js` — the global `@react-navigation/native` mock's `useNavigation()` used to build a fresh `{ navigate: jest.fn(), goBack: jest.fn() }` on every call, so no test could observe a navigation call unless it hand-rolled a local module override (the PlayerScreen.test.tsx `mockNavigation` precedent, re-copied by the pollLatch tests): press→navigate laws were silently unassertable repo-wide. The factory now hands out ONE module-stable spy pair per test file (the mock instance is cached for the file lifetime) and an `afterEach` resets its call history between tests. Screens may still override the module locally for call-order introspection — a local `jest.mock` wins.

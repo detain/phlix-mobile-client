@@ -450,7 +450,13 @@ const PlayerScreen: React.FC = () => {
   // src/types/navigation.ts:20-25.
   const route = useRoute<RouteProp<RootStackParamList, 'Player'>>();
   const navigation = useNavigation();
-  const { itemId, startPosition = 0, streamUrl: directStreamUrl, liveTitle } =
+  // S-mui-029 (finding mobile-ui-037): `autoPlayStart` is the ROOM's playback
+  // verdict carried across a SyncPlay media change (the group-follow replace()
+  // below is its only writer). When present it outranks the personal Autoplay
+  // setting for this mount — the party owns playback while a group is live
+  // (M-MOBILE-15 law), and a paused room must not flash playing-then-paused
+  // on its new title. Absent everywhere else: M-MOBILE-01 holds unchanged.
+  const { itemId, startPosition = 0, streamUrl: directStreamUrl, liveTitle, autoPlayStart } =
     route.params;
   // E8: live-stream mode is driven SOLELY by a present `streamUrl` param — the
   // existing itemId playback path is untouched when this is absent.
@@ -1089,7 +1095,13 @@ const PlayerScreen: React.FC = () => {
       // S441: the store speaks SECONDS and the route param speaks SECONDS —
       // the snapshot anchor is already decoded at the service boundary, so it
       // threads through untouched; no re-conversion here.
-      nav.replace?.('Player', { itemId: group.currentMediaId, startPosition: group.playbackPosition });
+      // S-mui-029 (finding mobile-ui-037): the room's PLAYBACK verdict rides
+      // too. Without it the new title mounted under the personal Autoplay
+      // setting and a paused party flashed playing-then-paused on every media
+      // change. Only 'playing' starts the mount; buffering/stopped/paused all
+      // hold still and the next command (or the room echo) drives the state.
+      // One line: the MW-125 source pins key on the call's exact shape.
+      nav.replace?.('Player', { itemId: group.currentMediaId, startPosition: group.playbackPosition, autoPlayStart: group.playbackState === 'playing' });
     };
 
     // The queue snapshot rides the overlay notice rail — mobile has no queue
@@ -2159,7 +2171,11 @@ const PlayerScreen: React.FC = () => {
             // the native player gets a bare URI (no Authorization header). Falls
             // back to the unsigned url for older servers.
             src={streamInfo.stream_url || streamInfo.url}
-            autoPlay={autoplayEnabled}
+            // S-mui-029: on a group-follow mount the ROOM's verdict owns the
+            // start (autoPlayStart rides the replace params); every other
+            // entry leaves autoPlayStart undefined and M-MOBILE-01's personal
+            // Autoplay setting holds byte-for-byte.
+            autoPlay={autoPlayStart ?? autoplayEnabled}
             startPosition={playerStartPosition}
             // S-mobile-once-55 (finding phlix-mobile-once-056): the right-half
             // vertical swipe drives this LIVE prop (1.0 stays the default);
