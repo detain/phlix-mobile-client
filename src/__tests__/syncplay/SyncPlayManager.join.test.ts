@@ -13,8 +13,13 @@
 // an undecoded passthrough lands 42 500, a double decode lands 0.0425 — every
 // assertion below goes red for either mistake.
 
+import * as fs from 'fs';
+import * as path from 'path';
 import apiClient from '../../api/client';
-import {syncPlayManager} from '../../api/SyncPlayManager';
+import {
+  syncPlayManager,
+  LEGACY_PLAINTEXT_PASSWORD_EXIT,
+} from '../../api/SyncPlayManager';
 import {hashGroupPassword} from '../../syncplay/sha256';
 
 jest.mock('../../api/client', () => ({
@@ -125,5 +130,68 @@ describe('SyncPlayManager.joinRoom — S-data-19 gate arms (SPEC §4 password_ha
 
     expect('password_hash' in joinBody()).toBe(false);
     expect('password' in joinBody()).toBe(false);
+  });
+});
+
+// mobile-data-040 (S-mdata-033) — the plaintext arm's VISIBLE EXIT PATH. The
+// flag's docblock always narrated an exit criterion; nothing measured it. Now
+// the default DERIVES from the dated tracking constant LEGACY_PLAINTEXT_
+// PASSWORD_EXIT, whose docblock states the measurable criterion (minimum
+// deployed phlix-server parsing password_hash on the REST rails — server
+// precedent 9d8664a2 cited) and carries a review date. These pins keep the
+// debt greppable: the census token must survive in the source, the constant
+// must stay dated, and the flag must stay a derivation — never a bare
+// literal again.
+describe('SyncPlayManager — LEGACY_PLAINTEXT_PASSWORD_EXIT dated debt pin (mobile-data-040)', () => {
+  const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function lastJoinBody(): Record<string, unknown> {
+    return mockPost.mock.calls[mockPost.mock.calls.length - 1][1] as Record<string, unknown>;
+  }
+
+  it('the compat flag default derives from the constant, not a bare literal', () => {
+    // The singleton's live value must track the constant's measurement —
+    // the bare `= true` literal is gone, so this is the derivation's teeth.
+    expect(syncPlayManager.sendLegacyPlaintextPassword).toBe(
+      !LEGACY_PLAINTEXT_PASSWORD_EXIT.criterionMet,
+    );
+  });
+
+  it('the constant is dated: opened + reviewBy are ISO dates and reviewBy is not before opened', () => {
+    expect(LEGACY_PLAINTEXT_PASSWORD_EXIT.opened).toMatch(ISO_DATE);
+    expect(LEGACY_PLAINTEXT_PASSWORD_EXIT.reviewBy).toMatch(ISO_DATE);
+    expect(
+      Date.parse(LEGACY_PLAINTEXT_PASSWORD_EXIT.reviewBy),
+    ).toBeGreaterThanOrEqual(Date.parse(LEGACY_PLAINTEXT_PASSWORD_EXIT.opened));
+  });
+
+  it('criterion is measured UNMET as of the pin date — plaintext arm still rides (flip criterionMet to retire it)', async () => {
+    expect(LEGACY_PLAINTEXT_PASSWORD_EXIT.criterionMet).toBe(false);
+    // Belt: with the measurement false, gateArms still emits BOTH arms — the
+    // exit path is the constant, and flipping it is the only way out.
+    mockPost.mockResolvedValueOnce(joinedGroup({}));
+
+    await syncPlayManager.joinRoom('g1', 'movie-night');
+
+    const body = lastJoinBody();
+    expect(body.password_hash).toBeDefined();
+    expect(body.password).toBe('movie-night');
+  });
+
+  it('source census: the exit token is greppable and the docblock names the criterion + server precedent', () => {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../../api/SyncPlayManager.ts'),
+      'utf8',
+    );
+    // Census hits: docblock lead-in, export, flag derivation, gateArms note.
+    const hits = src.match(/LEGACY_PLAINTEXT_PASSWORD_EXIT/g) ?? [];
+    expect(hits.length).toBeGreaterThanOrEqual(4);
+    expect(src).toContain('9d8664a2');
+    expect(src).toContain('password_hash');
+    // The flag line itself must stay a derivation, never a bare literal.
+    expect(src).toContain(
+      'sendLegacyPlaintextPassword = !LEGACY_PLAINTEXT_PASSWORD_EXIT.criterionMet;',
+    );
+    expect(src).not.toMatch(/sendLegacyPlaintextPassword = true;/);
   });
 });

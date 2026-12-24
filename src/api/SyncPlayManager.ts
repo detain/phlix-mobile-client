@@ -181,6 +181,49 @@ function mapPlaybackState(raw: RawSyncPlayGroup): SyncPlayPlaybackState {
   };
 }
 
+/**
+ * LEGACY_PLAINTEXT_PASSWORD_EXIT — the dated, greppable exit path for the
+ * plaintext group-password arm (audit mobile-data-040). The compat flag
+ * below already NARRATED an exit criterion; nothing measured it, so the debt
+ * could only grow quieter. This constant is the measurement, with a review
+ * date welded to it. Census token: `LEGACY_PLAINTEXT_PASSWORD_EXIT`.
+ *
+ * MEASURABLE EXIT CRITERION — `criterionMet` flips to true exactly when this
+ * holds, and the plaintext arm then leaves the wire for good: the MINIMUM
+ * DEPLOYED phlix-server parses SPEC §4 `password_hash` on the REST rails
+ * `POST /api/v1/syncplay/groups` and `POST /api/v1/syncplay/groups/{id}/join`,
+ * i.e. `SyncPlayController::createGroup`/`joinGroup` stop reading
+ * `$body['password']` exclusively.
+ *
+ * MEASURED UNMET at pinning time (2026-12-24, phlix-server `7f1be665`): both
+ * REST rails still do `is_string($body['password'] ?? null)` and the string
+ * `password_hash` appears ZERO times in that controller — a hash-only body
+ * today creates a PASSWORDLESS group and refuses every gated join. Cheapest
+ * re-probe: send a hash-only create/join against the OLDEST server still in
+ * the fleet; a gated join that succeeds proves the criterion, a refusal
+ * proves it still holds.
+ *
+ * SERVER PRECEDENT: phlix-server `9d8664a2` (2026-09-29, "close HIGH-1 gate
+ * split-brain") is the model for the leg that is still missing — it taught
+ * the WS lane to prefer `password_hash` (64-hex validated, lower-cased,
+ * compared VERBATIM via `GroupState::verifyPasswordHash`) while its own
+ * commit message records "REST rail unchanged".
+ *
+ * FOLLOW-UP (needs server-side cooperation; out of this step's scope):
+ * replace this manual flip with a negotiated capability signal riding the
+ * create/join envelope. No such field exists today — the envelope is
+ * `{success, group}` and `has_password` is the only gate-related key the
+ * group row carries — so the flag cannot derive from a handshake yet.
+ */
+export const LEGACY_PLAINTEXT_PASSWORD_EXIT = {
+  /** Date this pin was written and the criterion last measured. */
+  opened: '2026-12-24',
+  /** Re-measure the criterion by this date even if nothing looks like it changed. */
+  reviewBy: '2027-06-30',
+  /** The exit criterion above: false = the plaintext arm still has to ship. */
+  criterionMet: false,
+} as const;
+
 class SyncPlayManager {
   /**
    * S-data-19 — REST legacy-plaintext compat flag (SPEC §4 wire debt).
@@ -199,8 +242,16 @@ class SyncPlayManager {
    * the minimum deployed server version parses `password_hash` on these
    * routes — with the flag false, no plaintext password ever leaves the
    * device. The plaintext arm is NEVER sent without the hash.
+   *
+   * mobile-data-040 (S-mdata-033): the default is no longer a bare literal —
+   * it DERIVES from {@link LEGACY_PLAINTEXT_PASSWORD_EXIT}, the dated
+   * tracking constant whose docblock carries the measurable exit criterion
+   * (minimum deployed server parsing `password_hash` on the REST rails —
+   * server precedent `9d8664a2` cited there) and the review date. Retiring
+   * the arm for good means flipping that constant's `criterionMet` once the
+   * criterion measures TRUE, not silently editing this line.
    */
-  sendLegacyPlaintextPassword = true;
+  sendLegacyPlaintextPassword = !LEGACY_PLAINTEXT_PASSWORD_EXIT.criterionMet;
 
   /**
    * Normalize the group gate for the wire. SPEC §4 gate semantics: absent or
@@ -217,6 +268,9 @@ class SyncPlayManager {
    * Build the gate arms for one create/join body: always the SPEC §4
    * `password_hash` digest, plus the legacy plaintext `password` only while
    * {@link sendLegacyPlaintextPassword} is on. `null` gate → no arms.
+   *
+   * Census token for the plaintext leg: LEGACY_PLAINTEXT_PASSWORD_EXIT —
+   * {@link LEGACY_PLAINTEXT_PASSWORD_EXIT} is its dated exit path.
    */
   private gateArms(password: string | undefined): Record<string, string> {
     const gate = this.gateOrNull(password);
