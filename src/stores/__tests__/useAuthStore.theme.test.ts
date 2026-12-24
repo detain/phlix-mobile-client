@@ -35,8 +35,13 @@ jest.mock('../../api/AuthManager', () => ({
 jest.mock('../useSettingsStore');
 
 // S-mobile-once-38: the door under test — a spy, never the real module.
+// S-mdata-022: runSignOutTeardown now also bumps the apply generation
+// through this same handle, so the mock carries that seam too.
 jest.mock('../../api/ThemeManager', () => ({
-  themeManager: { applyEffectiveTheme: jest.fn(async () => undefined) },
+  themeManager: {
+    applyEffectiveTheme: jest.fn(async () => undefined),
+    bumpApplyGeneration: jest.fn(),
+  },
 }));
 
 jest.mock('../../syncplay/SyncPlayService', () => ({
@@ -127,6 +132,18 @@ describe('useAuthStore — theme door wiring (S-mobile-once-38)', () => {
     await useAuthStore.getState().logout();
 
     expect(resetThemeLiveMock).toHaveBeenCalledTimes(1);
+  });
+
+  // S-mdata-022 (finding phlix-mobile-data-019): the teardown must ALSO
+  // invalidate any applyEffectiveTheme leg still mid-flight — the bump is
+  // what makes the manager's generation guard fire on a real sign-out.
+  it('logout bumps the apply generation (stale legs self-drop)', async () => {
+    mockedAuthManager.logout.mockResolvedValue(undefined as never);
+    useAuthStore.setState({ user: mockUser, isAuthenticated: true });
+
+    await useAuthStore.getState().logout();
+
+    expect(mockedTheme.bumpApplyGeneration).toHaveBeenCalledTimes(1);
   });
 
   it('the live reset still fires when the API revoke fails', async () => {

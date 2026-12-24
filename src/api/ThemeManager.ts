@@ -28,6 +28,20 @@ import {
 
 export type { ServerTheme };
 
+/**
+ * S-mdata-022 (finding phlix-mobile-data-019): the apply generation.
+ * applyEffectiveTheme reads across up to two awaits (the settings row, then
+ * the gallery for a plugin id); a sign-out→sign-in landing inside that
+ * window used to let the abandoned leg commit LAST — painting the previous
+ * account's theme over the new one and persisting its stale id into the
+ * device-global serverTheme mirror. runSignOutTeardown bumps this counter
+ * through the module seam useAuthStore already holds (no new import edge,
+ * no store↔api cycle); every apply leg captures it before its first read
+ * and drops its commit when the count moved — the same freshness guard
+ * hubStore's roster fetch runs on `get().session === hydrated`.
+ */
+let applyGeneration = 0;
+
 class ThemeManager {
   /**
    * GET /themes → { themes }. Unwraps the envelope and answers [] on ANY
@@ -65,6 +79,17 @@ class ThemeManager {
   }
 
   /**
+   * S-mdata-022 (finding phlix-mobile-data-019): teardown seam. Called by
+   * runSignOutTeardown (useAuthStore) so an apply leg still mid-flight when a
+   * sign-out lands sees a moved counter at its freshness check and drops its
+   * commit instead of painting the abandoned account over the new session.
+   * Never throws.
+   */
+  bumpApplyGeneration(): void {
+    applyGeneration += 1;
+  }
+
+  /**
    * Apply the effective theme to the live store — the login/boot door
    * (useAuthStore fires this after a verified session). NEVER throws: a
    * failed read (offline, hub, first-run before any PUT) leaves the
@@ -72,12 +97,24 @@ class ThemeManager {
    * no gallery; only a plugin id spends the second round-trip, and a
    * failed gallery degrades to [] — an unknown plugin id then lands the
    * documented Nocturne fallback WITH its disclosure note.
+   * S-mdata-022: the whole leg is generation-guarded — the token is
+   * captured BEFORE the first read and re-checked after the last await, so
+   * a sign-out→sign-in landing mid-window leaves the new session's paint
+   * standing (fire-and-forget callers stay legal; the door self-guards).
    */
   async applyEffectiveTheme(): Promise<void> {
+    const generation = applyGeneration;
     try {
       const themeId = await this.getEffectiveThemeId();
       const gallery =
         themeId !== '' && !isBuiltInThemeId(themeId) ? await this.listThemes() : [];
+      // Freshness check (hubStore roster discipline): the world moved
+      // during the awaits — this leg belongs to an abandoned session, so
+      // drop the setServerThemeState commit and the persisted id mirror
+      // with it. No return value: the caller's fire-and-forget law stands.
+      if (applyGeneration !== generation) {
+        return;
+      }
       const resolved = resolveMobileTheme(themeId, gallery);
       useSettingsStore.getState().setServerThemeState({
         serverTheme: themeId,

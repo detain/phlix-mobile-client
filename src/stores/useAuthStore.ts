@@ -121,6 +121,14 @@ function runSignOutTeardown(): void {
   // LIVE theme paint (the serverTheme id mirror stays — device-global like
   // serverUrl; the next verified boot/login re-applies the new authority).
   useSettingsStore.getState().resetServerThemeLive();
+  // S-mdata-022 (finding phlix-mobile-data-019): and it invalidates any
+  // applyEffectiveTheme leg still mid-flight — without this bump, a slow
+  // settings/gallery read from the OLD session could land after the next
+  // login's apply and paint the previous account's theme over the new one,
+  // poisoning the persisted serverTheme mirror. The bump rides the manager
+  // singleton this module already imports (no new edge); the login doors at
+  // the applyEffectiveTheme call sites above stay untouched.
+  themeManager.bumpApplyGeneration();
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({

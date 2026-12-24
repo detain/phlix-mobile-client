@@ -194,3 +194,65 @@ describe('applyEffectiveTheme — the login door', () => {
     expect(state.serverTheme).toBe('midnight'); // device-global mirror survives
   });
 });
+
+// S-mdata-022 (finding phlix-mobile-data-019): the apply leg's generation
+// guard. The token is captured before the reads and re-checked after the
+// last await; a sign-out (runSignOutTeardown bumps the counter) landing
+// mid-window must leave the NEW session's paint standing even when the
+// stale leg resolves last — and the persisted serverTheme mirror
+// (useSettingsStore saveSettings) must never see the abandoned id.
+describe('applyEffectiveTheme — generation guard (S-mdata-022)', () => {
+  it('a bump mid-flight drops the commit: store untouched, mirror clean', async () => {
+    let releaseRead: (() => void) | undefined;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    users.getSettings.mockImplementationOnce(async () => {
+      await readGate;
+      return { theme: 'nocturne' };
+    });
+    const staleLeg = themeManager.applyEffectiveTheme();
+    themeManager.bumpApplyGeneration(); // the sign-out frame
+    releaseRead?.();
+    await staleLeg;
+    const state = useSettingsStore.getState();
+    expect(state.serverTheme).toBe('');
+    expect(state.themePalette).toBe(colors);
+    expect(state.serverThemeNote).toBeNull();
+  });
+
+  it('sign-out→sign-in mid-window: stale leg landing LAST cannot repaint', async () => {
+    let releaseOld: (() => void) | undefined;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    users.getSettings
+      .mockImplementationOnce(async () => {
+        await oldGate;
+        return { theme: 'midnight' }; // old account, slow read
+      })
+      .mockImplementationOnce(async () => ({ theme: 'daylight' })); // new account, fast
+
+    const oldLeg = themeManager.applyEffectiveTheme();
+    themeManager.bumpApplyGeneration(); // runSignOutTeardown fires
+    await themeManager.applyEffectiveTheme(); // new session paints first
+    releaseOld?.();
+    await oldLeg; // stale leg lands LAST — must be dropped, not committed
+
+    const state = useSettingsStore.getState();
+    expect(state.serverTheme).toBe('daylight');
+    expect(state.themePalette).toEqual(builtInPalette('daylight'));
+    expect(state.serverThemeDark).toBe(false); // daylight: the one light built-in
+    const raw = await AsyncStorage.getItem('phlix_settings');
+    const blob = JSON.parse(raw as string) as Record<string, unknown>;
+    // The persisted mirror carries the NEW id only — never poisoned.
+    expect(blob.serverTheme).toBe('daylight');
+  });
+
+  it('a leg that sees no bump commits normally (guard is opt-out, not opt-in)', async () => {
+    themeManager.bumpApplyGeneration(); // settle the counter first
+    users.getSettings.mockResolvedValue({ theme: 'midnight' });
+    await themeManager.applyEffectiveTheme();
+    expect(useSettingsStore.getState().serverTheme).toBe('midnight');
+  });
+});
