@@ -1368,6 +1368,31 @@ const SettingsScreen: React.FC = () => {
           </View>
         )}
 
+        {/* S-mobile-once-10 (phlix-mobile-once-008): hub member surfaces.
+            The rows live unconditionally like Favorites/WatchHistory above —
+            registeredRoutesGuard pins every navigate() target against the
+            route table; the screens themselves render an honest "sign in to
+            the hub" EmptyState while no hub session exists. */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle} accessibilityRole="header">Hub</Text>
+          <View style={styles.card}>
+            <TouchableOpacity
+              style={styles.settingRow}
+              onPress={() => navigation.navigate('SharedWithMe')}
+            >
+              <Text style={styles.settingLabel}>Shared With Me</Text>
+              <Text style={styles.chevron}>›</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.settingRow}
+              onPress={() => navigation.navigate('Requests')}
+            >
+              <Text style={styles.settingLabel}>Requests</Text>
+              <Text style={styles.chevron}>›</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {/* S-mobile-once-44 (phlix-mobile-once-044): About row — version +
             user-doc links. The version footer below stays the versionSync
             single-source literal; the About screen derives its copy from

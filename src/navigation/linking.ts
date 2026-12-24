@@ -125,6 +125,16 @@ export const PHLIX_LINKING_CONFIG = {
     // auth gate, so a cold unsigned link parks honestly instead of lying
     // with a 404-to-nowhere. registeredRoutesGuard keeps the table honest.
     QuickConnect: 'quick-connect',
+    // S-mobile-once-10 (phlix-mobile-once-008): the hub member surfaces.
+    // SharedWithMe/Requests are param-free (same class as About/
+    // ParentalControls above); AcceptInvite carries its token IN THE PATH —
+    // the windows client mints `phlix://accept-invite/{token}`
+    // (deepLinkValidator.ts KNOWN_HOSTS + the base64url ≤256-char law), so
+    // every required param arrives through the path itself and the mapping
+    // is honest under THE LAW. registeredRoutesGuard keeps the table honest.
+    SharedWithMe: 'shared-with-me',
+    Requests: 'requests',
+    AcceptInvite: 'accept-invite/:token',
   },
 };
 

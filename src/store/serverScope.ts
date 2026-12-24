@@ -24,6 +24,11 @@
 
 import { useCollectionStore } from '../stores/useCollectionStore';
 import { useFavoritesStore } from '../stores/useFavoritesStore';
+// S-mobile-once-10 (phlix-mobile-once-008): the hub member surfaces cache
+// rows addressed to the hub roster / active server, so a server-identity
+// move must drop them in the same frame like every other read cache.
+import { useHubRequestsStore } from '../stores/useHubRequestsStore';
+import { useSharedWithMeStore } from '../stores/useSharedWithMeStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useLiveTvStore } from '../stores/useLiveTvStore';
 import { useMusicStore } from '../stores/useMusicStore';
@@ -65,6 +70,8 @@ export function resetServerScopedState(): void {
   usePhotoStore.getState().reset();
   useLiveTvStore.getState().reset();
   useProfileStore.getState().reset();
+  useSharedWithMeStore.getState().reset();
+  useHubRequestsStore.getState().reset();
 
   // 2. Queued old-server-id mutations that could still fire post-switch.
   useSyncplayStore.getState().discardPendingPlayMedia();

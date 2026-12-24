@@ -49,6 +49,73 @@ export interface HubServer {
   hostname: string;
 }
 
+/**
+ * S-mobile-once-10 (phlix-mobile-once-008): one `incoming` row of the hub's
+ * `GET /api/v1/me/shares` — a library another hub member granted to this
+ * account. Mirrors phlix-hub SharedLibraryDto::toPayload() (snake_case wire,
+ * camelCase here). The identity fields are the parse's fail-loud half; the
+ * labels degraded per row (MW-022/w05L3 law, same shape as {@link HubServer}).
+ */
+export interface HubSharedLibrary {
+  shareId: string;
+  serverId: string;
+  /**
+   * tunnel-033 wire note: `''` is the hub's ALL-LIBRARIES sentinel — a
+   * wildcard grant, never an identifier. The screen renders the wildcard
+   * copy for it and must not re-validate it as a UUID.
+   */
+  libraryId: string;
+  /** '' when the hub row carries no owner display name (nothing invented). */
+  ownerName: string;
+  /** Falls back to the row's serverId when the hub names none. */
+  serverName: string;
+  /** '' when the hub row carries no library label (see {@link HubSharedLibrary.libraryId}). */
+  libraryName: string;
+  /** Hub convention string ('read' default); the client renders, never gates. */
+  permissionLevel: string;
+  /** null when the hub row carries no count (the UI renders a placeholder). */
+  itemCount: number | null;
+  /** UNIX seconds; null = never expires. */
+  expiresAt: number | null;
+  /**
+   * The hub's liveness trio collapsed to a tri-state: only the hub's own
+   * named states pass, anything else reads `unknown` — never a lie about an
+   * unchecked cast (same posture as the two-state server `status` above).
+   */
+  serverLiveness: 'online' | 'offline' | 'unknown';
+}
+
+/**
+ * S-mobile-once-10: the share row a successful invite redeem answers
+ * (`LibraryShare::toPayload()` — the 201 body of
+ * `POST /api/v1/me/invite-links/{token}/redeem`).
+ */
+export interface HubRedeemedShare {
+  shareId: string;
+  serverId: string;
+  /** '' = the all-libraries sentinel (tunnel-033), never an identifier. */
+  libraryId: string;
+  libraryName: string;
+  permissionLevel: string;
+}
+
+/**
+ * S-mobile-once-10: one row of the hub's media-request queue
+ * (`RequestManager::hydrateRequest` shape, the `requests[]` body of
+ * `GET /api/v1/admin/requests`).
+ */
+export interface HubMediaRequest {
+  id: string;
+  /** '' when the hub row carries no title (label degradation, not an error). */
+  title: string;
+  /** 'movie' | 'series' on the hub wire; anything else passes through ''. */
+  type: string;
+  /** The hub's own hydration defaults a missing status to 'pending'. */
+  status: string;
+  season: number | null;
+  episode: number | null;
+}
+
 interface SignInResponse {
   access_token?: unknown;
   refresh_token?: unknown;
@@ -146,6 +213,80 @@ function parseHubServer(row: unknown): HubServer {
     version: degradeLabelString(record.version, ''),
     status: record.status === 'online' ? 'online' : 'offline',
     hostname: firstCandidate ?? '',
+  };
+}
+
+/** Nullable integer read — mirrors the hub's RowMap::nullableIntFromNumeric. */
+function nullableWireInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function requireWireObject(row: unknown, context: string): Record<string, unknown> {
+  if (typeof row !== 'object' || row === null) {
+    throw new Error(`${context} is not an object — cannot parse a row from junk`);
+  }
+  return row as Record<string, unknown>;
+}
+
+/**
+ * S-mobile-once-10: parse one `incoming` row of `GET /api/v1/me/shares`
+ * (SharedLibraryDto::toPayload()). Identity (share_id, server_id) fails loud;
+ * labels degrade per row. `library_id` is NOT an identity field here: the
+ * hub's own wire note makes `''` a legal wildcard grant (tunnel-033), so a
+ * stricter client parse would sink every all-libraries row.
+ */
+function parseSharedLibrary(row: unknown): HubSharedLibrary {
+  const record = requireWireObject(row, 'Hub shared-library row');
+  const shareId = requireWireString(record.share_id, 'share_id', 'Hub shared-library row');
+  const serverId = requireWireString(record.server_id, 'server_id', 'Hub shared-library row');
+  const livenessRaw = record.server_liveness;
+  return {
+    shareId,
+    serverId,
+    libraryId: typeof record.library_id === 'string' ? record.library_id : '',
+    ownerName: degradeLabelString(record.owner_name, ''),
+    serverName: degradeLabelString(record.server_name, serverId),
+    libraryName: degradeLabelString(record.library_name, ''),
+    permissionLevel: degradeLabelString(record.permission_level, 'read'),
+    itemCount: nullableWireInt(record.library_item_count),
+    expiresAt: nullableWireInt(record.expires_at),
+    serverLiveness:
+      livenessRaw === 'online' || livenessRaw === 'offline' ? livenessRaw : 'unknown',
+  };
+}
+
+/**
+ * S-mobile-once-10: parse the 201 body of a redeem (LibraryShare::toPayload()).
+ * Same boundary law as {@link parseSharedLibrary}.
+ */
+function parseRedeemedShare(data: unknown): HubRedeemedShare {
+  const record = requireWireObject(data, 'Hub invite-redeem response');
+  const shareId = requireWireString(record.id, 'id', 'Hub invite-redeem response');
+  const serverId = requireWireString(record.server_id, 'server_id', 'Hub invite-redeem response');
+  return {
+    shareId,
+    serverId,
+    libraryId: typeof record.library_id === 'string' ? record.library_id : '',
+    libraryName: degradeLabelString(record.library_name, ''),
+    permissionLevel: degradeLabelString(record.permission_level, 'read'),
+  };
+}
+
+/**
+ * S-mobile-once-10: parse one request-queue row (RequestManager hydrate
+ * shape). Identity (id) fails loud; everything the queue renders is a label
+ * and degrades per row.
+ */
+function parseMediaRequest(row: unknown): HubMediaRequest {
+  const record = requireWireObject(row, 'Hub request-queue row');
+  const id = requireWireString(record.id, 'id', 'Hub request-queue row');
+  return {
+    id,
+    title: degradeLabelString(record.title, ''),
+    type: typeof record.type === 'string' ? record.type : '',
+    status: degradeLabelString(record.status, 'pending'),
+    season: nullableWireInt(record.season),
+    episode: nullableWireInt(record.episode),
   };
 }
 
@@ -363,6 +504,144 @@ export class HubAuthService {
     }
 
     return servers.map(parseHubServer);
+  }
+
+  // ── S-mobile-once-10 (phlix-mobile-once-008): hub member surfaces ────────
+  //
+  // The rails below speak the HUB's own /api/v1 surface with the hub session
+  // bearer — the same law as {@link listServers}: the shares roster
+  // (`/api/v1/me/shares`, phlix-hub Application.php LibraryShare group), the
+  // invite redeem leg (`/api/v1/me/invite-links/{token}/redeem`) and the
+  // media-request queue (`/api/v1/admin/requests`, whose approve/deny arms
+  // are admin-gated hub-side). They are deliberately NOT media-server
+  // routes: src/api/test/routeManifest.gate.test.ts excludes this file as
+  // hub-addressed and re-proves every literal here is absent from the
+  // vendored SERVER manifest.
+  //
+  // Boundary law (MW-022, the parseHubServer shape): identity fields fail
+  // loud, label fields degrade PER ROW — one cosmetic anomaly must never
+  // sink the member's whole list.
+
+  /**
+   * `GET /api/v1/me/shares` → the `incoming` arm: libraries other hub
+   * members have granted to this account. Mirrors the hub's
+   * SharedLibraryDto::toPayload() (snake_case wire, camelCase here).
+   */
+  async listSharedWithMe(hubUrl: string, session: HubSession): Promise<HubSharedLibrary[]> {
+    const normalizedUrl = this.normalizeHubUrl(hubUrl);
+
+    const response = await this.client.get<{ incoming?: unknown }>(
+      `${normalizedUrl}/api/v1/me/shares`,
+      {
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+      }
+    );
+
+    const incoming = response.data?.incoming;
+    if (!Array.isArray(incoming)) {
+      throw new Error('Hub shares response carried no `incoming` array');
+    }
+
+    return incoming.map(parseSharedLibrary);
+  }
+
+  /**
+   * `POST /api/v1/me/invite-links/{token}/redeem` — accept an invite minted
+   * elsewhere (the windows client's `phlix://accept-invite/{token}` link
+   * lands here). THE TOKEN IS A ONE-TIME SECRET: it rides the path (encoded
+   * exactly like the relay-token mint encodes its server id) and is never
+   * logged, stored, or re-minted by this client. A successful redeem answers
+   * 201 with the created LibraryShare row; every refusal (expired,
+   * exhausted, already-shared, quota) rides the hub's `{error, code}`
+   * member-error frame and surfaces through `apiErrorMessage` upstream.
+   */
+  async redeemInviteLink(
+    hubUrl: string,
+    session: HubSession,
+    token: string
+  ): Promise<HubRedeemedShare> {
+    const normalizedUrl = this.normalizeHubUrl(hubUrl);
+
+    const response = await this.client.post<unknown>(
+      `${normalizedUrl}/api/v1/me/invite-links/${encodeURIComponent(token)}/redeem`,
+      {},
+      {
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+      }
+    );
+
+    return parseRedeemedShare(response.data);
+  }
+
+  /**
+   * `GET /api/v1/admin/requests?status=pending` — the hub's media-request
+   * queue. The approve/deny legs this screen exists to offer are
+   * admin-surface-only hub-side (RequestController), so the LIST is the
+   * matching admin arm; a member who is not a hub admin receives the hub's
+   * honest 403 frame (the client never invents a local permission claim —
+   * the hub session envelope carries no is_admin field to check).
+   */
+  async listPendingRequests(hubUrl: string, session: HubSession): Promise<HubMediaRequest[]> {
+    const normalizedUrl = this.normalizeHubUrl(hubUrl);
+
+    const response = await this.client.get<{ requests?: unknown }>(
+      `${normalizedUrl}/api/v1/admin/requests?status=pending`,
+      {
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+      }
+    );
+
+    const requests = response.data?.requests;
+    if (!Array.isArray(requests)) {
+      throw new Error('Hub request-queue response carried no `requests` array');
+    }
+
+    return requests.map(parseMediaRequest);
+  }
+
+  /** `POST /api/v1/admin/requests/{id}/approve` — approve one request. */
+  async approveRequest(hubUrl: string, session: HubSession, requestId: string): Promise<void> {
+    const normalizedUrl = this.normalizeHubUrl(hubUrl);
+
+    await this.client.post(
+      `${normalizedUrl}/api/v1/admin/requests/${encodeURIComponent(requestId)}/approve`,
+      {},
+      {
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+      }
+    );
+  }
+
+  /**
+   * `POST /api/v1/admin/requests/{id}/deny` — deny one request. The hub
+   * reads `reason` from the body and defaults it to `''` (an optional
+   * sentence, never a required field), so an omitted argument sends ''.
+   */
+  async denyRequest(
+    hubUrl: string,
+    session: HubSession,
+    requestId: string,
+    reason = ''
+  ): Promise<void> {
+    const normalizedUrl = this.normalizeHubUrl(hubUrl);
+
+    await this.client.post(
+      `${normalizedUrl}/api/v1/admin/requests/${encodeURIComponent(requestId)}/deny`,
+      { reason },
+      {
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+      }
+    );
   }
 
   /**

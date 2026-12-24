@@ -690,6 +690,44 @@ const RootNavigator = () => {
                 headerTintColor: '#fff',
               }}
             />
+            {/* S-mobile-once-10 (phlix-mobile-once-008): the hub member
+                surfaces — SharedWithMe roster, the media-request queue, and
+                the AcceptInvite deep-link landing. Lazy registration per the
+                MOB-17 law; the linking table, Settings rows, and
+                registeredRoutesGuard all reference the same names. All three
+                live on the AUTHENTICATED stack: their rails speak with the
+                hub session bearer, so a cold unsigned link parks on the
+                deep-link gate and replays after sign-in, honestly. */}
+            <Stack.Screen
+              name="SharedWithMe"
+              getComponent={() => require('../screens/SharedWithMeScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Shared With Me',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
+            <Stack.Screen
+              name="Requests"
+              getComponent={() => require('../screens/RequestsScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Requests',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
+            <Stack.Screen
+              name="AcceptInvite"
+              getComponent={() => require('../screens/AcceptInviteScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Accept Invite',
+                headerStyle: { backgroundColor: '#1a1a2e' },
+                headerTintColor: '#fff',
+              }}
+            />
             <Stack.Screen
               name="Cast"
               getComponent={() => require('../screens/CastScreen').default}

@@ -129,8 +129,24 @@ describe('deep-link resolution through the PRODUCTION config', () => {
     ['phlix://livetv/recordings', 'LiveTvRecordings'],
     ['phlix://profiles', 'Profiles'],
     ['phlix://passkeys', 'Passkeys'],
+    // S-mobile-once-10 (phlix-mobile-once-008): the hub member surfaces.
+    ['phlix://shared-with-me', 'SharedWithMe'],
+    ['phlix://requests', 'Requests'],
   ] as const)('%s → %s', (url, expectedLeaf) => {
     expect(resolve(url)?.name).toBe(expectedLeaf);
+  });
+
+  // S-mobile-once-10 (phlix-mobile-once-008): the windows client mints
+  // `phlix://accept-invite/{token}` (deepLinkValidator.ts KNOWN_HOSTS +
+  // the base64url ≤256-char law) and the seat's acceptance names it: the
+  // link must land on a REAL AcceptInvite screen with the token arriving
+  // through the PATH (linking law: only map routes that exist — and map a
+  // param-required route only when the path carries every param).
+  it('phlix://accept-invite/{token} lands on AcceptInvite with the token param', () => {
+    expect(resolve('phlix://accept-invite/abc86DEF_x.~-1')).toEqual({
+      name: 'AcceptInvite',
+      params: { token: 'abc86DEF_x.~-1' },
+    });
   });
 
   it('carries param routes: collection/:collectionId, album/:albumName', () => {

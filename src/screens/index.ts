@@ -38,3 +38,7 @@ export { default as FavoritesScreen } from './FavoritesScreen';
 export { default as PasskeysScreen } from './PasskeysScreen';
 export { default as RecommendationsScreen } from './RecommendationsScreen';
 export { default as WatchHistoryScreen } from './WatchHistoryScreen';
+// S-mobile-once-10 (phlix-mobile-once-008): hub member surfaces.
+export { default as SharedWithMeScreen } from './SharedWithMeScreen';
+export { default as RequestsScreen } from './RequestsScreen';
+export { default as AcceptInviteScreen } from './AcceptInviteScreen';

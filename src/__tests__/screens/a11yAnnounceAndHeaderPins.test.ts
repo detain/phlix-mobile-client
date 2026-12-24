@@ -187,7 +187,11 @@ describe('S-ui-16 / ui-053 — section titles are exposed as headers', () => {
     // law held and only the census grew. Measured attribution at red: the
     // other four swept files are unchanged 09ff29e->tip (6/4/2/2), and
     // SettingsScreen alone grew 13 to 14.
-    expect(seen).toBe(28);
+    // S-mobile-once-10: rotates 28 to 29 for the 'Hub' section title (the
+    // SharedWithMe/Requests rows) joining SettingsScreen's swept family,
+    // landed WITH the header role — measured-red attribution, the per-file
+    // unmapped==0 arms pass unchanged.
+    expect(seen).toBe(29);
   });
 
   it('the MusicScreen artist header and MediaDetailScreen chapter label expose the header role', () => {

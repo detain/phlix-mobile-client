@@ -79,6 +79,18 @@ export type RootStackParamList = {
   // signed-in session. Param-free — the pairing state is server truth,
   // never nav payload.
   QuickConnect: undefined;
+  // S-mobile-once-10 (phlix-mobile-once-008). Hub member surfaces.
+  // SharedWithMe lists `GET /api/v1/me/shares` incoming grants through the
+  // hub session; Requests is the hub media-request queue (approve/deny).
+  // Both param-free — the lists are hub truth, never nav payload.
+  SharedWithMe: undefined;
+  Requests: undefined;
+  // AcceptInvite is the landing route for the windows client's
+  // `phlix://accept-invite/{token}` deep link (deepLinkValidator.ts mint
+  // grammar). The token arrives through the PATH — the only required param
+  // that can (linking.ts THE LAW) — and is a one-time secret: it rides the
+  // redeem leg and is never logged or stored by this client.
+  AcceptInvite: { token: string };
   Cast: {
     mediaItemId: string;
     streamUrl: string;
