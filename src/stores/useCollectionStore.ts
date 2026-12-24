@@ -220,5 +220,7 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
     }
   },
 
-  reset: () => set({ ...initialState }),
+  // S-mdata-026: fresh rails per reset — the module-level seed arrays must
+  // never be handed out again (syncplayStore.ts law).
+  reset: () => set({ ...initialState, collections: [], currentItems: [] }),
 }));

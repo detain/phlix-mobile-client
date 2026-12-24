@@ -95,5 +95,10 @@ export const usePlayerStore = create<PlayerState>((set) => ({
   setCurrentAudioTrackId: (trackId) => set({ currentAudioTrackId: trackId }),
   setCurrentQuality: (quality) => set({ currentQuality: quality }),
   setError: (error) => set({ error }),
-  reset: () => set(initialState),
+  // S-mdata-026: the track rails are module-level array seeds (:71/:73), so
+  // handing `initialState` over wholesale gave every session the SAME
+  // `subtitleTracks`/`audioTracks` objects — one consumer's in-place sort
+  // bled into the next. Spread with fresh literals per the syncplayStore.ts
+  // law; the wholesale-replace setters above stay untouched.
+  reset: () => set({ ...initialState, subtitleTracks: [], audioTracks: [] }),
 }));

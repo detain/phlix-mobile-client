@@ -108,6 +108,8 @@ export const useWatchHistoryStore = create<WatchHistoryState>((set, get) => ({
     // Arm the disarm BEFORE the sweep: any loadHistory still awaiting the
     // wire captured the previous epoch and must not write back (S-mdata-021).
     resetEpoch += 1;
-    set({ ...initialState });
+    // S-mdata-026: fresh rail per reset — the module-level seed array must
+    // never be handed out again (syncplayStore.ts law).
+    set({ ...initialState, items: [] });
   },
 }));

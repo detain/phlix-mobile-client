@@ -179,6 +179,9 @@ export const useSearchStore = create<SearchState>((set, get) => ({
 
   reset: () => {
     requestSeq += 1; // orphan any in-flight request
-    set({ ...initialState, filters: {} });
+    // S-mdata-026: the filters override predates this law; the results rail
+    // also needs a fresh literal — the module-level seed must never be
+    // handed out again (syncplayStore.ts law).
+    set({ ...initialState, filters: {}, results: [] });
   },
 }));

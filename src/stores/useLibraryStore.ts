@@ -95,5 +95,18 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   setError: (error) => set({ error }),
   setFilters: (filters) => set({ filters }),
   clearSearch: () => set({ searchResults: [], searchQuery: '' }),
-  reset: () => set({ ...initialState }),
+  // S-mdata-026: the spread copies the seed SLOTS, not the seed CONTENTS —
+  // every array/object field would still be the one module-level reference.
+  // Re-allocate each of them so a reset hands out fresh state (syncplayStore
+  // law); the setters keep replacing wholesale.
+  reset: () =>
+    set({
+      ...initialState,
+      libraries: [],
+      libraryItems: {},
+      recentlyAdded: [],
+      continueWatching: [],
+      searchResults: [],
+      filters: {},
+    }),
 }));

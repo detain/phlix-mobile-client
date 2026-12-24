@@ -69,5 +69,7 @@ export const useSharedWithMeStore = create<SharedWithMeState>((set, get) => ({
     }
   },
 
-  reset: () => set({ ...initialState }),
+  // S-mdata-026: fresh rail per reset — the module-level seed array must
+  // never be handed out again (syncplayStore.ts law).
+  reset: () => set({ ...initialState, shares: [] }),
 }));

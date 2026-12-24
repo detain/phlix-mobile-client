@@ -165,7 +165,9 @@ export const useQueueStore = create<QueueState>((set, get) => ({
 
   setQueue: (tracks, startIndex, source = null) => {
     if (tracks.length === 0) {
-      set({ ...initialState });
+      // S-mdata-026: fresh rail per wipe — the module-level seed array must
+      // never be handed out again (syncplayStore.ts law).
+      set({ ...initialState, tracks: [] });
       return;
     }
     // The modes are USER state — shuffle/repeat survive a re-tap into the
@@ -180,7 +182,8 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     });
   },
 
-  clear: () => set({ ...initialState }),
+  // S-mdata-026: fresh rail per clear (syncplayStore.ts law).
+  clear: () => set({ ...initialState, tracks: [] }),
 
   ownsItem: (itemId) => get().tracks.some((track) => track.id === itemId),
 
