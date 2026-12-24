@@ -270,6 +270,32 @@ canonical bundler-pinned form — see Prerequisites) and commit the refreshed
 
 ## Prerequisites
 
+### Supported Devices (OS floors)
+
+Phlix Mobile runs on **iOS 15.1 or later** and **Android 7.0 (API level 24)
+or later**. The floors are set by the build itself:
+`IPHONEOS_DEPLOYMENT_TARGET = 15.1` in
+`ios/PhlixMobile.xcodeproj/project.pbxproj` (the same floor React Native
+0.88's `min_ios_version_supported` pins), and `minSdkVersion = 24` in
+`android/build.gradle`.
+
+- **Excluded devices:** iPhones older than the iPhone 6s (the 5s / 6 / 6 Plus
+  generation and earlier) and iPads older than the iPad Air 2 / iPad mini 4 /
+  5th-generation line — anything that cannot update to iOS 15.1 — and any
+  phone or tablet capped below Android 7.0, i.e. devices that shipped with
+  Android 6.0 (Marshmallow) or older. Passkeys additionally require iOS 15+
+  or Android with Credential Manager and a configured screen lock (see
+  Features above), so excluded devices lose that sign-in path too.
+- **Fallback route:** users on an excluded device can still watch their
+  library — open the **Phlix web portal in the device's browser** (the
+  server's web UI runs in any current mobile Chrome or Safari) and, where
+  the browser offers it, **Add to Home Screen / Install** to keep it one tap
+  away like an app (the PWA route).
+
+<!-- S-monce-050: these same sentences are the canonical source for the
+     App Store / Google Play listing description (support-text requirement);
+     publishing decisions stay owner-gated per docs/PRIVACY.md M34. -->
+
 Before you begin, ensure you have the following installed:
 
 ### Common Requirements
@@ -737,6 +763,11 @@ depends on it.
 - Delete node_modules and reinstall
 
 ## Support
+
+Phlix Mobile supports **iOS 15.1+** and **Android 7.0 (API 24)+**; see
+**Prerequisites → Supported Devices (OS floors)** above for the excluded
+device classes and the browser / Add-to-Home-Screen (PWA) fallback route for
+users on an older phone or tablet.
 
 For issues and feature requests, please open an issue on the GitHub repository.
 
