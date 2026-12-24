@@ -188,6 +188,13 @@ jest.mock('../../stores/useSettingsStore', () => {
     // useSettingsStore.ts:115) — the playback-notification lane reads it via
     // getState() at event time; the notification describe flips it per case.
     enableNotifications: true,
+    // S-mobile-once-22: the REAL store defaults are 'en'/'en' — the mock
+    // starts BLANK ('' = never chosen, seedTrackForLanguage refuses a blank
+    // preference) so every pre-existing suite keeps asserting today's
+    // Off/native-default fallback; the S-monce-022 describe flips them
+    // deliberately, like the autoPlayNextEpisode law above.
+    defaultSubtitleLanguage: '',
+    defaultAudioLanguage: '',
     setDefaultQuality: jest.fn(),
   };
   // Real zustand hooks carry .getState too (the screen's ended-arm reads the
@@ -352,6 +359,8 @@ const mockSettings = (jest.requireMock('../../stores/useSettingsStore') as any).
   autoplay: boolean;
   autoPlayNextEpisode: boolean;
   enableNotifications: boolean;
+  defaultSubtitleLanguage: string;
+  defaultAudioLanguage: string;
   setDefaultQuality: jest.Mock;
 };
 const mockPlayerStore = (jest.requireMock('../../stores/usePlayerStore') as any).__state as {
@@ -629,6 +638,10 @@ beforeEach(() => {
   // M-MOBILE-01: restore the honest default so a flipped sibling test cannot
   // leak an OFF state into the suites whose finders key on autoPlay === true.
   mockSettings.autoplay = true;
+  // S-mobile-once-22: restore the never-chosen defaults — a leaked language
+  // would silently seed every sibling suite's track picks.
+  mockSettings.defaultSubtitleLanguage = '';
+  mockSettings.defaultAudioLanguage = '';
   // jest.clearAllMocks() keeps implementations; the autoplay wire fakes MUST
   // start each test blank (a leaked mockResolvedValue would fake a "next").
   mockLibrary.getMediaItem.mockReset();
@@ -1172,6 +1185,110 @@ describe('PlayerScreen — S407 track pickers fed by playback-info', () => {
     );
     // Audio rail: playback-info is its ONLY feeder — it arrives regardless.
     expect(mockPlayerStore.audioTracks).toEqual(GOLDEN_AUDIO_TRACKS);
+    h.host.unmount();
+  });
+});
+
+// ── S-monce-022: the stored default languages SEED the picks ────────────────
+// Finding phlix-mobile-once-023: SettingsScreen persisted
+// preferred_audio_language / preferred_subtitle_language (mirrored into
+// useSettingsStore.defaultAudioLanguage / defaultSubtitleLanguage) and no
+// playback code ever read them. These legs drive the REAL PlayerScreen
+// wiring through the same fake transport as the S407 suite above — a
+// language-matching payload in, the seeded pick out — and pin the fallback
+// law: a preference matching nothing leaves today's Off/default untouched.
+describe('PlayerScreen — S-mobile-once-22 track seeding from stored defaults', () => {
+  async function bootWithPrefs(subtitlePref: string, audioPref: string) {
+    mockSettings.defaultSubtitleLanguage = subtitlePref;
+    mockSettings.defaultAudioLanguage = audioPref;
+    mockMarkerManager.getPlaybackInfo.mockResolvedValue(GOLDEN_PLAYBACK_INFO);
+    const h = mount();
+    h.render();
+    await flush();
+    h.rerender();
+    return h;
+  }
+
+  const openRail = (h: ReturnType<typeof mount>, label: string): void => {
+    const button = findButton(h.host.tree, label);
+    expect(button).not.toBeNull();
+    (button!.props.onPress as () => void)();
+    h.rerender();
+  };
+
+  // GOLDEN rails: subtitles 'eng' (ss-1) + 'spa' (ss-2); audio 'en' (as-1,
+  // not default) + 'en' (as-2, server-promoted default). The picker codes
+  // are 639-1, the rails are 639-2 — a seed that only compares raw strings
+  // passes nothing here, which is the theater the finding indicts.
+  it('a stored subtitle default matching a rail row seeds the pick — observable on the native subtitleUrl prop', async () => {
+    const h = await bootWithPrefs('es', '');
+    // spa row wins the alias fold (es → spa), and the observable arm is the
+    // absolutized signed URL of THAT row.
+    expect(mockPlayerStore.currentSubtitleTrackId).toBe('ss-2');
+    expect(findPlayer(h.host.tree)!.props.subtitleUrl).toBe(
+      `https://srv.test${GOLDEN_SUBTITLE_TRACKS[1].url}`,
+    );
+    h.host.unmount();
+  });
+
+  it('a stored audio default matching a rail row seeds the pick (replaces the server-default row)', async () => {
+    const h = await bootWithPrefs('', 'en');
+    // First match in wire order wins deterministically.
+    expect(mockPlayerStore.currentAudioTrackId).toBe('as-1');
+    h.host.unmount();
+  });
+
+  it('a preference matching NOTHING falls back exactly as before (Off / server default)', async () => {
+    const h = await bootWithPrefs('zzz', 'qqq');
+    expect(mockPlayerStore.currentSubtitleTrackId).toBeNull();
+    expect(mockPlayerStore.currentAudioTrackId).toBeNull();
+    expect(findPlayer(h.host.tree)!.props.subtitleUrl).toBe('');
+    h.host.unmount();
+  });
+
+  it('a never-chosen preference (blank) seeds NOTHING — the pre-existing suites keep the old behavior', async () => {
+    const h = await bootWithPrefs('', '');
+    expect(mockPlayerStore.currentSubtitleTrackId).toBeNull();
+    expect(mockPlayerStore.currentAudioTrackId).toBeNull();
+    h.host.unmount();
+  });
+
+  it('a user pick after the seed is honored, not re-seeded over', async () => {
+    const h = await bootWithPrefs('es', '');
+    expect(mockPlayerStore.currentSubtitleTrackId).toBe('ss-2'); // seeded
+    openRail(h, 'Subtitles');
+    const modal = findRailModal(h.host.tree, SubtitleTrackList);
+    (modal!.props.onSelect as (id: string | null) => void)('ss-1');
+    h.rerender();
+    expect(mockPlayerStore.currentSubtitleTrackId).toBe('ss-1');
+    // And turning subtitles OFF mid-title stays OFF: the seed is a load-time
+    // default, never a leash.
+    (modal!.props.onSelect as (id: string | null) => void)(null);
+    h.rerender();
+    expect(mockPlayerStore.currentSubtitleTrackId).toBeNull();
+    h.host.unmount();
+  });
+
+  it('the transcode synth rail seeds from the stored default too', async () => {
+    mockSettings.defaultSubtitleLanguage = 'es';
+    mockTranscodeManager.prepare.mockReturnValue({
+      promise: Promise.resolve({
+        ...LADDER,
+        subtitles: [
+          { language: 'en', url: 'https://cdn.example/sub_en.vtt?sig=x' },
+          { language: 'spa', url: 'https://cdn.example/sub_es.vtt?sig=y' },
+        ],
+      }),
+      cancel: jest.fn(),
+    });
+    const h = await bootWithPrefs('es', '');
+    await triggerTranscode(h);
+    // The synth rail replaced the wire rows; the seed follows it: tx-1 (spa).
+    expect(mockPlayerStore.subtitleTracks).toHaveLength(2);
+    expect(mockPlayerStore.currentSubtitleTrackId).toBe('tx-1');
+    expect(findPlayer(h.host.tree)!.props.subtitleUrl).toBe(
+      'https://cdn.example/sub_es.vtt?sig=y',
+    );
     h.host.unmount();
   });
 });

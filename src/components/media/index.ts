@@ -18,6 +18,7 @@ export {
   default as DownloadOptionsSheet,
   buildQualityChoices,
   buildSubtitleChoices,
+  seedSubtitleChoiceForLanguage,
   defaultDownloadOptions,
   ORIGINAL_QUALITY,
   NO_SUBTITLE,

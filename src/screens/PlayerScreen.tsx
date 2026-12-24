@@ -104,6 +104,10 @@ import { resolveNextEpisodeId } from '../utils/autoplayNextEpisode';
 // sibling-track walk is the no-queue fallback on the /music rail.
 import { useQueueStore } from '../stores/useQueueStore';
 import { resolveNextTrackId } from '../utils/albumTrackWalk';
+// S-mobile-once-22 (finding phlix-mobile-once-023): the stored default
+// audio/subtitle languages seed the track picks — pure matcher shared with
+// the download sheet (same idiom as the pure sibling components/player/quality.ts).
+import { seedTrackForLanguage } from '../utils/trackLanguage';
 import {
   memberJoinedNotice,
   memberLeftNotice,
@@ -707,6 +711,80 @@ const PlayerScreen: React.FC = () => {
   const setSelectedAudioTrackId = usePlayerStore((state) => state.setCurrentAudioTrackId);
   const [showAudioPicker, setShowAudioPicker] = useState(false);
 
+  // ── S-mobile-once-22 (finding phlix-mobile-once-023): the stored default
+  // languages are now READ. SettingsScreen persisted them (mirroring the
+  // server's preferred_audio_language/preferred_subtitle_language) and no
+  // playback code consumed them — pure theater. The rails above seed from
+  // them the moment they land without a user choice (see loadMarkers and the
+  // effect below); a non-matching preference falls back exactly as before
+  // (subtitle Off, audio on the server-promoted default row).
+  const defaultSubtitleLanguage = useSettingsStore(
+    (state) => state.defaultSubtitleLanguage,
+  );
+  const defaultAudioLanguage = useSettingsStore(
+    (state) => state.defaultAudioLanguage,
+  );
+  // The language pair already seeded for THESE rails. The rail setters hand
+  // out fresh arrays on every load, so the token resets with each load; while
+  // it matches the current pair, the seeding effect runs at most once per
+  // (rails, language) state — a deliberate user pick (or an explicit Off)
+  // inside one load is never silently re-seeded over.
+  const seededLanguagesRef = useRef<[string, string] | null>(null);
+  // Mirror of selectedAudioTrackId for the 'ready' re-arm — the same
+  // callback-law idiom as playbackRateRef/currentPositionRef above: the
+  // audio switch rides the command channel on the player INSTANCE, so a
+  // recreation must re-dispatch the CURRENT pick, not a closed-over one.
+  const selectedAudioTrackIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedAudioTrackIdRef.current = selectedAudioTrackId;
+  }, [selectedAudioTrackId]);
+
+  // Belt for the seeding law: loadMarkers applies the seed synchronously
+  // with its rail write, so the normal playback-info path never needs this
+  // effect (the token is already spent); it covers any rails state that
+  // arrives without its own seed (e.g. rails present before the screen
+  // mounted around them) and a settings change landing mid-load.
+  useEffect(() => {
+    const pair: [string, string] = [defaultSubtitleLanguage, defaultAudioLanguage];
+    if (
+      seededLanguagesRef.current !== null &&
+      seededLanguagesRef.current[0] === pair[0] &&
+      seededLanguagesRef.current[1] === pair[1]
+    ) {
+      return;
+    }
+    if (subtitleTracksState.length > 0 && selectedSubtitleId === null) {
+      const seeded = seedTrackForLanguage(subtitleTracksState, pair[0]);
+      if (seeded) {
+        setSelectedSubtitleId(seeded.id);
+      }
+    }
+    // 'no user choice yet' for audio is Off (null) or the server's own
+    // promoted-default row — the pre-existing behavior a seed may replace.
+    const audioOnServerDefault =
+      selectedAudioTrackId === null ||
+      audioTracksState.find((t) => t.id === selectedAudioTrackId)?.default === true;
+    if (audioTracksState.length > 0 && audioOnServerDefault) {
+      const seeded = seedTrackForLanguage(audioTracksState, pair[1]);
+      if (seeded) {
+        setSelectedAudioTrackId(seeded.id);
+        // Same command-channel law as the loadMarkers seed — the store write
+        // alone would be the theater this finding indicts.
+        dispatchPlayerCommand(playerRef, 'setAudioTrack', [seeded.index]);
+      }
+    }
+    seededLanguagesRef.current = pair;
+  }, [
+    subtitleTracksState,
+    audioTracksState,
+    selectedSubtitleId,
+    selectedAudioTrackId,
+    defaultSubtitleLanguage,
+    defaultAudioLanguage,
+    setSelectedSubtitleId,
+    setSelectedAudioTrackId,
+  ]);
+
   const controlsOpacity = useRef(new Animated.Value(1)).current;
   const hideControlsTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   // S-ui-36 (phlix-mobile-ui-057): generation token for the chrome fade —
@@ -1174,6 +1252,10 @@ const PlayerScreen: React.FC = () => {
       setAudioTracks([]);
       setSelectedSubtitleId(null);
       setSelectedAudioTrackId(null);
+      // S-mobile-once-22: a fresh load re-opens the seeding window — the new
+      // rails get seeded by loadMarkers (or by the effect, if a rail write
+      // ever lands without its own seed).
+      seededLanguagesRef.current = null;
       // G3: a fresh load has no ladder yet (only a transcode job produces one).
       setQualityVariants([]);
       setQualityMasterUrl('');
@@ -1309,6 +1391,40 @@ const PlayerScreen: React.FC = () => {
       if (!transcodeAttempted.current) {
         setSubtitleTracks(info.subtitle_tracks);
       }
+      // S-mobile-once-22: seed the picks from the stored defaults in the
+      // SAME breath as the rail write (no intermediate render can observe
+      // rails without their seed). The playback-info wire carries no
+      // per-item user choice, so "no choice yet" is the null Off state
+      // loadPlaybackInfo just installed; a preference matching no row
+      // leaves it untouched (seedTrackForLanguage returns null).
+      if (!transcodeAttempted.current) {
+        const seededSubtitle = seedTrackForLanguage(
+          info.subtitle_tracks,
+          useSettingsStore.getState().defaultSubtitleLanguage,
+        );
+        if (seededSubtitle) {
+          setSelectedSubtitleId(seededSubtitle.id);
+        }
+      }
+      const seededAudio = seedTrackForLanguage(
+        info.audio_tracks,
+        useSettingsStore.getState().defaultAudioLanguage,
+      );
+      if (seededAudio) {
+        setSelectedAudioTrackId(seededAudio.id);
+        // The store pick is only half the cure: the audio switch rides the
+        // command channel (picker law), so the seed dispatches it too. The
+        // ordinal join is the wire `index`, never the uuid `id` — same law
+        // as the picker call-site. If the player is not mounted yet this
+        // no-ops and the 'ready' re-arm above applies it.
+        dispatchPlayerCommand(playerRef, 'setAudioTrack', [seededAudio.index]);
+      }
+      // The token is spent for this (rails, language) state whether or not a
+      // row matched — the effect must not re-litigate a load it did not seed.
+      seededLanguagesRef.current = [
+        useSettingsStore.getState().defaultSubtitleLanguage,
+        useSettingsStore.getState().defaultAudioLanguage,
+      ];
     } catch {
       setIntroMarker(null);
       setOutroMarker(null);
@@ -1405,7 +1521,18 @@ const PlayerScreen: React.FC = () => {
         url: s.url,
       }));
       setSubtitleTracks(tracks);
-      setSelectedSubtitleId(null);
+      // S-mobile-once-22: the transcode synth rail seeds from the stored
+      // default exactly like the playback-info rail — a matching VTT row is
+      // picked, no match keeps today's Off (null).
+      const seededTranscode = seedTrackForLanguage(
+        tracks,
+        useSettingsStore.getState().defaultSubtitleLanguage,
+      );
+      setSelectedSubtitleId(seededTranscode ? seededTranscode.id : null);
+      seededLanguagesRef.current = [
+        useSettingsStore.getState().defaultSubtitleLanguage,
+        useSettingsStore.getState().defaultAudioLanguage,
+      ];
     } catch (err) {
       // P5-S5: Check for access-schedule / stream-limit errors first.
       const accessError = detectAccessStreamError(err);
@@ -1756,6 +1883,19 @@ const PlayerScreen: React.FC = () => {
             playbackRateRef.current,
           ]);
         }
+        // S-mobile-once-22: same instance law as the rate arm above — the
+        // audio switch lives on the player instance, so a seeded or user-
+        // picked track is re-dispatched on every ready. Resolved against
+        // the CURRENT rail by id (the picker's ordinal join, never the
+        // uuid-blind path); an id that no longer resolves dispatches nothing
+        // rather than selecting a stale ordinal.
+        const rearmTrackId = selectedAudioTrackIdRef.current;
+        if (rearmTrackId !== null) {
+          const rearmTrack = audioTracksState.find((t) => t.id === rearmTrackId);
+          if (rearmTrack) {
+            dispatchPlayerCommand(playerRef, 'setAudioTrack', [rearmTrack.index]);
+          }
+        }
         break;
       case 'play':
         setIsPlaying(true);
@@ -1821,7 +1961,7 @@ const PlayerScreen: React.FC = () => {
       // screen does not.
       publishPosition(ct);
     }
-  }, [isLiveStream, itemId, playerSetDuration, playerSetIsPlaying, playerSetIsBuffering, maybeAutoplayNextEpisode, updatePlaybackNotification, dismissPlaybackNotification, publishPosition]);
+  }, [isLiveStream, itemId, playerSetDuration, playerSetIsPlaying, playerSetIsBuffering, maybeAutoplayNextEpisode, updatePlaybackNotification, dismissPlaybackNotification, publishPosition, audioTracksState]);
 
   const handleProgress = useCallback((event: NativeSyntheticEvent<{ currentTime: number; duration: number }>) => {
     const { currentTime: ct, duration: dur } = event.nativeEvent;
@@ -2495,6 +2635,10 @@ const PlayerScreen: React.FC = () => {
           tracks={subtitleTracksState}
           selected={selectedSubtitleId}
           onSelect={(trackId) => {
+            // S-mobile-once-22: an explicit pick (a row, or the Off row) is
+            // a user choice — spend the seeding token for the current
+            // (rails, language) state so the effect cannot re-seed over it.
+            seededLanguagesRef.current = [defaultSubtitleLanguage, defaultAudioLanguage];
             setSelectedSubtitleId(trackId);
           }}
           onClose={() => setShowSubtitlePicker(false)}
@@ -2522,6 +2666,10 @@ const PlayerScreen: React.FC = () => {
             if (!track) {
               return;
             }
+            // S-mobile-once-22: an explicit pick (a row, or Off) is a user
+            // choice — spend the seeding token for the current (rails,
+            // language) state so the effect cannot re-seed over it.
+            seededLanguagesRef.current = [defaultSubtitleLanguage, defaultAudioLanguage];
             dispatchPlayerCommand(playerRef, 'setAudioTrack', [track.index]);
             setSelectedAudioTrackId(trackId);
           }}

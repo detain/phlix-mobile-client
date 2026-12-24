@@ -27,6 +27,12 @@
 // and pass them through; the component performs no fetching, keeping it
 // testable through the repo's controlled hook host (no React renderer
 // exists in this repo — see AddToCollectionSheet.test.tsx's rationale).
+// One deliberate exception to data-in (S-mobile-once-22, finding
+// phlix-mobile-once-023): the sheet reads `defaultSubtitleLanguage` from
+// useSettingsStore to seed the subtitle pick. No production caller renders
+// this sheet yet, and a prop nobody passes would keep the stored default
+// exactly the theater the finding indicts — the seed lives HERE so the
+// first caller gets it for free.
 
 import React, { useEffect, useState } from 'react';
 import {
@@ -39,6 +45,11 @@ import {
 } from 'react-native';
 import type { Rendition, SubtitleTrack } from '../../types/playback';
 import type { DownloadOptions } from '../../store/downloadStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
+// S-mobile-once-22 (finding phlix-mobile-once-023): the stored default
+// subtitle language now seeds this sheet's pick too — the same matcher the
+// player rails seed with, so the two surfaces can never disagree.
+import { languageMatches } from '../../utils/trackLanguage';
 import ModalSheet from '../ui/ModalSheet';
 
 /** The source-passthrough rung — 'Original'. The server's ladder carries it
@@ -82,18 +93,89 @@ export function buildQualityChoices(ladder?: readonly Rendition[] | null): Downl
  * Subtitle rows: 'None' always leads; playback-info rows follow in wire
  * order, labeled by the server's curated `label`, falling back to the BCP-47
  * `language` then the raw id.
+ *
+ * S-mobile-once-22: with a `preferredLanguage` (the stored default subtitle
+ * language) whose rows exist on the rail, the matching rows are PROMOTED to
+ * the front of the track block — the user's language sits under the finger
+ * instead of buried in wire order. 'None' still leads and the pick still
+ * defaults to None; a preference matching nothing (or absent) leaves the
+ * wire order untouched. The seed law matches the player rails exactly.
  */
-export function buildSubtitleChoices(tracks?: readonly SubtitleTrack[] | null): DownloadChoice[] {
+export function buildSubtitleChoices(
+  tracks?: readonly SubtitleTrack[] | null,
+  preferredLanguage?: string | null,
+): DownloadChoice[] {
   const choices: DownloadChoice[] = [{ id: NO_SUBTITLE, label: 'None' }];
-  for (const track of tracks ?? []) {
+  for (const track of orderTracksByPreferredLanguage(tracks, preferredLanguage)) {
     choices.push({ id: track.id, label: track.label || track.language || track.id });
   }
   return choices;
 }
 
-/** The defaults an open sheet starts on — Original + None. */
-export function defaultDownloadOptions(): DownloadOptions {
-  return { quality: ORIGINAL_QUALITY, subtitleTrackId: NO_SUBTITLE };
+/**
+ * Re-exported seed predicate for the sheet's initial pick: the id of the
+ * FIRST rail row matching the stored default language, or `NO_SUBTITLE`
+ * when the preference is absent/blank or matches nothing — 'None' remains
+ * today's honest default either way (the finding's fallback clause).
+ */
+export function seedSubtitleChoiceForLanguage(
+  tracks?: readonly SubtitleTrack[] | null,
+  preferredLanguage?: string | null,
+): string | null {
+  if (
+    typeof preferredLanguage !== 'string' ||
+    preferredLanguage.trim() === '' ||
+    !Array.isArray(tracks)
+  ) {
+    return NO_SUBTITLE;
+  }
+  return (
+    tracks.find((track) => languageMatches(preferredLanguage, track.language))?.id ??
+    NO_SUBTITLE
+  );
+}
+
+/** Matching rows first (wire order preserved inside the group), then every
+ * other row untouched. See `buildSubtitleChoices` for the law. */
+function orderTracksByPreferredLanguage(
+  tracks: readonly SubtitleTrack[] | null | undefined,
+  preferredLanguage: string | null | undefined,
+): readonly SubtitleTrack[] {
+  const rows = tracks ?? [];
+  if (
+    typeof preferredLanguage !== 'string' ||
+    preferredLanguage.trim() === '' ||
+    rows.length === 0
+  ) {
+    return rows;
+  }
+  const preferred = rows.filter((track) =>
+    languageMatches(preferredLanguage, track.language),
+  );
+  if (preferred.length === 0) {
+    return rows;
+  }
+  const rest = rows.filter(
+    (track) => !languageMatches(preferredLanguage, track.language),
+  );
+  return [...preferred, ...rest];
+}
+
+/** The defaults an open sheet starts on — Original + the stored default
+ * subtitle language's row (None when it matches nothing; S-mobile-once-22).
+ * The two optional args keep the old no-arg shape honest: no rails or no
+ * preference ⇒ Original + None, exactly as before. */
+export function defaultDownloadOptions(
+  subtitleTracks?: readonly SubtitleTrack[] | null,
+  preferredSubtitleLanguage?: string | null,
+): DownloadOptions {
+  return {
+    quality: ORIGINAL_QUALITY,
+    subtitleTrackId: seedSubtitleChoiceForLanguage(
+      subtitleTracks,
+      preferredSubtitleLanguage,
+    ),
+  };
 }
 
 export interface DownloadOptionsSheetProps {
@@ -118,19 +200,28 @@ const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
 }) => {
   const [quality, setQuality] = useState<string>(ORIGINAL_QUALITY);
   const [subtitleTrackId, setSubtitleTrackId] = useState<string | null>(NO_SUBTITLE);
+  // S-mobile-once-22: the stored default subtitle language seeds the pick on
+  // every open (same matcher as the player rails); no match ⇒ None, as
+  // today. Read at open time only — a mid-sheet settings change must not
+  // yank a choice out from under a half-open sheet.
+  const defaultSubtitleLanguage = useSettingsStore(
+    (state) => state.defaultSubtitleLanguage,
+  );
 
-  // Opening is a fresh session: the selection resets to Original + None so a
-  // cancelled sheet can never leak last time's picks into the next item.
+  // Opening is a fresh session: the selection resets to Original + the
+  // seeded subtitle pick so a cancelled sheet can never leak last time's
+  // picks into the next item.
   useEffect(() => {
     if (!visible) {
       return;
     }
     setQuality(ORIGINAL_QUALITY);
-    setSubtitleTrackId(NO_SUBTITLE);
+    setSubtitleTrackId(seedSubtitleChoiceForLanguage(subtitleTracks, defaultSubtitleLanguage));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on `visible` on purpose: the reset is the OPEN transition, and re-running it when the rails or settings shift mid-sheet would overwrite the user's live picks.
   }, [visible]);
 
   const qualityChoices = buildQualityChoices(ladder);
-  const subtitleChoices = buildSubtitleChoices(subtitleTracks);
+  const subtitleChoices = buildSubtitleChoices(subtitleTracks, defaultSubtitleLanguage);
 
   const handleConfirm = () => {
     onConfirm({ quality, subtitleTrackId });

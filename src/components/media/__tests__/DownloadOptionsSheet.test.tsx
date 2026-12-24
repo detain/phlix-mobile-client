@@ -124,6 +124,20 @@ jest.mock('react', () => {
   };
 });
 
+// S-mobile-once-22: the sheet now reads the stored default subtitle language
+// from the settings store (see the header docblock — the deliberate
+// exception to data-in). Same zustand-hook fake as PlayerScreen.test.tsx: a
+// selector-applied hook over a MUTABLE state the tests flip per case. Blank
+// default = never chosen, so every pre-existing leg keeps asserting the
+// Original + None open it always did.
+jest.mock('../../../stores/useSettingsStore', () => {
+  const state = { defaultSubtitleLanguage: '' };
+  const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
+    getState: () => state,
+  });
+  return { __state: state, useSettingsStore: hook };
+});
+
 // ── wire fixtures (contracts playback.d.ts shapes, all required fields) ───
 import type { Rendition, SubtitleTrack } from '../../../types/playback';
 
@@ -158,10 +172,14 @@ const baseSubtitleTrack = (over: Partial<SubtitleTrack>): SubtitleTrack => ({
 import DownloadOptionsSheet, {
   buildQualityChoices,
   buildSubtitleChoices,
+  seedSubtitleChoiceForLanguage,
   defaultDownloadOptions,
   ORIGINAL_QUALITY,
   NO_SUBTITLE,
 } from '../DownloadOptionsSheet';
+
+const mockSettings = (jest.requireMock('../../../stores/useSettingsStore') as any)
+  .__state as { defaultSubtitleLanguage: string };
 
 // ── tree walkers (AddToCollectionSheet.test.tsx vocabulary) ───────────────
 type El = { type: unknown; props: Record<string, unknown> };
@@ -234,6 +252,9 @@ const renderSheet = (
 describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // S-mobile-once-22: clearAllMocks never resets a plain field — a leaked
+    // language would silently seed every sibling leg's open/reset.
+    mockSettings.defaultSubtitleLanguage = '';
   });
 
   describe('buildQualityChoices', () => {
@@ -280,6 +301,123 @@ describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
 
   it('defaultDownloadOptions is Original + None', () => {
     expect(defaultDownloadOptions()).toEqual({ quality: 'original', subtitleTrackId: null });
+  });
+
+  // ── S-mobile-once-22 (finding phlix-mobile-once-023): the stored default
+  // subtitle language seeds this sheet, with the SAME matcher the player
+  // rails use (the wire rows are 639-2 'eng'/'spa'; the picker writes 639-1
+  // 'en'/'es' — a raw compare would keep the setting theater). ────────────
+  describe('language seeding (S-mobile-once-22)', () => {
+    const seedRows = [
+      baseSubtitleTrack({ id: 's-1', label: 'English (CC)', language: 'eng' }),
+      baseSubtitleTrack({ id: 's-2', label: 'Español', language: 'spa' }),
+      baseSubtitleTrack({ id: 's-3', label: 'Japanese', language: 'jpn' }),
+    ];
+
+    it('seedSubtitleChoiceForLanguage picks the first matching row, folding 639-2 aliases', () => {
+      expect(seedSubtitleChoiceForLanguage(seedRows, 'es')).toBe('s-2');
+      expect(seedSubtitleChoiceForLanguage(seedRows, 'ja')).toBe('s-3');
+      expect(seedSubtitleChoiceForLanguage(seedRows, 'en')).toBe('s-1');
+    });
+
+    it('no match / blank preference / missing rails fall back to None', () => {
+      expect(seedSubtitleChoiceForLanguage(seedRows, 'zzz')).toBe(NO_SUBTITLE);
+      expect(seedSubtitleChoiceForLanguage(seedRows, '')).toBe(NO_SUBTITLE);
+      expect(seedSubtitleChoiceForLanguage(seedRows, null)).toBe(NO_SUBTITLE);
+      expect(seedSubtitleChoiceForLanguage(null, 'en')).toBe(NO_SUBTITLE);
+    });
+
+    it('buildSubtitleChoices promotes matching rows under the leading None, preserving wire order', () => {
+      const choices = buildSubtitleChoices(seedRows, 'en');
+      expect(choices.map((c) => c.id)).toEqual([null, 's-1', 's-2', 's-3']);
+      // 'spa' matches s-2 only — it leads the track block after None.
+      expect(buildSubtitleChoices(seedRows, 'es').map((c) => c.id)).toEqual([
+        null,
+        's-2',
+        's-1',
+        's-3',
+      ]);
+      // A preference matching nothing leaves the order untouched.
+      expect(buildSubtitleChoices(seedRows, 'zzz').map((c) => c.id)).toEqual([
+        null,
+        's-1',
+        's-2',
+        's-3',
+      ]);
+    });
+
+    it('defaultDownloadOptions carries the seeded pick when rails and preference match', () => {
+      expect(defaultDownloadOptions(seedRows, 'es')).toEqual({
+        quality: ORIGINAL_QUALITY,
+        subtitleTrackId: 's-2',
+      });
+      expect(defaultDownloadOptions(seedRows, 'zzz').subtitleTrackId).toBeNull();
+    });
+
+    it('the sheet OPENS on the seeded row (store read), not on None', () => {
+      mockSettings.defaultSubtitleLanguage = 'es';
+      const host = new HookHost();
+      renderSheet(host, {
+        itemName: 'Cowboy Bebop',
+        ladder: [],
+        subtitleTracks: seedRows,
+        onCancel: jest.fn(),
+        onConfirm: jest.fn(),
+      });
+      // The open effect's seed write lands on the next commit — same
+      // re-render-after-effect law the re-open test above uses.
+      const tree = host.rerender();
+      expect(isRowSelected(rowFor(tree, 'subtitle', 's-2'))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(false);
+      // Confirm without a touch carries the SEEDED pick — the setting is
+      // actually applied, the cure the finding demanded.
+      const onConfirm = jest.fn();
+      const h2 = new HookHost();
+      renderSheet(h2, {
+        itemName: 'Cowboy Bebop',
+        ladder: [],
+        subtitleTracks: seedRows,
+        onCancel: jest.fn(),
+        onConfirm,
+      });
+      const t2 = h2.rerender();
+      press(confirmButton(t2));
+      expect(onConfirm).toHaveBeenCalledWith({ quality: 'original', subtitleTrackId: 's-2' });
+    });
+
+    it('a user override inside the sheet stands (None included) and a re-open re-seeds', () => {
+      mockSettings.defaultSubtitleLanguage = 'es';
+      const host = new HookHost();
+      let tree = renderSheet(host, {
+        itemName: 'Item',
+        ladder: [],
+        subtitleTracks: seedRows,
+        onCancel: jest.fn(),
+        onConfirm: jest.fn(),
+      });
+      // Override the seed with the explicit None row.
+      press(rowFor(tree, 'subtitle', null));
+      tree = host.rerender();
+      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'subtitle', 's-2'))).toBe(false);
+      // Re-open: fresh session, re-seeded from the stored default.
+      renderSheet(host, {
+        itemName: 'Item',
+        ladder: [],
+        subtitleTracks: seedRows,
+        onCancel: jest.fn(),
+        onConfirm: jest.fn(),
+      }, false);
+      tree = renderSheet(host, {
+        itemName: 'Item',
+        ladder: [],
+        subtitleTracks: seedRows,
+        onCancel: jest.fn(),
+        onConfirm: jest.fn(),
+      }, true);
+      tree = host.rerender();
+      expect(isRowSelected(rowFor(tree, 'subtitle', 's-2'))).toBe(true);
+    });
   });
 
   describe('sheet flow (hook host)', () => {
