@@ -7,11 +7,14 @@
 
 // src/api/TranscodeManager.ts
 /* eslint-disable no-void -- `void` marks intentional fire-and-forget polling promises */
+import { AppState } from 'react-native';
 import apiClient from './client';
+import { isTranscodeStatusValue } from '../types/playback';
 import type {
   Rendition,
   TranscodeJob,
   TranscodeStatus,
+  TranscodeStatusValue,
   TranscodeSubtitle,
 } from '../types/playback';
 
@@ -43,7 +46,17 @@ export interface PrepareResult {
 export interface PrepareHandle {
   /** Resolves with the ready HLS master URL + subtitles; rejects on failure/timeout/cancel. */
   promise: Promise<PrepareResult>;
-  /** Stop polling (e.g. on screen unmount). Rejects the promise if still pending. */
+  /**
+   * Stop polling (e.g. on screen unmount).
+   *
+   * mobile-data-041 contract note: cancel() REJECTS a still-pending promise
+   * by contract (`Transcode preparation cancelled`) — it does not silently
+   * settle it. The CALLER owns the catch: await `handle.promise` inside a
+   * try/catch (or attach a `.catch()` before calling `cancel()`) and treat
+   * that rejection as the expected unmount outcome, never an error to
+   * surface. A fire-and-forget `void handle.promise` at a call site is an
+   * unhandled-rejection bug AT THE CALL SITE, not in the manager.
+   */
   cancel: () => void;
 }
 
@@ -90,6 +103,9 @@ class TranscodeManager {
     let jobId = '';
     let timer: ReturnType<typeof setTimeout> | null = null;
     let rejectOuter: ((reason: Error) => void) | null = null;
+    // mobile-data-041: the AppState 'change' subscription the ladder keeps for
+    // the lifetime of the promise; removed on every settle path below.
+    let unsubscribeResume: (() => void) | null = null;
     // The ladder can arrive on the start response and/or any status poll; keep
     // the most recent non-empty list so the resolved result always carries it.
     let lastVariants: Rendition[] = [];
@@ -106,13 +122,44 @@ class TranscodeManager {
 
     const promise = new Promise<PrepareResult>((resolve, reject) => {
       rejectOuter = reject;
-      const deadline = Date.now() + maxWaitMs;
+      // Wall-clock bound on FOREGROUND waiting only — see the AppState
+      // rebasing below (mobile-data-041).
+      let deadline = Date.now() + maxWaitMs;
+      // The most recent master URL seen (start response or any poll); the
+      // resume leg needs it outside the recursion, so it lives at this scope.
+      let lastMasterUrl = '';
+
+      const settle = (): void => {
+        clearTimer();
+        if (unsubscribeResume) {
+          unsubscribeResume();
+          unsubscribeResume = null;
+        }
+      };
+
+      // mobile-data-033: the wire is untrusted at RUNTIME — the narrowed
+      // `TranscodeStatusValue` union types known statuses, this gate rejects
+      // at the FIRST unrecognized one, naming it, instead of letting the
+      // ladder poll a renamed or garbage status silently to the deadline.
+      // The verbatim string is copied onto `status_raw` (a separate field, so
+      // the union never re-widens to `| string`) before the value is narrowed.
+      const gateStatus = <T extends { status: unknown; status_raw?: string }>(
+        reply: T,
+      ): T & { status: TranscodeStatusValue; status_raw: string } => {
+        const raw = typeof reply.status === 'string' ? reply.status : String(reply.status);
+        if (!isTranscodeStatusValue(raw)) {
+          throw new Error(
+            `Unrecognized transcode status from server: '${raw}'`,
+          );
+        }
+        return { ...reply, status: raw, status_raw: raw };
+      };
 
       const finishReady = (
         masterUrl: string,
         subtitles: TranscodeSubtitle[],
       ): void => {
-        clearTimer();
+        settle();
         if (!masterUrl) {
           reject(new Error('Transcode ready but no master URL was returned'));
           return;
@@ -127,12 +174,12 @@ class TranscodeManager {
         }
       };
 
-      const poll = async (lastMasterUrl: string): Promise<void> => {
+      const poll = async (): Promise<void> => {
         if (cancelled) {
           return;
         }
         try {
-          const status = await this.getStatus(jobId);
+          const status = gateStatus(await this.getStatus(jobId));
           if (cancelled) {
             return;
           }
@@ -140,7 +187,7 @@ class TranscodeManager {
           opts.onProgress?.(status.progress);
 
           if (status.status === 'failed') {
-            clearTimer();
+            settle();
             reject(new Error('Transcode failed'));
             return;
           }
@@ -149,18 +196,51 @@ class TranscodeManager {
             return;
           }
           if (Date.now() >= deadline) {
-            clearTimer();
+            settle();
             reject(new Error('Transcode timed out while preparing playback'));
             return;
           }
           timer = setTimeout(() => {
-            void poll(lastMasterUrl);
+            void poll();
           }, pollIntervalMs);
         } catch (err) {
-          clearTimer();
+          settle();
           reject(err instanceof Error ? err : new Error('Transcode status check failed'));
         }
       };
+
+      // mobile-data-041: a backgrounded iOS app freezes the JS context — the
+      // setTimeout chain stops while the wall clock keeps running, so a job
+      // the server finished while we slept used to hit `Date.now() >=
+      // deadline` on the first post-resume check and time out a COMPLETED
+      // transcode. The ladder therefore subscribes to AppState: 'background'
+      // disarms the tick and marks the suspension; 'active' rebases the
+      // deadline by the suspended span (only foreground time counts against
+      // maxWaitMs) and takes ONE immediate status leg before any further
+      // deadline math runs — the ready job short-circuits on that leg.
+      // 'inactive' is deliberately NOT a trigger (App.tsx's heartbeat law,
+      // same as useAppActiveInterval).
+      let suspendedAt: number | null = null;
+      const resumeSub = AppState.addEventListener('change', (state) => {
+        if (cancelled) {
+          return;
+        }
+        if (state === 'background') {
+          if (suspendedAt === null) {
+            suspendedAt = Date.now();
+          }
+          clearTimer();
+        } else if (state === 'active' && suspendedAt !== null) {
+          deadline += Date.now() - suspendedAt;
+          suspendedAt = null;
+          // Immediate leg, replacing any timer the in-flight poll re-armed.
+          clearTimer();
+          if (jobId !== '') {
+            void poll();
+          }
+        }
+      });
+      unsubscribeResume = resumeSub.remove;
 
       // Kick off: start the job, then poll. A reused/already-ready job
       // short-circuits, and so does one whose start response already reports
@@ -168,13 +248,15 @@ class TranscodeManager {
       // field keeps the poll path (current servers never send it at start).
       void (async () => {
         try {
-          const job = await this.startTranscode(itemId, opts.profile);
+          const job = gateStatus(await this.startTranscode(itemId, opts.profile));
           if (cancelled) {
             return;
           }
           jobId = job.job_id;
+          lastMasterUrl = job.master_url;
           rememberVariants(job.variants);
           if (job.status === 'failed') {
+            settle();
             reject(new Error('Transcode failed'));
             return;
           }
@@ -182,8 +264,9 @@ class TranscodeManager {
             finishReady(job.master_url, job.subtitles);
             return;
           }
-          void poll(job.master_url);
+          void poll();
         } catch (err) {
+          settle();
           reject(err instanceof Error ? err : new Error('Failed to start transcode'));
         }
       })();
@@ -194,6 +277,10 @@ class TranscodeManager {
       cancel: () => {
         cancelled = true;
         clearTimer();
+        if (unsubscribeResume) {
+          unsubscribeResume();
+          unsubscribeResume = null;
+        }
         rejectOuter?.(new Error('Transcode preparation cancelled'));
       },
     };

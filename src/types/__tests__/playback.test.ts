@@ -21,7 +21,12 @@ import type {
   Rendition,
   TranscodeJob,
   TranscodeStatus,
+  TranscodeStatusValue,
   PlaybackSession,
+} from '../playback';
+import {
+  KNOWN_TRANSCODE_STATUS_VALUES,
+  isTranscodeStatusValue,
 } from '../playback';
 
 /**
@@ -509,6 +514,92 @@ describe('playback types', () => {
       expect(assertExact<Exact<HasKey<TranscodeJob, 'master_url'>, true>>(true)).toBe(true);
       expect(assertExact<Exact<HasKey<TranscodeStatus, 'master_url'>, true>>(true)).toBe(true);
       expect(assertExact<Exact<HasKey<Rendition, 'dash_url'>, false>>(true)).toBe(true);
+    });
+  });
+
+  describe('TranscodeStatusValue (mobile-data-033)', () => {
+    it('is a CLOSED literal union — no `| string` erasure', () => {
+      // The historical `| string` arm collapsed the union to `string`, so a
+      // renamed server vocabulary was type-visible as an ordinary value and
+      // the ladder polled it silently. `string extends Union` is the direct
+      // probe of that erasure; the unknown-status arms below are its
+      // behavioral face.
+      expect(
+        assertExact<Exact<string extends TranscodeStatusValue ? true : false, false>>(true),
+      ).toBe(true);
+      // `status` on both transcode shapes stays the narrowed union (not
+      // widened to `string`, not optionalised).
+      expect(
+        assertExact<Exact<TranscodeJob['status'], TranscodeStatusValue>>(true),
+      ).toBe(true);
+      expect(
+        assertExact<Exact<TranscodeStatus['status'], TranscodeStatusValue>>(true),
+      ).toBe(true);
+    });
+
+    it('admits the wire vocabulary and rejects unknown statuses at the type level', () => {
+      // Known members (the server's readable DB vocabulary plus the client's
+      // historical in-flight/ready aliases) assign; anything else is a tsc
+      // error. These are compile-time arms: `tsc --noEmit` is the gate.
+      const known: TranscodeStatusValue[] = [
+        'encoding',
+        'ready',
+        'running',
+        'completed',
+        'failed',
+        'cancelled',
+      ];
+      expect(known).toHaveLength(6);
+
+      // An unknown status is NOT assignable to the union — the ternary form
+      // keeps this a type-level check (a bare assignment would be the tsc
+      // error we are pinning, which the file cannot contain).
+      expect(
+        assertExact<Exact<'in_progress' extends TranscodeStatusValue ? true : false, false>>(true),
+      ).toBe(true);
+      expect(
+        assertExact<Exact<'not_found' extends TranscodeStatusValue ? true : false, false>>(true),
+      ).toBe(true);
+    });
+
+    it('keeps unknown server input VISIBLE via status_raw, not via a widened union', () => {
+      // The raw-field escape hatch (acceptance law): both shapes carry an
+      // optional `status_raw: string` — the verbatim wire string the ladder
+      // gate copies before narrowing. `Exact<…, string | undefined>` pins
+      // both halves: the key exists, and it is the WIDE string (it must
+      // survive garbage the union rejects), not a re-declared union member.
+      expect(assertExact<Exact<HasKey<TranscodeJob, 'status_raw'>, true>>(true)).toBe(true);
+      expect(assertExact<Exact<HasKey<TranscodeStatus, 'status_raw'>, true>>(true)).toBe(true);
+      expect(
+        assertExact<Exact<TranscodeJob['status_raw'], string | undefined>>(true),
+      ).toBe(true);
+      expect(
+        assertExact<Exact<TranscodeStatus['status_raw'], string | undefined>>(true),
+      ).toBe(true);
+    });
+
+    it('runtime guard agrees with the union: known passes, garbage fails', () => {
+      // jest strips types, so the runtime face of the same law is pinned here.
+      expect(isTranscodeStatusValue('running')).toBe(true);
+      expect(isTranscodeStatusValue('completed')).toBe(true);
+      expect(isTranscodeStatusValue('encoding')).toBe(true);
+      expect(isTranscodeStatusValue('in_progress')).toBe(false);
+      expect(isTranscodeStatusValue('')).toBe(false);
+      expect(isTranscodeStatusValue(42)).toBe(false);
+      expect(isTranscodeStatusValue(null)).toBe(false);
+      // The exported list and the guard can never drift apart silently:
+      // every listed member passes, and the list has no non-member.
+      for (const value of KNOWN_TRANSCODE_STATUS_VALUES) {
+        expect(isTranscodeStatusValue(value)).toBe(true);
+      }
+      expect(KNOWN_TRANSCODE_STATUS_VALUES).toEqual([
+        'encoding',
+        'ready',
+        'running',
+        'completed',
+        'failed',
+        'cancelled',
+      ]);
     });
   });
 

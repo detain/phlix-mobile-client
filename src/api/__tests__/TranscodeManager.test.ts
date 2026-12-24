@@ -17,6 +17,48 @@ jest.mock('../client', () => ({
   setActiveSessionId: jest.fn(),
 }));
 
+// mobile-data-041: an observable fake AppState, same file-local law as
+// src/__tests__/utils/useAppActiveInterval.test.ts — __emitAppState() mutates
+// currentState and fires every captured 'change' listener, exactly like the
+// platform. The global jest.setup.js react-native mock (requireActual) is
+// deliberately replaced here, NOT extended: the ladder only ever touches
+// AppState, and `../client` is mocked above, so nothing else in this file's
+// module graph reads the RN surface.
+type AppStateHandler = (status: string) => void;
+
+interface FakeRn {
+  AppState: {
+    currentState: string;
+    addEventListener: (
+      type: string,
+      handler: AppStateHandler,
+    ) => { remove: () => void };
+  };
+  __listeners: Set<AppStateHandler>;
+}
+
+jest.mock('react-native', () => {
+  const listeners = new Set<AppStateHandler>();
+  const AppState = {
+    currentState: 'active',
+    addEventListener: (_type: string, handler: AppStateHandler) => {
+      listeners.add(handler);
+      return { remove: () => listeners.delete(handler) };
+    },
+  };
+  return { AppState, __listeners: listeners };
+});
+
+const RN = jest.requireMock('react-native') as unknown as FakeRn;
+
+/** Drive the platform transition: mutate currentState, fire every listener. */
+function __emitAppState(status: string): void {
+  RN.AppState.currentState = status;
+  for (const handler of Array.from(RN.__listeners)) {
+    handler(status);
+  }
+}
+
 const mockedClient = apiClient as jest.Mocked<typeof apiClient>;
 
 // NOTE: `dash_url` is `string | null` on the wire and ALWAYS present (server
@@ -65,6 +107,8 @@ const makeVariant = (id: string, over: Partial<Record<string, unknown>> = {}) =>
 describe('TranscodeManager', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    RN.AppState.currentState = 'active';
+    RN.__listeners.clear();
   });
 
   it('startTranscode POSTs /media/{id}/transcode with NO body and no profile param', async () => {
@@ -226,6 +270,81 @@ describe('TranscodeManager', () => {
       await jest.advanceTimersByTimeAsync(3000);
 
       await expectation;
+    });
+
+    // mobile-data-033: the closed TranscodeStatusValue union makes a renamed
+    // server vocabulary a TYPE error here; at runtime the ladder gate rejects
+    // at the FIRST unrecognized status and names it, instead of polling a
+    // status it cannot interpret silently to the 120s deadline.
+    it('rejects at the FIRST unrecognized status, naming it (fail-loud)', async () => {
+      mockedClient.post.mockResolvedValue(makeJob({ status: 'encoding' }));
+      // A server that renamed its in-flight status: unknown to the ladder.
+      mockedClient.get.mockResolvedValue(makeStatus({ status: 'in_progress' }));
+
+      const { promise } = transcodeManager.prepare('m1', {
+        pollIntervalMs: 1000,
+        maxWaitMs: 120_000,
+      });
+      const expectation = expect(promise).rejects.toThrow(/in_progress/);
+
+      await jest.runOnlyPendingTimersAsync();
+      await expectation;
+
+      // Exactly ONE status leg: it died at the unrecognized status, not at
+      // the deadline. (Under the old `| string` erasure this polled to 120s.)
+      expect(mockedClient.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an unrecognized status on the START response too, naming it', async () => {
+      mockedClient.post.mockResolvedValue(makeJob({ status: 'weird_state' }));
+
+      const { promise } = transcodeManager.prepare('m1');
+      const expectation = expect(promise).rejects.toThrow(/weird_state/);
+      await jest.runOnlyPendingTimersAsync();
+      await expectation;
+
+      expect(mockedClient.get).not.toHaveBeenCalled();
+    });
+
+    // mobile-data-041: a suspended iOS JS context freezes the timer chain
+    // while the wall clock keeps running, so the raw deadline used to time
+    // out a job the server had already completed. The ladder now owns the
+    // lifecycle: 'background' tears the tick down, 'active' takes ONE
+    // immediate status leg (deadline rebased by the suspended span) before
+    // any further deadline math runs.
+    it('AppState resume takes an immediate status leg — a completed job is accepted despite an advanced clock', async () => {
+      mockedClient.post.mockResolvedValue(makeJob({ status: 'encoding' }));
+      mockedClient.get
+        .mockResolvedValueOnce(makeStatus({ status: 'encoding', progress: 10 }))
+        .mockResolvedValueOnce(
+          makeStatus({ status: 'ready', playlist_ready: true, progress: 100 }),
+        );
+
+      const { promise } = transcodeManager.prepare('m1', {
+        pollIntervalMs: 1000,
+        maxWaitMs: 2000,
+      });
+
+      // Start + the immediate first leg (microtask flush only — the ladder
+      // is now parked on its 1s timer, which must NOT fire yet).
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockedClient.get).toHaveBeenCalledTimes(1);
+
+      // iOS suspends the context. The wall clock runs FAR past the 2s budget.
+      __emitAppState('background');
+      await jest.advanceTimersByTimeAsync(200_000);
+      // Suspended means torn down: no status legs were burned while asleep.
+      expect(mockedClient.get).toHaveBeenCalledTimes(1);
+
+      // Resume: ONE immediate leg (no timer advance) sees the completed job.
+      __emitAppState('active');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockedClient.get).toHaveBeenCalledTimes(2);
+
+      const result = await promise;
+      expect(result.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+      // Settle removes the subscription — no leak across prepares.
+      expect(RN.__listeners.size).toBe(0);
     });
 
     it('defaults variants to [] when the server sends none (legacy job)', async () => {

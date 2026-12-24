@@ -109,8 +109,51 @@ export interface PlaybackInfo {
 
 // ── Transcode lifecycle (server contract) ────────────────────────────────────
 
-/** Status values reported by the transcode pipeline. */
-export type TranscodeStatusValue = 'encoding' | 'ready' | 'failed' | string;
+/**
+ * Status values reported by the transcode pipeline (mobile-data-033: the
+ * union is CLOSED — the historical `| string` arm erased it to `string`, so a
+ * renamed or garbage status was type-visible as an ordinary value and the
+ * TranscodeManager ladder polled it silently to the deadline).
+ *
+ * The members are the vocabulary the wire actually carries: phlix-server's
+ * `TranscodeManager::getJobReadiness()` reports the `transcode_jobs.status`
+ * DB column verbatim — `ENUM('queued','running','completed','failed',
+ * 'cancelled')` — and of those only `running`/`completed`/`failed`/`cancelled`
+ * are ever written or readable today (`queued`/`pending` are pinned
+ * never-written by the server's schema-truth test, so they stay OUT here and
+ * fail loud like any other unknown). `encoding` and `ready` are the client's
+ * historical in-flight/ready aliases, still honored by the ladder's readiness
+ * logic. An unrecognized string keeps being VISIBLE without re-opening this
+ * union: both transcode shapes carry the verbatim wire value on `status_raw`
+ * (client-filled by `TranscodeManager`'s ladder gate).
+ */
+export type TranscodeStatusValue =
+  | 'encoding'
+  | 'ready'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+/** Every recognized {@link TranscodeStatusValue} — the ladder's wire gate. */
+export const KNOWN_TRANSCODE_STATUS_VALUES: readonly TranscodeStatusValue[] = [
+  'encoding',
+  'ready',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+];
+
+/**
+ * Runtime membership test for the narrowed union. The wire is untrusted at
+ * runtime (JSON), so this — not the type — decides whether a status the
+ * server reported is known.
+ */
+export const isTranscodeStatusValue = (
+  value: unknown,
+): value is TranscodeStatusValue =>
+  (KNOWN_TRANSCODE_STATUS_VALUES as readonly unknown[]).includes(value);
 
 /**
  * A signed subtitle track returned alongside a transcode job. `url` is an
@@ -160,6 +203,14 @@ export interface TranscodeJob {
   hls_url: string;
   dash_url: string | null;
   status: TranscodeStatusValue;
+  /**
+   * The raw wire `status` string verbatim, copied by `TranscodeManager`'s
+   * ladder gate before it narrows `status` (mobile-data-033). Client-filled,
+   * hence optional — direct wire readers may not carry it — it is what keeps
+   * the value the server actually sent visible after the closed union
+   * stopped typing unknowns.
+   */
+  status_raw?: string;
   reused: boolean;
   subtitles: TranscodeSubtitle[];
   /**
@@ -194,6 +245,8 @@ export interface TranscodeJob {
 export interface TranscodeStatus {
   job_id: string;
   status: TranscodeStatusValue;
+  /** Verbatim wire `status` string — see {@link TranscodeJob.status_raw}. */
+  status_raw?: string;
   segments: number;
   playlist_ready: boolean;
   progress: number;
