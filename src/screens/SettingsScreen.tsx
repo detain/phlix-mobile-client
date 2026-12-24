@@ -224,6 +224,10 @@ const SettingsScreen: React.FC = () => {
   const [showSessions, setShowSessions] = useState(false);
   const [sessions, setSessions] = useState<AuthSession[]>([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
+  // S-mui-030 (finding mobile-ui-041): non-blocking failure notice for the
+  // session poll — set only when a refresh failed and the stale rows are
+  // still the freshest truth on screen (LibraryScreen refreshNotice shape).
+  const [sessionsNotice, setSessionsNotice] = useState<string | null>(null);
 
   // S-mui-010 (finding mobile-ui-011): in-flight gating for the two switches
   // that await a native answer. Which row has a request in flight (null =
@@ -357,15 +361,32 @@ const SettingsScreen: React.FC = () => {
   // the legacy device registry). Loads on sheet open; revoke refetches.
   const refreshSessions = () => {
     setSessionsBusy(true);
+    // S-mui-030 (finding mobile-ui-041): the notice belongs to the attempt
+    // that raised it — every new poll starts clean (same law as LibraryScreen
+    // clearing its refreshNotice at the head of a load).
+    setSessionsNotice(null);
     userManager
       .listAuthSessions()
       .then((rows) => {
+        // A confirmed answer is the ONLY door that rewrites the list —
+        // including a confirmed-empty one, which blanks it honestly.
         setSessions(rows);
         setSessionsBusy(false);
       })
       .catch((err) => {
-        setSessions([]);
+        // S-mui-030 (finding mobile-ui-041): a failed poll used to Alert AND
+        // setSessions([]) — the healthy rows vanished on one network miss.
+        // The LibraryScreen split now governs: with rows on screen the list
+        // is left alone and a non-blocking inline notice with Retry carries
+        // the failure; with nothing loaded yet there are no stale rows to
+        // keep, so the blocking Alert stays the honest first-load arm.
         setSessionsBusy(false);
+        if (sessions.length > 0) {
+          setSessionsNotice(
+            apiErrorMessage(err, 'Could not refresh your sessions.')
+          );
+          return;
+        }
         Alert.alert(
           'Sessions Failed',
           apiErrorMessage(err, 'Could not load your active sessions.')
@@ -486,8 +507,20 @@ const SettingsScreen: React.FC = () => {
         {
           text: 'Sign out',
           style: 'destructive',
+          // S-mui-030 (finding mobile-ui-039): useAuthStore.logout() flips
+          // the local session off in its finally and THEN re-throws a failed
+          // server leg — un-caught, that rejection landed on the Alert
+          // button (unhandled rejection, red box in dev) and the user never
+          // learned the server still believes this device is signed in.
           onPress: async () => {
-            await logout();
+            try {
+              await logout();
+            } catch {
+              Alert.alert(
+                'Signed out',
+                'Signed out on this device, but the server could not be notified'
+              );
+            }
           },
         },
       ]
@@ -586,8 +619,19 @@ const SettingsScreen: React.FC = () => {
           style: 'destructive',
           // S-data-09: sign-out is honestly Promise-typed now — await it
           // instead of flinging the teardown (and its failures) into the void.
+          // S-mui-030 (finding mobile-ui-039): and catch it — signOutOfHub
+          // commits the local teardown before its vault legs can reject, so a
+          // rejection means "signed out here, the hub never heard", and the
+          // user hears exactly that instead of an unhandled rejection.
           onPress: async () => {
-            await signOutOfHub();
+            try {
+              await signOutOfHub();
+            } catch {
+              Alert.alert(
+                'Signed out',
+                'Signed out on this device, but the server could not be notified'
+              );
+            }
           },
         },
       ]
@@ -1713,7 +1757,25 @@ const SettingsScreen: React.FC = () => {
                 onStartShouldSetResponder={() => true}
               >
                 <Text style={styles.hubSignInTitle}>Active Sessions</Text>
-                {sessions.length === 0 && !sessionsBusy && (
+                {sessionsNotice ? (
+                  <View style={styles.sessionsNotice}>
+                    <Text
+                      style={styles.sessionsNoticeText}
+                      accessibilityLiveRegion="polite"
+                    >
+                      {sessionsNotice}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.sessionsRetryButton}
+                      accessibilityLabel="sessions-retry"
+                      onPress={refreshSessions}
+                      disabled={sessionsBusy}
+                    >
+                      <Text style={styles.sessionsRetryText}>Retry</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {sessions.length === 0 && !sessionsBusy && !sessionsNotice && (
                   <Text style={styles.settingValue}>No sessions found.</Text>
                 )}
                 {sessions.map((entry) => (
@@ -2112,6 +2174,31 @@ const styles = StyleSheet.create({
   revokeButtonText: {
     color: '#ff6b6b',
     fontSize: 13,
+    fontWeight: '600',
+  },
+  // S-mui-030 (finding mobile-ui-041): the LibraryScreen pageError/Retry
+  // vocabulary, kept inside the sheet.
+  sessionsNotice: {
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+  sessionsNoticeText: {
+    color: '#ccc',
+    fontSize: 14,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  sessionsRetryButton: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    backgroundColor: '#0066cc',
+    borderRadius: 8,
+  },
+  sessionsRetryText: {
+    color: '#fff',
+    fontSize: 14,
     fontWeight: '600',
   },
 });

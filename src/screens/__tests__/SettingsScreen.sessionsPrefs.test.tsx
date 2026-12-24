@@ -31,6 +31,15 @@
 //
 // Alert legs run on RNAlert only (the api/client fixture mock maps an Error
 // to its message, so the displayed text is the rejection's own).
+//
+// S-mui-030 (findings mobile-ui-039 + mobile-ui-041) adds two more families
+// on this host: the sign-out Alert arms must CATCH a rejecting
+// logout()/signOutOfHub() and surface the partial-sign-out sentence (no
+// unhandled rejection), and a failed session REFRESH with healthy rows on
+// screen keeps those rows behind a non-blocking inline notice with Retry
+// (the LibraryScreen refreshNotice pattern) — the 'Sessions Failed' Alert
+// stays the first-load arm only, and the list blanks solely on a
+// confirmed-empty answer.
 
 import { Alert as RNAlert } from 'react-native';
 
@@ -323,8 +332,18 @@ const settings = (): SettingsState =>
   (jest.requireMock('../../stores/useSettingsStore') as any)
     .__state as SettingsState;
 
-const auth = (): { user: unknown } =>
-  (jest.requireMock('../../stores/useAuthStore') as any).__state;
+const auth = (): {
+  user: unknown;
+  logout: jest.Mock;
+} => (jest.requireMock('../../stores/useAuthStore') as any).__state;
+
+interface HubState {
+  hubUrl: string | null;
+  session: { displayName?: string } | null;
+  signOutOfHub: jest.Mock;
+}
+const hub = (): HubState =>
+  (jest.requireMock('../../store/hubStore') as any).__state as HubState;
 
 interface UserApi {
   getSettings: jest.Mock;
@@ -350,12 +369,30 @@ function lastAlert(): { title: string; message: string | undefined } {
   return { title: call[0] as string, message: call[1] as string | undefined };
 }
 
+// Fires the named button of the confirmation Alert whose title is `title`
+// (the two sign-out dialogs carry their buttons as the third arg).
+function pressAlertButton(title: string, button: string): void {
+  const call = (RNAlert.alert as jest.Mock).mock.calls.find(
+    (c) => c[0] === title && Array.isArray(c[2])
+  );
+  if (!call) throw new Error(`no button-bearing Alert titled "${title}"`);
+  const btn = (call[2] as Array<{ text?: string; onPress?: () => void }>).find(
+    (b) => b.text === button
+  );
+  if (!btn || typeof btn.onPress !== 'function') {
+    throw new Error(`Alert "${title}" has no onPress for "${button}"`);
+  }
+  btn.onPress();
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
   settings().defaultAudioLanguage = 'en';
   settings().defaultSubtitleLanguage = 'en';
   auth().user = { id: 'u1', username: 'tester', email: null, is_admin: false };
+  hub().hubUrl = null;
+  hub().session = null;
   api().getSettings.mockResolvedValue({});
   api().updateSettings.mockResolvedValue(undefined);
   api().listAuthSessions.mockResolvedValue([]);
@@ -643,5 +680,138 @@ describe('SettingsScreen — Active Sessions sheet (S-mobile-once-36 priority 4)
     const closed = rerender();
     expect(findLabel(closed, 'revoke-session-s2')).toBeNull();
     expect(api().revokeAuthSession).not.toHaveBeenCalled();
+  });
+});
+
+// ── S-mui-030 (mobile-ui-039) — sign-out awaits get a catch ──────────────
+describe('SettingsScreen — sign-out catches (S-mui-030 / mobile-ui-039)', () => {
+  const PARTIAL =
+    'Signed out on this device, but the server could not be notified';
+
+  it('a rejecting logout() surfaces the partial-sign-out Alert (no unhandled rejection)', async () => {
+    auth().logout.mockRejectedValueOnce(new Error('server down'));
+    const { host, render } = mount();
+    render();
+
+    press(findRow(host.tree, 'Sign out'));
+    pressAlertButton('Sign out', 'Sign out');
+    await flush();
+
+    const alert = lastAlert();
+    expect(alert.title).toBe('Signed out');
+    expect(alert.message).toBe(PARTIAL);
+  });
+
+  it('a resolving logout() stays silent (confirmation is the only Alert)', async () => {
+    const { host, render } = mount();
+    render();
+
+    press(findRow(host.tree, 'Sign out'));
+    pressAlertButton('Sign out', 'Sign out');
+    await flush();
+
+    expect(RNAlert.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('a rejecting signOutOfHub() surfaces the same sentence', async () => {
+    hub().hubUrl = 'https://hub.example';
+    hub().session = { displayName: 'tester' };
+    hub().signOutOfHub.mockRejectedValueOnce(new Error('hub down'));
+    const { host, render } = mount();
+    render();
+
+    press(findRow(host.tree, 'Sign out of Hub'));
+    pressAlertButton('Sign out of Hub', 'Sign out');
+    await flush();
+
+    const alert = lastAlert();
+    expect(alert.title).toBe('Signed out');
+    expect(alert.message).toBe(PARTIAL);
+  });
+});
+
+// ── S-mui-030 (mobile-ui-041) — refresh keeps stale rows, blanks only on
+//    a confirmed-empty answer (LibraryScreen refreshNotice pattern) ────────
+describe('SettingsScreen — a failed session refresh keeps stale rows (S-mui-030 / mobile-ui-041)', () => {
+  const ROWS = [
+    {
+      id: 's2',
+      current: false,
+      device_name: 'Pixel 9',
+      device_type: 'phone',
+      created_at: '2026-11-20',
+      last_used_at: '2026-12-01',
+    },
+  ];
+
+  // Opens the sheet with live rows on screen (the precondition the finding
+  // calls "previously loaded rows").
+  async function openWithRows() {
+    api().listAuthSessions.mockResolvedValue(ROWS);
+    const { host, render, rerender } = mount();
+    render();
+    press(findLabel(host.tree, 'account-sessions'));
+    await flush();
+    return { host, tree: rerender() };
+  }
+
+  it('a failed refresh over live rows keeps them behind an inline notice, no Alert', async () => {
+    const { host, tree } = await openWithRows();
+    // Close + reopen = a refresh attempt while healthy rows are loaded.
+    press(findLabel(tree, 'sessions-close'));
+    api().listAuthSessions.mockRejectedValueOnce(new Error('offline'));
+    press(findLabel(host.rerender(), 'account-sessions'));
+    await flush();
+    const after = host.rerender();
+
+    expect(JSON.stringify(after)).toContain('Pixel 9'); // stale rows kept
+    expect(JSON.stringify(after)).toContain('offline'); // notice carries the reason
+    expect(findLabel(after, 'sessions-retry')).not.toBeNull();
+    expect(RNAlert.alert).not.toHaveBeenCalled(); // non-blocking: no modal
+  });
+
+  it('Retry refetches and clears the notice on a confirmed answer', async () => {
+    const { host, tree } = await openWithRows();
+    press(findLabel(tree, 'sessions-close'));
+    api().listAuthSessions.mockRejectedValueOnce(new Error('offline'));
+    press(findLabel(host.rerender(), 'account-sessions'));
+    await flush();
+    const failed = host.rerender();
+    expect(findLabel(failed, 'sessions-retry')).not.toBeNull();
+
+    press(findLabel(failed, 'sessions-retry'));
+    await flush();
+    const healed = host.rerender();
+    expect(JSON.stringify(healed)).toContain('Pixel 9');
+    expect(findLabel(healed, 'sessions-retry')).toBeNull();
+  });
+
+  it('a CONFIRMED-EMPTY answer blanks the list (only failures keep stale rows)', async () => {
+    const { host, tree } = await openWithRows();
+    press(findLabel(tree, 'sessions-close'));
+    api().listAuthSessions.mockResolvedValueOnce([]);
+    press(findLabel(host.rerender(), 'account-sessions'));
+    await flush();
+    const after = host.rerender();
+
+    expect(JSON.stringify(after)).not.toContain('Pixel 9');
+    expect(JSON.stringify(after)).toContain('No sessions found.');
+    expect(findLabel(after, 'sessions-retry')).toBeNull();
+  });
+
+  it('a first-load failure (no rows yet) keeps the blocking Alert arm', async () => {
+    // The notice pattern mirrors LibraryScreen: it covers REFRESHES over
+    // live data; a sheet that never loaded anything stays 'Sessions Failed'.
+    api().listAuthSessions.mockRejectedValueOnce(new Error('offline'));
+    const { host, render, rerender } = mount();
+    render();
+    press(findLabel(host.tree, 'account-sessions'));
+    await flush();
+    const tree = rerender();
+
+    const alert = lastAlert();
+    expect(alert.title).toBe('Sessions Failed');
+    expect(alert.message).toBe('offline');
+    expect(findLabel(tree, 'sessions-retry')).toBeNull();
   });
 });
