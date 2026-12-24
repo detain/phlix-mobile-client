@@ -36,6 +36,15 @@
 // with no foreground window there is no fabricated off-screen anchor: the
 // ceremony is refused (presentation_unavailable). The JS service pairs this
 // with a bounded ceremony deadline (WebAuthnService.withCeremonyTimeout).
+//
+// S-mnative-028 (finding phlix-mobile-native-030): iOS isSupported() is an
+// OS-version gate, not a capability probe, and no probe is faked — Apple
+// publishes none (the docblock on isSupported says why, and records the
+// documented asymmetry with Android's three-condition provider probe). What CAN
+// be made honest is the failure that gate defers into: a passkey provider that
+// is absent or restricted now rejects with its own `provider_unavailable` code
+// and UI-explainable wording instead of dissolving into generic
+// `ceremony_failed`.
 import Foundation
 import React
 import AuthenticationServices
@@ -122,11 +131,51 @@ class PhlixWebAuthn: NSObject {
 
     // MARK: - Exported methods
 
+    /// S-mnative-028 (finding phlix-mobile-native-030): this is an OS-version
+    /// gate, NOT a capability probe — and no probe is implemented here, on
+    /// purpose.
+    ///
+    /// `#available(iOS 15.0)` answers exactly one question, "does the system
+    /// ship the passkey API?", and nothing else. Whether THIS device can
+    /// actually run a ceremony — a passcode or biometric enrolled, biometrics
+    /// permitted for passkeys, no Screen Time / MDM restriction on
+    /// passwords-and-passkeys, iCloud Keychain not disabled by policy — is not
+    /// public: `AuthenticationServices` exposes no "is a platform provider
+    /// available" query (the provider is a system lane an app cannot ask), and
+    /// the one availability-shaped API Apple does ship,
+    /// `ASAuthorizationWebBrowserPublicKeyCredentialManager` (iOS 17.4+), is a
+    /// registered-web-browser authorization gate, not a passkey-provider probe
+    /// for an app like this one.
+    ///
+    /// The fake probes rejected instead of implemented:
+    ///   * `LAContext.canEvaluatePolicy(.deviceOwnerAuthentication)` — it tests
+    ///     biometrics/passcode for LOCAL AUTH, not passkeys: it answers false
+    ///     on a Touch-ID-less iPad whose passkeys work fine and true on a
+    ///     device whose passkeys Screen Time has removed, and it drags
+    ///     LocalAuthentication (plus its usage-string law) into a module that
+    ///     never authenticates.
+    ///   * `ASAuthorizationAppleIDProvider.getCredentialState` — that is the
+    ///     Apple ID provider, a different credential family entirely.
+    ///   * A throwaway ceremony to sniff the error — it raises the very system
+    ///     sheet this gate exists to avoid showing.
+    /// Each would answer "supported" from evidence that does not imply it.
+    ///
+    /// The asymmetry with Android is therefore real and stays documented, not
+    /// papered over: the Kotlin bridge CAN probe three live conditions (API
+    /// level, `KeyguardManager.isDeviceSecure`, `GoogleApiAvailability` — see
+    /// `passkeyProviderAvailable()` in PhlixWebAuthnModule.kt) while iOS can
+    /// only report the API. A `true` here is a promise about the OS version,
+    /// never about the device, so callers must treat a ceremony rejection as
+    /// the authoritative capability answer. The honest half of the cure lives
+    /// in `didCompleteWithError`: an absent/refused provider rejects with its
+    /// own `provider_unavailable` code and wording the UI already explains,
+    /// instead of hiding inside the generic `ceremony_failed`.
     @objc(isSupported:rejecter:)
     func isSupported(
         _ resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        // OS-version gate ONLY — see the docblock above (S-mnative-028).
         if #available(iOS 15.0, *) {
             resolve(true)
         } else {
@@ -490,12 +539,45 @@ private class CeremonyDelegate: NSObject,
         settled = true
 
         let nsError = error as NSError
-        if nsError.domain == ASAuthorizationError.errorDomain,
-           nsError.code == ASAuthorizationError.canceled.rawValue {
+        if nsError.domain == ASAuthorizationErrorDomain,
+           nsError.code == ASAuthorizationError.Code.canceled.rawValue {
             reject("user_canceled", "Passkey prompt was cancelled.", error)
-        } else {
-            reject("ceremony_failed", error.localizedDescription, error)
+            return
         }
+        // S-mnative-028 (finding phlix-mobile-native-030): "the provider could
+        // not run" is NOT the same answer as "the ceremony failed", and it is
+        // the answer the OS-version-only isSupported() gate above cannot give.
+        // Two documented surfaces mean this device has no passkey provider it
+        // is allowed to use right now — no passcode/biometric enrolled, or
+        // Screen Time / MDM restriction on passwords-and-passkeys:
+        //   * ASAuthorizationError.notHandled — the request reached NO provider;
+        //   * anything in the ASExtensionError domain — the credential-provider
+        //     lane itself refused or could not run.
+        // Both reject with their OWN code plus wording the JS helper's
+        // unavailable arm already explains (`webauthnErrorMessage` maps "not
+        // available"/"unavailable" text to the passkeys-unavailable sentence),
+        // so the user is told the capability is missing instead of being shown
+        // a generic failure whose only detail is a system string. A cancel the
+        // user performed INSIDE the provider lane stays user_canceled — that is
+        // a choice, not a missing capability.
+        if nsError.domain == ASExtensionErrorDomain,
+           nsError.code == ASExtensionError.Code.userCanceled.rawValue {
+            reject("user_canceled", "Passkey prompt was cancelled.", error)
+            return
+        }
+        let providerRefused =
+            (nsError.domain == ASAuthorizationErrorDomain
+                && nsError.code == ASAuthorizationError.Code.notHandled.rawValue)
+            || nsError.domain == ASExtensionErrorDomain
+        if providerRefused {
+            reject(
+                "provider_unavailable",
+                "No passkey provider is available on this device — passkeys are not available until a passcode or biometric is set up and passkeys are allowed in Screen Time.",
+                error
+            )
+            return
+        }
+        reject("ceremony_failed", error.localizedDescription, error)
     }
 
     func presentationAnchor(
