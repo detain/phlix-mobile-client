@@ -88,8 +88,12 @@ export type MobilePalette = Record<ColorToken, string>;
  * true-black video underlays are theme-invariant. `danger`/`dangerText`
  * share `--error` because the package vocabulary has no separate
  * destructive-ink key; the slot keeps its own fallback on non-hex values.
+ *
+ * Exported so src/theme/tokens.contract.test.ts can sweep every slot's
+ * literal default against the package — S-tokens-021 (phlix-tokens-035).
+ * The mapping lives here exactly once; the test consumes it, never copies it.
  */
-const MOBILE_SLOT_SOURCE_TOKENS: ReadonlyArray<
+export const MOBILE_SLOT_SOURCE_TOKENS: ReadonlyArray<
   [slot: ColorToken, source: string | null]
 > = [
   ['appBackground', '--bg'],
