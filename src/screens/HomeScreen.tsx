@@ -22,7 +22,7 @@ import { libraryManager } from '../api/LibraryManager';
 import { userManager } from '../api/UserManager';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { notificationService } from '../services/NotificationService';
-import { MediaItem } from '../types/media';
+import { Library, MediaItem } from '../types/media';
 import { ticksToSeconds } from '../utils/resumePositions';
 import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
@@ -74,7 +74,11 @@ const HomeScreen: React.FC = () => {
   // they do NOT feed the blackout predicate (its three-key shape is law).
   const [nextUp, setNextUp] = useState<MediaItem[]>([]);
   const [mostWatched, setMostWatched] = useState<MediaItem[]>([]);
-  const [libraries, setLibraries] = useState<any[]>([]);
+  // S-mui-027 (finding mobile-ui-035): the libraries rail is typed
+  // `Library[]` (from types/media) instead of `any[]`, so tsc polices the
+  // rail mapping (`lib.id`/`lib.name` below, the HomeLibraryLike door in
+  // homeEmptyState.ts) — zero `any` left in this screen's state declarations.
+  const [libraries, setLibraries] = useState<Library[]>([]);
   const [libraryItems, setLibraryItems] = useState<Record<string, MediaItem[]>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
