@@ -23,6 +23,7 @@ import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useLiveTvStore } from '../stores/useLiveTvStore';
 import { useFocusRefetch } from '../utils/useFocusRefetch';
+import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 import {
   channelTypeLabel,
   currentProgram,
@@ -81,13 +82,15 @@ const LiveTvScreen: React.FC = () => {
 
   // S-ui-30 (phlix-mobile-ui-050): own the 'now' clock so a resident guide's
   // live edge advances between data mutations.
-  useEffect(() => {
-    const id = setInterval(
-      () => setNowSecs(Math.floor(Date.now() / 1000)),
-      NOW_TICK_MS
-    );
-    return () => clearInterval(id);
-  }, []);
+  // S-mui-022 (phlix-mobile-ui-026): the tick runs through the AppState-aware
+  // seam (same idiom as the sleep-timer countdown, S-ui-41) instead of a bare
+  // setInterval, so backgrounding tears the 45 s wakes down — no timer ticks
+  // and no invisible re-renders while the screen sits popped.
+  useAppActiveInterval(
+    () => setNowSecs(Math.floor(Date.now() / 1000)),
+    NOW_TICK_MS,
+    true
+  );
 
   const handleRefreshChannels = useCallback(() => {
     // eslint-disable-next-line no-void -- fire-and-forget; loader owns its errors

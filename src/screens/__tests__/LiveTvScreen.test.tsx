@@ -179,6 +179,15 @@ jest.mock('../../utils/useFocusRefetch', () => ({
   useFocusRefetch: jest.fn(),
 }));
 
+// S-mui-022 (phlix-mobile-ui-026): the 'now' tick now rides the app-active
+// seam. The spy records the wiring call; its implementation mirrors the real
+// hook's arm-through-effect contract (via the host) so the fake-timer ticker
+// tests still observe a live 45 s interval. The AppState background/active law
+// itself is pinned by src/__tests__/utils/useAppActiveInterval.test.ts.
+jest.mock('../../utils/useAppActiveInterval', () => ({
+  useAppActiveInterval: jest.fn(),
+}));
+
 jest.mock('../../components/layout', () => ({
   SafeContainer: 'SafeContainer',
 }));
@@ -212,6 +221,17 @@ type MockState = {
   refreshGuide: jest.Mock;
   getChannelStreamUrl: jest.Mock;
 };
+const seam = (jest.requireMock('../../utils/useAppActiveInterval') as any)
+  .useAppActiveInterval as jest.Mock;
+seam.mockImplementation((cb: unknown, ms: number, enabled: boolean) => {
+  mockHost.current!.useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    const id = setInterval(cb as () => void, ms);
+    return () => clearInterval(id);
+  }, [enabled, ms]);
+});
 const store = (jest.requireMock('../../stores/useLiveTvStore') as any).__state as MockState;
 const auth = (jest.requireMock('../../stores/useAuthStore') as any).__state as {
   user: { is_admin: boolean };
@@ -326,6 +346,7 @@ beforeEach(() => {
   store.refreshGuide.mockClear();
   store.getChannelStreamUrl.mockClear();
   mockNavigation.navigate.mockClear();
+  seam.mockClear();
   auth.user.is_admin = true;
   alertSpy = jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
 });
@@ -440,14 +461,23 @@ describe('now ticker (phlix-mobile-ui-050)', () => {
     expect(host.memos[0].computes).toBe(1);
   });
 
-  it('arms one interval in the 30-60s window and clears it on unmount', () => {
-    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+  it('arms the tick through the app-active seam (30-60 s period, enabled) and clears it on unmount', () => {
+    // S-mui-022 (phlix-mobile-ui-026): the period pin rotated from a bare
+    // setInterval spy to the SEAM spy — the screen hands its clock to
+    // useAppActiveInterval(cb, NOW_TICK_MS, true), so backgrounding tears the
+    // 45 s wakes down through the seam's AppState law instead of leaving a
+    // bare interval ticking into a suspended app.
     const host = renderScreen();
-    const periods = setIntervalSpy.mock.calls
-      .map((call) => call[1] as number)
-      .filter((p) => typeof p === 'number');
-    expect(periods.some((p) => p >= 30_000 && p <= 60_000)).toBe(true);
-    setIntervalSpy.mockRestore();
+    expect(seam).toHaveBeenCalledTimes(1);
+    const [cb, period, enabled] = seam.mock.calls[0] as [
+      () => void,
+      number,
+      boolean,
+    ];
+    expect(typeof cb).toBe('function');
+    expect(period).toBeGreaterThanOrEqual(30_000);
+    expect(period).toBeLessThanOrEqual(60_000);
+    expect(enabled).toBe(true);
 
     expect(jest.getTimerCount()).toBe(1);
     host.unmount();
