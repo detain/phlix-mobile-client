@@ -2315,15 +2315,13 @@ const PlayerScreen: React.FC = () => {
                   renders on BOTH platforms where PiP genuinely exists. The
                   Android background/MediaSession story stays feature-scale
                   and is disclosed in the README. */}
-              {(Platform.OS === 'ios' || Platform.OS === 'android') && (
-                <TouchableOpacity
-                  style={styles.syncPlayButton}
-                  onPress={handleStartPiP}
-                  accessibilityLabel="Picture in picture"
-                >
-                  <Text style={styles.syncPlayButtonText}>📺</Text>
-                </TouchableOpacity>
-              )}
+              <TouchableOpacity
+                style={styles.syncPlayButton}
+                onPress={handleStartPiP}
+                accessibilityLabel="Picture in picture"
+              >
+                <Text style={styles.syncPlayButtonText}>📺</Text>
+              </TouchableOpacity>
             </View>
           </View>
 

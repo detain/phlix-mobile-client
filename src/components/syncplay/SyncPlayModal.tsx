@@ -633,17 +633,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 12,
   },
-  groupNameText: {
-    color: colors.textPrimary,
-    fontSize: 18,
-    fontWeight: '500',
-    marginBottom: 4,
-  },
-  groupInfoText: {
-    color: colors.textSecondary,
-    fontSize: 14,
-    marginBottom: 16,
-  },
   memberList: {
     maxHeight: 200,
     marginBottom: 16,
