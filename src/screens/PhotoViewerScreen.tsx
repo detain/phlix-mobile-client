@@ -62,6 +62,12 @@ const PhotoViewerScreen: React.FC = () => {
   );
 
   const listRef = useRef<FlatList<Photo>>(null);
+  // mobile-ui-045: the 50 ms scroll-retry below is this screen's only
+  // hand-owned timeout, and it used to be fire-and-forget — leaving the viewer
+  // inside the retry window kept a pending timer scheduled against a tree that
+  // was already gone. The handle lives in a ref so the unmount effect can clear
+  // it (house cleanup law: zero pending timers after unmount).
+  const scrollRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // ui-024: the slideshow start gate is a REF, not the state closure. Two
   // quick ON taps used to both read the stale `slideshowOn === false` and
   // each installed an interval — the first id was overwritten without a
@@ -112,6 +118,11 @@ const PhotoViewerScreen: React.FC = () => {
     return () => {
       mountedRef.current = false;
       slideshowArmed.current = false;
+      // mobile-ui-045: a retry still in flight dies with the screen.
+      if (scrollRetryRef.current !== null) {
+        clearTimeout(scrollRetryRef.current);
+        scrollRetryRef.current = null;
+      }
     };
   }, []);
 
@@ -286,7 +297,14 @@ const PhotoViewerScreen: React.FC = () => {
           // index. getItemLayout is wired, so the retry lands once layout
           // exists.
           const failedIndex = info.index;
-          setTimeout(() => {
+          // mobile-ui-045: one retry in flight at a time — a fresh failure
+          // drops the stale pending one instead of stacking a second timer,
+          // and the handle is stored so unmount above can clear it.
+          if (scrollRetryRef.current !== null) {
+            clearTimeout(scrollRetryRef.current);
+          }
+          scrollRetryRef.current = setTimeout(() => {
+            scrollRetryRef.current = null;
             listRef.current?.scrollToIndex({
               index: clampIndex(failedIndex, lenRef.current),
               animated: false,
