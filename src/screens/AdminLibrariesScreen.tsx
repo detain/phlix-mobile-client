@@ -42,9 +42,17 @@ import {
 } from './admin/adminScreenHelpers';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { t } from '../i18n'; // S-ui-04b (phlix-mobile-ui-004): catalog-backed failure copy
+import { quarantineServerProse } from '../utils/quarantineProse'; // S-mui-031 (phlix-mobile-ui-040): server prose quarantine
 import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
 const POLL_INTERVAL_MS = 2500;
+
+// S-mui-031 (phlix-mobile-ui-040): a failed job's `error_message` is raw
+// server-sourced prose — untrusted input. It reaches a Text only through
+// quarantineServerProse() (URLs masked, control/zero-width junk dropped, one
+// capped line); the raw value goes to the dev log only. When quarantine
+// yields nothing (all-junk payloads), this catalog-tone sentence stands in.
+const SCAN_ERROR_FALLBACK = 'The scan failed. See the server logs for details.';
 
 const AdminLibrariesScreen: React.FC = () => {
   const navigation =
@@ -124,6 +132,13 @@ const AdminLibrariesScreen: React.FC = () => {
           const job = await getScanStatus(id);
           if (!mountedRef.current) {
             return;
+          }
+          // S-mui-031 (phlix-mobile-ui-040): the raw server sentence is
+          // dev-log-only — the UI lane below renders it quarantined.
+          if (__DEV__ && job && job.status === 'failed' && job.error_message) {
+            console.warn(
+              `AdminLibrariesScreen: raw scan failure from server (job ${job.id}): ${job.error_message}`,
+            );
           }
           setScanJobs((prev) => ({ ...prev, [id]: job }));
           // Terminal (or absent) → stop polling THIS library.
@@ -406,7 +421,7 @@ const AdminLibrariesScreen: React.FC = () => {
             numberOfLines={2}
             accessibilityLiveRegion="polite"
           >
-            {job.error_message}
+            {quarantineServerProse(job.error_message) || SCAN_ERROR_FALLBACK}
           </Text>
         ) : null}
 
