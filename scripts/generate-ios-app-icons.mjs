@@ -28,6 +28,7 @@
  * final design lands so the sizes stay consistent by construction.
  *
  * Usage:
+ *   npm run generate:ios-icons                         # documented entry point (package.json script)
  *   node scripts/generate-ios-app-icons.mjs            # render into the catalog + add filenames to Contents.json
  *   node scripts/generate-ios-app-icons.mjs --out DIR  # render PNGs into DIR only (determinism probe; touches nothing)
  */

@@ -20,8 +20,10 @@ keystore.properties
 
 # iOS
 ios/build/
+ios/build-device/
 ios/Pods/
 ios/*.xcworkspace
+ios/main.jsbundle.js
 
 # Metro
 .metro-health-check*

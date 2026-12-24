@@ -15,6 +15,7 @@
     "check:podfile-lock": "node scripts/check-podfile-lock.mjs",
     "check:i18n": "node scripts/check-i18n-catalogs.mjs",
     "audit:gate": "node scripts/audit-gate.mjs",
+    "generate:ios-icons": "node scripts/generate-ios-app-icons.mjs",
     "build:android:debug": "cd android && ./gradlew assembleDebug",
     "build:android:release": "cd android && ./gradlew assembleRelease"
   },
