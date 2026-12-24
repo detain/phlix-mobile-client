@@ -798,8 +798,15 @@ describe('DownloadService', () => {
       expect(src).toContain('raf.setLength(offset)');
       // The resume source of truth is the .part length, not the final file.
       // S-native-13: the Long conversion moved to the bridge boundary
-      // (module workDataOf input); the worker gate reads the persisted Long.
-      expect(src).toContain('resumeOffset > 0 && part.exists()');
+      // (module workDataOf input). S-mnative-002 round 1 re-anchor: the
+      // worker gate seeds the write offset from part.length() on EVERY
+      // drive — the prior `resumeOffset > 0 && part.exists()` form pinned
+      // every Result.retry() re-drive to byte 0 (a retry reuses the SAME
+      // persisted input data), which is exactly the defect the r1 verdict
+      // cured; the 206/Content-Range gate above stays the authority that
+      // validates the seeded length.
+      expect(src).toContain('var offset = if (part.exists()) part.length() else 0L');
+      expect(src).not.toContain('resumeOffset > 0 && part.exists()');
       expect(src).toContain('resumeOffset.toLong()');
     });
 

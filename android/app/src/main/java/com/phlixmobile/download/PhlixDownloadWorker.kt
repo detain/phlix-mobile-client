@@ -41,8 +41,9 @@
 // bounded, backed-off re-drive instead of a dead row. An IOException
 // (every OkHttp connect/read/timeout break surfaces as one) or an HTTP
 // 5xx arms Result.retry() while runAttemptCount < MAX_ATTEMPTS - 1, on
-// the EXPONENTIAL BackoffCriteria carried by the one shared work spec
-// (10s seed, doubling). Past the ceiling the transient arm degrades
+// the EXPONENTIAL backoff the one shared work spec sets through the real
+// WorkRequest.Builder overload setBackoffCriteria(BackoffPolicy, Long,
+// TimeUnit) (10s seed, doubling). Past the ceiling the transient arm degrades
 // into exactly the terminal behavior it came from: finishError +
 // Result.failure(). The verdicts stay terminal and un-retried: HTTP
 // 4xx, containment and scheme refusals, the foreign-range fail-closed,
@@ -70,7 +71,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.work.BackoffCriteria
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ForegroundInfo
@@ -140,9 +140,10 @@ class PhlixDownloadWorker(
         // `runAttemptCount < MAX_ATTEMPTS - 1` (canRetryTransient()).
         private const val MAX_ATTEMPTS = 5
 
-        // Exponential backoff seed. WorkManager enforces a 5s floor on
-        // this value; 10s doubles to 20s/40s/80s across the retry budget
-        // — minutes of recovery for a flaky network, never a hot loop.
+        // Exponential backoff seed. WorkManager enforces a 10s floor on
+        // this value (WorkRequest.MIN_BACKOFF_MILLIS = 10_000); 10s doubles
+        // to 20s/40s/80s across the retry budget — minutes of recovery for
+        // a flaky network, never a hot loop.
         private const val BACKOFF_MIN_MILLIS = 10_000L
 
         // Process-wide HTTP client, same timeouts as the pre-WorkManager
@@ -193,11 +194,9 @@ class PhlixDownloadWorker(
                 // ONE shared spec builder, so every enqueue path — fresh
                 // start and facade REPLACE alike — carries it.
                 .setBackoffCriteria(
-                    BackoffCriteria(
-                        BackoffPolicy.EXPONENTIAL,
-                        BACKOFF_MIN_MILLIS,
-                        TimeUnit.MILLISECONDS,
-                    )
+                    BackoffPolicy.EXPONENTIAL,
+                    BACKOFF_MIN_MILLIS,
+                    TimeUnit.MILLISECONDS,
                 )
                 .build()
         }
@@ -276,7 +275,7 @@ class PhlixDownloadWorker(
             Log.w(TAG, "Foreground promotion failed; download proceeds without FGS", e)
         }
 
-        return runDownload(taskId, httpUrl, localPath, dest, resumeOffset, totalBytesHint, workerControl)
+        return runDownload(taskId, httpUrl, localPath, dest, totalBytesHint, workerControl)
     }
 
     /**
@@ -412,7 +411,6 @@ class PhlixDownloadWorker(
         httpUrl: HttpUrl,
         localPath: String,
         dest: File,
-        resumeOffset: Long,
         totalBytesHint: Long,
         control: PhlixDownloadRegistry.Control
     ): Result {
@@ -426,10 +424,16 @@ class PhlixDownloadWorker(
             // completion. A crash mid-stream leaves a resumable .part,
             // never a half-written "downloaded" file.
             val part = File(dest.path + ".part")
-            // The store treats resumeOffset as "already downloaded";
-            // trust the on-disk .part length for where to continue
-            // writing (the final path is not a resume source anymore).
-            var offset = if (resumeOffset > 0 && part.exists()) part.length() else 0L
+            // The store treats resumeOffset as "already downloaded" for
+            // its own bookkeeping; the on-disk .part length is the resume
+            // authority on EVERY drive — fresh enqueue and Result.retry()
+            // re-drive alike. A re-drive reuses the SAME persisted input
+            // data, so resumeOffset alone would pin every retry to byte 0
+            // and truncate the partial bytes; part.length() is what this
+            // generation actually wrote. The 206/Content-Range check below
+            // stays the authority to trust that length with, and the final
+            // path is not a resume source anymore.
+            var offset = if (part.exists()) part.length() else 0L
 
             val builder = Request.Builder().url(httpUrl)
             if (offset > 0) {

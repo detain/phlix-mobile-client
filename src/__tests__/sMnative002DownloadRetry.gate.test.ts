@@ -26,9 +26,13 @@
 // never satisfy a pin.
 //
 // Legs:
-//   (1) The work spec carries an EXPONENTIAL BackoffCriteria built from the
-//       10s seed constant — the pacing for every Result.retry() below, on
-//       the ONE shared builder all enqueue paths use.
+//   (1) The work spec carries an EXPONENTIAL backoff from the 10s seed
+//       constant, set through the REAL WorkRequest.Builder overload
+//       setBackoffCriteria(BackoffPolicy, Long, TimeUnit) — there is no
+//       androidx.work.BackoffCriteria class in work-runtime 2.12.0, and the
+//       phantom single-argument shape cannot compile. This is the pacing
+//       for every Result.retry() below, on the ONE shared builder all
+//       enqueue paths use.
 //   (2) The 5xx classification: a 5xx with retry headroom returns
 //       Result.retry() BEFORE the terminal finishError/failure pair, which
 //       stays in place for 4xx and for 5xx past the ceiling.
@@ -44,6 +48,12 @@
 //       refusal, foreign-range fail-closed and the rename failure keep
 //       their finishError/emitError + Result.failure() shape, and the
 //       whole file carries exactly the two retry call sites.
+//   (6) The retry drive actually resumes: the write offset seeds from the
+//       on-disk .part length on EVERY drive, not from the enqueue-time
+//       resumeOffset — a Result.retry() re-drive reuses the SAME persisted
+//       input data, so gating on that value alone would restart every
+//       retry at byte 0 and truncate the partial bytes the catch-arm
+//       comment promises to resume.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -92,11 +102,21 @@ describe('PhlixDownloadWorker.kt — bounded retry with backoff for transient fa
     // One builder — the facade's every enqueue path rides this pacing.
     const criteriaCalls = (s.match(/\.setBackoffCriteria\(/g) ?? []).length;
     expect(criteriaCalls).toBe(1);
-    expect(spec).toContain('.setBackoffCriteria(');
-    expect(spec).toContain('BackoffCriteria(');
-    expect(spec).toContain('BackoffPolicy.EXPONENTIAL');
-    expect(spec).toContain('BACKOFF_MIN_MILLIS');
+    // The REAL overload, three arguments: setBackoffCriteria(BackoffPolicy,
+    // long, TimeUnit). A bare toContain('BackoffCriteria(') is satisfied by
+    // this very call's own name, which is how the r1 review caught the pin
+    // passing on a phantom androidx.work.BackoffCriteria class that does not
+    // exist in work-runtime 2.12.0. Pin the full argument shape instead, and
+    // forbid the phantom import outright.
+    expect(spec).toMatch(
+      /\.setBackoffCriteria\(\s*BackoffPolicy\.EXPONENTIAL,\s*BACKOFF_MIN_MILLIS,\s*TimeUnit\.MILLISECONDS,\s*\)/,
+    );
+    expect(s).not.toContain('import androidx.work.BackoffCriteria');
     expect(s).toContain('private const val BACKOFF_MIN_MILLIS = 10_000L');
+    // The floor the seed sits on is WorkManager's real one:
+    // WorkRequest.MIN_BACKOFF_MILLIS = 10_000, so the comment must not
+    // cite a 5s floor.
+    expect(s).not.toMatch(/enforces a 5s floor/i);
   });
 
   it('(2) HTTP 5xx arms retry before the terminal pair; 4xx stays terminal', () => {
@@ -189,5 +209,22 @@ describe('PhlixDownloadWorker.kt — bounded retry with backoff for transient fa
     // may grow a retry.
     const retrySites = (s.match(/return Result\.retry\(\)/g) ?? []).length;
     expect(retrySites).toBe(2);
+  });
+
+  it('(6) the re-drive resumes from the .part length, not the enqueue-time offset', () => {
+    const s = src();
+    // The write offset is seeded from the on-disk .part alone. The r1
+    // review caught the prior form — `if (resumeOffset > 0 &&
+    // part.exists()) part.length() else 0L` — which made every retry of a
+    // fresh download restart at 0 and truncate the partial bytes, because
+    // a re-drive reuses the SAME persisted inputData.
+    expect(s).toContain('var offset = if (part.exists()) part.length() else 0L');
+    expect(s).not.toMatch(/var offset = if \(resumeOffset/);
+    // resumeOffset keeps its honest job (the Control's byte seed) but is
+    // no longer a resume authority inside the download body.
+    expect(s).toContain('downloadedBytes = resumeOffset');
+    // The 206/Content-Range check stays the authority that validates the
+    // seeded length before any byte is trusted.
+    expect(s).toContain('contentRangeStartsAt(contentRange, offset)');
   });
 });
