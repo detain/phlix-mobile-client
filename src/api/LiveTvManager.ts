@@ -31,8 +31,9 @@ import type {
  * `users.is_admin=1`) AND the route group is a REACH feature wrapped in
  * try/catch ("LiveTV admin not configured — silent ignore") — most servers have
  * NO tuner. Callers MUST gate on `useAuthStore.user.is_admin`, and the store
- * treats 404/500 from these routes as "not configured" (see
- * `isNotConfiguredError`) rather than a hard error.
+ * treats 404 from these routes as "not configured" (see
+ * `isNotConfiguredError`) rather than a hard error; a 500 is a genuine
+ * server fault and surfaces as a retryable error (S-mdata-034).
  *
  * The apiClient baseURL already adds `/api/v1`, so paths start `/admin/livetv`.
  *
@@ -127,15 +128,60 @@ const toPlayableStreamUrl = (location: string): string => {
 /**
  * True when an error from a Live TV route means "Live TV is not configured on
  * this server" (no tuner / the route group silently no-ops) rather than a real
- * failure. The server returns 404 (route not mounted) or 500 (manager throws on
- * a missing tuner). Network errors are NOT treated as not-configured.
+ * failure. The server returns 404 (route not mounted) when Live TV is absent.
+ * S-mdata-034 (finding mobile-data-031): 500 LEAVES this family — a manager
+ * throw on a missing tuner is indistinguishable from a genuine server fault,
+ * and hiding the latter behind "not configured" cost us real failures. A 500
+ * now surfaces as a retryable error like any other. Network errors are NOT
+ * treated as not-configured.
  */
 export const isNotConfiguredError = (error: unknown): boolean => {
   if (axios.isAxiosError(error)) {
     const status = error.response?.status;
-    return status === 404 || status === 500;
+    return status === 404;
   }
   return false;
+};
+
+/**
+ * S-mdata-034 (finding mobile-data-014): typed refusal for a Live TV REST
+ * envelope this client cannot read — a missing list key, a `success:false`
+ * body that arrived as HTTP 200, or outright junk. Same refusal shape as
+ * AuthEnvelopeError (S-mdata-016) — UI + logs name the law that fired
+ * instead of guessing from prose, and the caller never meets the downstream
+ * `.map` TypeError the blind unwrap used to produce.
+ */
+export class LiveTvEnvelopeError extends Error {
+  readonly refusalCode: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'LiveTvEnvelopeError';
+    this.refusalCode = code;
+  }
+}
+
+/**
+ * S-mdata-034 (finding mobile-data-031): honest per-status reading of a
+ * probe answer that carried no Location. Before this, EVERY header-less
+ * answer blamed the redirect plumbing, so a 403 (not permitted), a 429
+ * (tuner busy) and a 5xx (tuner/server fault) all masqueraded as a redirect
+ * defect — the one thing they were not.
+ */
+const probeFailureForStatus = (status: number): string => {
+  if (status === 403) {
+    return 'the signed-in user is not permitted to watch this channel (403).';
+  }
+  if (status === 429) {
+    return 'the tuner is busy (429 rate limit) — try again shortly.';
+  }
+  if (status >= 500) {
+    return `the tuner/server reported a fault (${status}) — retry shortly.`;
+  }
+  return (
+    'the server answer carried no readable redirect — the native player ' +
+    'cannot follow the admin-gated endpoint itself.'
+  );
 };
 
 class LiveTvManager {
@@ -146,7 +192,18 @@ class LiveTvManager {
     const res = await apiClient.get<{ success: boolean; channels: Channel[] }>(
       '/admin/livetv/channels'
     );
-    return res.channels;
+    // S-mdata-034 (finding mobile-data-014): the blind `return res.channels`
+    // shipped undefined to the store on a missing key, a success:false body
+    // or 200-junk, where it died in a `.map` TypeError far from its cause.
+    // Refuse at the boundary instead — typed, with the law in its name.
+    const channels: unknown = res?.channels;
+    if (res?.success !== true || !Array.isArray(channels)) {
+      throw new LiveTvEnvelopeError(
+        'invalid_channels_envelope',
+        'The server returned a Live TV channels envelope this client cannot read.',
+      );
+    }
+    return channels;
   }
 
   // GET /api/v1/admin/livetv/channels/{id} → { success, channel }
@@ -248,9 +305,11 @@ class LiveTvManager {
     }
 
     if (reply.location === null || reply.location.trim() === '') {
+      // S-mdata-034 (finding mobile-data-031): branch on the status the probe
+      // actually saw — permission and rate-limit faults stop masquerading as
+      // a redirect defect.
       throw new Error(
-        'Live TV stream resolve failed: the server answer carried no readable ' +
-          'redirect — the native player cannot follow the admin-gated endpoint itself.',
+        `Live TV stream resolve failed: ${probeFailureForStatus(reply.status)}`,
       );
     }
     const streamUrl = toPlayableStreamUrl(reply.location);

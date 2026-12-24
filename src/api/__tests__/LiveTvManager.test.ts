@@ -18,7 +18,11 @@ jest.mock('axios', () => ({
   },
 }));
 
-import { liveTvManager, isNotConfiguredError } from '../LiveTvManager';
+import {
+  liveTvManager,
+  isNotConfiguredError,
+  LiveTvEnvelopeError,
+} from '../LiveTvManager';
 import apiClient, {
   getApiBaseUrl,
   buildRequestHeaders,
@@ -113,6 +117,39 @@ describe('LiveTvManager', () => {
     const result = await liveTvManager.getChannels();
     expect(mockedClient.get).toHaveBeenCalledWith('/admin/livetv/channels');
     expect(result).toEqual([sampleChannel]);
+  });
+
+  // S-mdata-034 (finding mobile-data-014): the blind unwrap used to ship
+  // undefined/200-junk to the store, where it died in a downstream .map
+  // TypeError. The guard refuses at the boundary with a typed error.
+  it('getChannels throws LiveTvEnvelopeError when the channels key is missing', async () => {
+    mockedClient.get.mockResolvedValue({ success: true } as never);
+    await expect(liveTvManager.getChannels()).rejects.toBeInstanceOf(
+      LiveTvEnvelopeError,
+    );
+    await expect(liveTvManager.getChannels()).rejects.toThrow(
+      /cannot read/,
+    );
+  });
+
+  it('getChannels throws LiveTvEnvelopeError on a success:false envelope', async () => {
+    mockedClient.get.mockResolvedValue({
+      success: false,
+      channels: [sampleChannel],
+    } as never);
+    await expect(liveTvManager.getChannels()).rejects.toMatchObject({
+      refusalCode: 'invalid_channels_envelope',
+    });
+  });
+
+  it('getChannels throws LiveTvEnvelopeError on 200-junk (channels not an array)', async () => {
+    mockedClient.get.mockResolvedValue({
+      success: true,
+      channels: 'not-a-list',
+    } as never);
+    await expect(liveTvManager.getChannels()).rejects.toBeInstanceOf(
+      LiveTvEnvelopeError,
+    );
   });
 
   it('getChannel GETs /admin/livetv/channels/{id} and unwraps .channel', async () => {
@@ -296,6 +333,39 @@ describe('LiveTvManager', () => {
 
       await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
         /no readable redirect/,
+      );
+    });
+
+    // S-mdata-034 (finding mobile-data-031): the null-location throw branches
+    // on response.status — permission and rate-limit faults stop masquerading
+    // as a redirect defect. One pin per branch.
+    it('names a 403 as a permission fault, not a redirect defect', async () => {
+      global.fetch = jest.fn(async () =>
+        reply({ status: 403, location: null }),
+      ) as unknown as typeof fetch;
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /not permitted to watch this channel \(403\)/,
+      );
+    });
+
+    it('names a 429 as a busy tuner', async () => {
+      global.fetch = jest.fn(async () =>
+        reply({ status: 429, location: null }),
+      ) as unknown as typeof fetch;
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /tuner is busy \(429 rate limit\)/,
+      );
+    });
+
+    it('names a 5xx as a tuner/server fault', async () => {
+      global.fetch = jest.fn(async () =>
+        reply({ status: 503, location: null }),
+      ) as unknown as typeof fetch;
+
+      await expect(liveTvManager.getChannelStreamUrl('c1')).rejects.toThrow(
+        /tuner\/server reported a fault \(503\)/,
       );
     });
 
@@ -484,8 +554,11 @@ describe('LiveTvManager', () => {
       expect(isNotConfiguredError(axiosErrorWithStatus(404))).toBe(true);
     });
 
-    it('is true for a 500 axios error', () => {
-      expect(isNotConfiguredError(axiosErrorWithStatus(500))).toBe(true);
+    // S-mdata-034 (finding mobile-data-031): 500 left the not-configured
+    // family — a genuine server fault must surface retryable, not hide
+    // behind "Live TV is not set up".
+    it('is false for a 500 axios error (genuine fault, retryable)', () => {
+      expect(isNotConfiguredError(axiosErrorWithStatus(500))).toBe(false);
     });
 
     it('is false for a 401 axios error', () => {
