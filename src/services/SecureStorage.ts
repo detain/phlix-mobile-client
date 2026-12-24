@@ -249,6 +249,14 @@ class SecureStorage {
     invalidateServerMemos(); // MW-106
     await afterVaultWrite(async () => {
       serverVaultEpoch++; // this op owns the vault truth from here (phlix-mobile-native-023)
+      // Review phlix-mobile-native-021: credential slots BEFORE the host/origin
+      // pins. A crash between the legs must never leave a FRESH pin bound to
+      // STALE creds — the direct SyncPlay lane dials whatever the pin says, so
+      // the pin may only ever describe tokens that are already durable. A
+      // half-write in the other direction (new pair, old pin) merely fails the
+      // dial closed. Mirrors the hub lane, which has always stored creds first.
+      await writeSlot(ACCESS_SERVICE, accessToken);
+      await writeSlot(REFRESH_SERVICE, refreshToken);
       await AsyncStorage.setItem(ISSUED_HOST_KEY, pinnedHost);
       // MW-108: keep the RAW minting base URL when the caller had one, so a
       // later logout can revoke at the issuing origin across a server change.
@@ -256,8 +264,6 @@ class SecureStorage {
         ISSUED_ORIGIN_KEY,
         ABSOLUTE_URL_RE.test(issuedHost) ? issuedHost : ''
       );
-      await writeSlot(ACCESS_SERVICE, accessToken);
-      await writeSlot(REFRESH_SERVICE, refreshToken);
       await AsyncStorage.multiRemove([ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY]);
       invalidateServerMemos(); // MW-106: the NEXT read sees this fresh pair
     });

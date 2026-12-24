@@ -115,6 +115,79 @@ describe('SecureStorage (token vault)', () => {
     });
   });
 
+  // Review phlix-mobile-native-021: the credential slots must land BEFORE the
+  // host/origin pins. A crash between the legs may only ever leave the SAFE
+  // half-write (new pair, old pin — the dial fails closed), never a fresh pin
+  // bound to stale creds — the direct SyncPlay lane dials whatever the pin
+  // says, so the pin must only describe tokens that are already durable.
+  describe('storeTokens write order (phlix-mobile-native-021)', () => {
+    /** Record every vault write — keychain slot or AsyncStorage key — in order. */
+    function instrumentVaultWrites(): {
+      sequence: string[];
+      restore: () => void;
+    } {
+      const keychain = jest.requireMock('react-native-keychain') as {
+        setGenericPassword: jest.Mock;
+      };
+      const storage = jest.requireMock('@react-native-async-storage/async-storage') as {
+        setItem: jest.Mock;
+      };
+      const originalKc = keychain.setGenericPassword;
+      const originalSet = storage.setItem;
+      const sequence: string[] = [];
+      keychain.setGenericPassword = jest.fn(
+        async (username: string, password: string, options?: { service?: string }) => {
+          sequence.push(`keychain:${options?.service ?? '?'}`);
+          return originalKc(username, password, options);
+        }
+      ) as jest.Mock;
+      storage.setItem = jest.fn(async (key: string, value: string) => {
+        sequence.push(`storage:${key}`);
+        return originalSet(key, value);
+      }) as jest.Mock;
+      return {
+        sequence,
+        restore: () => {
+          keychain.setGenericPassword = originalKc;
+          storage.setItem = originalSet;
+        },
+      };
+    }
+
+    it('pins the exact call sequence: ACCESS, REFRESH, then host and origin pins', async () => {
+      const { sequence, restore } = instrumentVaultWrites();
+      try {
+        await secureStorage.storeTokens('a', 'b', 'https://srv.example');
+      } finally {
+        restore();
+      }
+
+      expect(sequence).toEqual([
+        'keychain:com.phlix.mobile.access',
+        'keychain:com.phlix.mobile.refresh',
+        'storage:phlix.access_issued_host',
+        'storage:phlix.access_issued_origin',
+      ]);
+    });
+
+    it('a failed credential write lands NO pin — a fresh pin never binds stale creds', async () => {
+      keychainMock.setGenericPassword.mockRejectedValueOnce(new Error('keychain outage'));
+      const { sequence, restore } = instrumentVaultWrites();
+      try {
+        await expect(
+          secureStorage.storeTokens('a', 'b', 'https://srv.example')
+        ).rejects.toThrow('keychain outage');
+      } finally {
+        restore();
+      }
+
+      // The outage hit the FIRST credential write; nothing after it ran.
+      expect(sequence).toEqual(['keychain:com.phlix.mobile.access']);
+      expect(await AsyncStorage.getItem('phlix.access_issued_host')).toBeNull();
+      expect(await AsyncStorage.getItem('phlix.access_issued_origin')).toBeNull();
+    });
+  });
+
   describe('one-time AsyncStorage migration', () => {
     it('moves a pre-vault session into the keychain and deletes the plaintext', async () => {
       await AsyncStorage.setItem('access_token', 'legacy-access');
