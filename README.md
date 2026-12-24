@@ -651,10 +651,12 @@ automate (there is no fastlane or store-upload machinery in this repository).
 
 ### Android
 
-1. **Direct APK (shipped)**: every push to `master` republishes a rolling
-   `latest` GitHub prerelease carrying `app-release.apk`. The release build
-   currently uses the debug signing config, so the APK is **debug-signed** —
-   fine for sideload and testing, not for a store.
+1. **Direct APK (shipped)**: every push to `master` whose `Tests` workflow
+   went green at that same commit republishes a rolling `latest` GitHub
+   prerelease carrying `app-release.apk` (a red Tests run aborts the publish
+   and leaves the previous `latest` standing — see §CI/CD). The release
+   build currently uses the debug signing config, so the APK is
+   **debug-signed** — fine for sideload and testing, not for a store.
 2. **Google Play / F-Droid (manual)**: requires a real release keystore and a
    store-style (shrunk) build. The signing recipe lives in
    [docs/signing.md](docs/signing.md); code shrinking is already property-
@@ -721,11 +723,20 @@ Three GitHub Actions workflows — `test.yml`, `build-android.yml`,
   [docs/signing.md](docs/signing.md)) — and republish a rolling `latest`
   GitHub **prerelease** carrying the raw, directly installable APK
   (Actions artifacts are always served zipped; a Release is the only way
-  to offer a bare installable `.apk`).
+  to offer a bare installable `.apk`). That republish is gated on **Tests
+  success at the same head SHA** (S-monce-033): `release-latest` polls the
+  `Tests` workflow run for this commit and aborts before touching the tag or
+  the asset unless it finished `success` — a master push that builds green
+  under Gradle but is red under Jest/typecheck/lint/audit no longer moves
+  `latest`. The check is an API poll rather than a `needs:` because the test
+  suite lives in a different workflow file and `needs:` cannot cross files;
+  it fails closed, so a missing or unfinished Tests run leaves the previous
+  `latest` standing rather than publishing over it.
   <!-- M-MOBILE-56 (review mobile__writer): the semver-tag version badge up
        top was retired. The repo publishes no versioned git tags — the only
        tag is the release machinery's rolling `latest` (build-android.yml
-       re-points it at the current tip on every master push, publish-first:
+       re-points it at the current tip on a master push whose Tests run went
+       green at that commit — see the S-monce-033 gate above — publish-first:
        upload the asset, then force-move the tag and edit the release — it is
        never deleted first), which `sort=semver` can never resolve. The app's
        real version lives in package.json; the rolling `latest` GitHub

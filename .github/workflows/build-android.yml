@@ -21,6 +21,12 @@ on:
 # S-mobile-once-30 adds the fourth job (android-r8-probe, bottom of file):
 # it compiles with R8 switched on via -PenableMinify, uploads nothing and
 # publishes nothing, so it needs no permission beyond the read default.
+#
+# S-monce-033 (review mobile-once-034) adds one scope to the writer job
+# below: `actions: read` — the Tests-green publish gate polls the OTHER
+# workflow's run conclusion through the Actions API. That reads run status,
+# never repository contents; `contents: write` still belongs to
+# release-latest alone.
 permissions:
   contents: read
 
@@ -190,19 +196,72 @@ jobs:
   release-latest:
     name: Update "latest" prerelease
     needs: build-android-release
-    # On every master/main push, overwrite a rolling "latest" GitHub Release
-    # carrying the RAW release APK as a directly-downloadable asset (GitHub
-    # Actions artifacts are always served zipped — a Release is the only way to
-    # offer a bare, installable .apk). PRs don't reach here (the release build
-    # itself is gated to master/main).
+    # On every master/main push whose Tests workflow finished green at the
+    # SAME head SHA (the S-monce-033 gate below), overwrite a rolling "latest"
+    # GitHub Release carrying the RAW release APK as a directly-downloadable
+    # asset (GitHub Actions artifacts are always served zipped — a Release is
+    # the only way to offer a bare, installable .apk). PRs don't reach here
+    # (the release build itself is gated to master/main).
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-26.04
     permissions:
       contents: write
+      # S-monce-033 (review mobile-once-034): the gate step below reads the
+      # Tests workflow's run conclusion via the Actions API, which needs
+      # actions: read. A job-level permissions block REPLACES the workflow
+      # default rather than extending it, so the scope must be listed here.
+      actions: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # S-monce-033 (review mobile-once-034): gradle-green used to be this
+      # job's ONLY precondition — but the Jest/typecheck/lint/audit suite
+      # lives in a DIFFERENT workflow (test.yml), and no `needs:` relationship
+      # can cross workflow files. A master push whose Tests run was RED still
+      # moved the downloadable `latest`. This step is the cross-workflow
+      # equivalent of `needs: test`: it polls the Tests run for THIS branch
+      # at the identical head SHA until it reaches a terminal conclusion and
+      # aborts the job — before any tag/asset touch — unless that conclusion
+      # is `success`. Fail-closed on every arm: a non-success conclusion, a
+      # Tests run that never appears for this SHA, or a deadline reached with
+      # nothing completed all leave the previous `latest` standing (the
+      # publish-first MOB-22 step below is never reached). The wait window is
+      # 1h because Tests and the release build start together on the same
+      # push and the suite is serial (`jest --runInBand`): the gate waits out
+      # a slow Tests job rather than racing it.
+      - name: Gate on Tests success at this head SHA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 3600 ))
+          while :; do
+            conclusion="$(gh run list --repo "$GH_REPO" --workflow test.yml \
+              --branch "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" \
+              --json status,conclusion \
+              --jq '[.[] | select(.status == "completed")] | .[0].conclusion // "pending"')"
+            case "$conclusion" in
+              success)
+                echo "Tests is green at $GITHUB_SHA - publishing."
+                break
+                ;;
+              pending)
+                :
+                ;;
+              *)
+                echo "::error::Tests is '$conclusion' at $GITHUB_SHA - refusing to move latest." >&2
+                exit 1
+                ;;
+            esac
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::No completed Tests run at $GITHUB_SHA within the 1h window - refusing to move latest." >&2
+              exit 1
+            fi
+            sleep 30
+          done
 
       - name: Download Release APK
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
