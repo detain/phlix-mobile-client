@@ -17,13 +17,19 @@
 //   4. release commits EXACTLY ONE seek with the final SECONDS value,
 //   5. terminate (system takeover) abandons WITHOUT committing,
 //   6. canSeek=false renders a live, non-capturing display (grouped member),
-//   7. the touch→seconds mapping is exact and clamped (pure helper).
+//   7. the touch→seconds mapping is exact and clamped (pure helper),
+//   8. S-mui-020 (finding mobile-ui-023): the bar is a SLIDER to assistive
+//      tech — accessibilityValue {min,max,now} on every render, adjustable
+//      role + increment/decrement actions while locally seekable, and the
+//      responder band clears the 44pt floor (the visual track stays thin).
 //
 // The repo has NO React renderer in test deps (see SkipButton.test.tsx and
 // PlayerScreen.test.tsx for the doctrine). SeekBar uses two useState slots, so
 // a tiny slot-backed hook host stands in for the dispatcher: re-invoking the
 // component reads back the (mutated) slots — the renderer-free re-render.
 
+import * as fs from 'fs';
+import * as path from 'path';
 import type { ReactElement } from 'react';
 
 // ── slot-backed hook host (useState only — SeekBar uses nothing else) ──────
@@ -299,5 +305,146 @@ describe('scrubSecondsFromLocation — touch→seconds math (pure)', () => {
   it('an unmeasured track or unknown duration yields 0, never NaN', () => {
     expect(scrubSecondsFromLocation(100, 0, 600)).toBe(0);
     expect(scrubSecondsFromLocation(100, 300, 0)).toBe(0);
+  });
+});
+
+// ── S-mui-020 (finding mobile-ui-023): slider semantics + 44pt band ────────
+//
+// The announce law mirrors the searchRailTouchTargets idiom: the platform
+// floor is a LITERAL here (44), never the component's own constant, so
+// raising/lowering the style cannot self-satisfy the test. Props are read
+// off the rendered element through the same slot-backed host as above.
+
+/** The responder band is the sliderContainer (the scrub surface is absolute
+ *  top:0/bottom:0 over it) — pinned from source, like w12L10TouchTargets. */
+const seekBarSource = fs.readFileSync(
+  path.resolve(__dirname, '../../../../src/components/player/SeekBar.tsx'),
+  'utf8',
+);
+
+describe('SeekBar — S-mui-020 slider semantics (mobile-ui-023)', () => {
+  const DURATION = 600; // s
+
+  type Props = {
+    currentTime: number;
+    duration: number;
+    onSeek: jest.Mock;
+    canSeek: boolean;
+  };
+
+  function mount(props: Props) {
+    const host = new SlotHost();
+    const renderTree = () =>
+      host.render(() =>
+        (SeekBar as unknown as { type: (p: unknown) => unknown }).type(props),
+      );
+    return { host, renderTree, track: () => findTrack(renderTree())! };
+  }
+
+  const action = (el: El, actionName: string) =>
+    (
+      el.props.onAccessibilityAction as (e: unknown) => void
+    )({ nativeEvent: { actionName } });
+
+  it('announces the value {min:0, max:duration, now:currentTime} when seekable', () => {
+    const h = mount({ currentTime: 125, duration: DURATION, onSeek: jest.fn(), canSeek: true });
+    expect(h.track().props.accessibilityValue).toEqual({ min: 0, max: 600, now: 125 });
+  });
+
+  it('carries the value for a GROUPED MEMBER too (display-only, but hearable)', () => {
+    const h = mount({ currentTime: 300, duration: DURATION, onSeek: jest.fn(), canSeek: false });
+    expect(h.track().props.accessibilityValue).toEqual({ min: 0, max: 600, now: 300 });
+    // Display-only law holds: no role, no actions, no responder capture.
+    expect(h.track().props.accessibilityRole).toBeUndefined();
+    expect(h.track().props.accessibilityActions).toBeUndefined();
+    expect(h.track().props.onStartShouldSetResponder).toBeUndefined();
+  });
+
+  it('the value follows the DRAG preview, not the ticker, mid-scrub', () => {
+    const h = mount({ currentTime: 60, duration: DURATION, onSeek: jest.fn(), canSeek: true });
+    (h.track().props.onLayout as (e: unknown) => void)(layoutEvent(300));
+    (
+      h.track().props.onResponderGrant as (e: unknown) => void
+    )(responderEvent(150)); // 150/300 of 600 s = 300 s
+    h.renderTree();
+    const announced = findTrack(h.renderTree())!.props.accessibilityValue as {
+      min: number;
+      max: number;
+      now: number;
+    };
+    expect(announced).toEqual({ min: 0, max: 600, now: 300 });
+  });
+
+  it('role=adjustable + named increment/decrement actions while locally seekable', () => {
+    const h = mount({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true });
+    expect(h.track().props.accessibilityRole).toBe('adjustable');
+    expect(h.track().props.accessibilityActions).toEqual([
+      { name: 'increment', label: 'Skip forward' },
+      { name: 'decrement', label: 'Skip backward' },
+    ]);
+    expect(typeof h.track().props.onAccessibilityAction).toBe('function');
+  });
+
+  it('the adjustable semantics do NOT wait for onLayout (time math, no track)', () => {
+    // mount() above never fires onLayout — trackWidth is still 0 here.
+    const onSeek = jest.fn();
+    const h = mount({ currentTime: 100, duration: DURATION, onSeek, canSeek: true });
+    action(h.track(), 'increment');
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onSeek).toHaveBeenCalledWith(110); // +DOUBLE_TAP_SEEK_SECONDS
+  });
+
+  it('increment/decrement step ±10 s through the shared clamp', () => {
+    const spy = jest.fn();
+    const mid = mount({ currentTime: 100, duration: DURATION, onSeek: spy, canSeek: true });
+    action(mid.track(), 'decrement');
+    expect(spy).toHaveBeenNthCalledWith(1, 90);
+    action(mid.track(), 'increment');
+    expect(spy).toHaveBeenNthCalledWith(2, 110);
+
+    // Backward floors at 0; forward caps AT the duration (stepSeekSeconds).
+    const atStart = mount({ currentTime: 5, duration: DURATION, onSeek: spy, canSeek: true });
+    action(atStart.track(), 'decrement');
+    expect(spy).toHaveBeenNthCalledWith(3, 0);
+    const atEnd = mount({ currentTime: 595, duration: DURATION, onSeek: spy, canSeek: true });
+    action(atEnd.track(), 'increment');
+    expect(spy).toHaveBeenNthCalledWith(4, 600);
+  });
+
+  it('an unknown action is ignored (no seek)', () => {
+    const onSeek = jest.fn();
+    const h = mount({ currentTime: 100, duration: DURATION, onSeek, canSeek: true });
+    action(h.track(), 'magicTap');
+    expect(onSeek).toHaveBeenCalledTimes(0);
+  });
+
+  it('the name stays on the surface in both modes', () => {
+    const member = mount({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: false });
+    expect(member.track().props.accessibilityLabel).toBe('Seek');
+    const host = mount({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true });
+    expect(host.track().props.accessibilityLabel).toBe('Seek');
+  });
+});
+
+describe('SeekBar — S-mui-020 responder band clears the 44pt floor', () => {
+  const PLATFORM_MIN_TOUCH_PT = 44;
+
+  const styleHeight = (styleName: string): number => {
+    const m = seekBarSource.match(
+      new RegExp(`${styleName}: \\{[^}]*height: ([0-9]+),`, 's'),
+    );
+    expect(m).not.toBeNull();
+    return Number(m![1]);
+  };
+
+  it('the responder band (sliderContainer, spanned by the absolute surface) is >=44pt', () => {
+    expect(styleHeight('sliderContainer')).toBeGreaterThanOrEqual(PLATFORM_MIN_TOUCH_PT);
+    // The band claim is only real because the scrub surface stretches over
+    // the full container: pin the absolute top/bottom 0 geometry.
+    expect(seekBarSource).toMatch(/scrubSurface: \{[^}]*position: 'absolute',[^}]*top: 0,[^}]*bottom: 0,/s);
+  });
+
+  it('the visual track stays thin inside the band (the 4px line is not the target)', () => {
+    expect(styleHeight('sliderTrack')).toBeLessThan(10);
   });
 });

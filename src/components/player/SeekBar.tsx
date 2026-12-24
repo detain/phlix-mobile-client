@@ -40,15 +40,37 @@
 // identity), and a member-local seek desyncs from the group clock. PlayerScreen
 // therefore passes `canSeek={false}` while the viewer is a non-host member and
 // this bar renders as a live, non-capturing progress display.
+//
+// S-mui-020 (review mobile-ui-023): the bar is now a SLIDER to assistive tech,
+// not just to thumbs. The responder surface carries accessibilityValue
+// {min:0, max:duration, now:currentTime} on every render (a grouped member can
+// HEAR where the playhead sits even though the bar is display-only for them),
+// and while a local seek is authorized it also carries
+// accessibilityRole="adjustable" plus the iOS increment/decrement actions —
+// each one step of `DOUBLE_TAP_SEEK_SECONDS` (the repo's own relative-seek
+// law, src/utils/doubleTapSeek.ts) run through `stepSeekSeconds` (the same
+// clamp as every other seek: back floors at 0, forward caps AT the duration).
+// The step math never consults the measured track, so — unlike touch capture
+// — the adjustable semantics are deliberately NOT gated on `trackWidth`: a
+// VoiceOver user can seek before the first onLayout lands. The responder band
+// (sliderContainer, which the absolute scrub surface stretches over) is >=
+// the repo's 44pt platform floor (searchRailTouchTargets law); the visual
+// track stays thin inside it.
 
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import type { GestureResponderEvent, LayoutChangeEvent } from 'react-native';
+import type {
+  AccessibilityActionEvent,
+  GestureResponderEvent,
+  LayoutChangeEvent,
+} from 'react-native';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
 } from 'react-native-reanimated';
 import { fireHaptic } from '../../utils/haptics';
+import { DOUBLE_TAP_SEEK_SECONDS } from '../../utils/doubleTapSeek';
+import { stepSeekSeconds } from '../../syncplay/wireUnits';
 
 interface SeekBarProps {
   /** Live playback clock in SECONDS (fed by the native progress ticker). */
@@ -112,6 +134,10 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
   const dragFraction = useSharedValue(0);
 
   const isScrubbing = canSeek && duration > 0 && trackWidth > 0;
+  // S-mui-020: the adjustable (screen-reader) semantics deliberately SKIP the
+  // trackWidth gate touch capture needs — an increment/decrement step is pure
+  // time arithmetic, so VoiceOver can seek before the first onLayout lands.
+  const isAdjustable = canSeek && duration > 0;
   const displayedSeconds = dragSeconds ?? currentTime;
   const fraction = duration > 0 ? displayedSeconds / duration : 0;
 
@@ -156,6 +182,38 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
     onSeek(targetSeconds);
   };
 
+  /**
+   * S-mui-020 (finding mobile-ui-023): iOS increment/decrement actions (and
+   * the Android adjustable equivalent) step the playhead by the repo's own
+   * relative-seek law (`DOUBLE_TAP_SEEK_SECONDS`, src/utils/doubleTapSeek.ts)
+   * through the shared clamp seam (`stepSeekSeconds`) — the same arithmetic
+   * every other relative seek in the player runs, from the ANNOUNCED position.
+   */
+  const handleAccessibilityAction = (event: AccessibilityActionEvent): void => {
+    const { actionName } = event.nativeEvent;
+    if (actionName !== 'increment' && actionName !== 'decrement') {
+      return;
+    }
+    const delta =
+      actionName === 'increment'
+        ? DOUBLE_TAP_SEEK_SECONDS
+        : -DOUBLE_TAP_SEEK_SECONDS;
+    // Same commit tick as a drag release — a step IS a seek commit.
+    fireHaptic('light');
+    onSeek(stepSeekSeconds(displayedSeconds, delta, duration));
+  };
+
+  const adjustableHandlers = isAdjustable
+    ? {
+        accessibilityRole: 'adjustable' as const,
+        accessibilityActions: [
+          { name: 'increment', label: 'Skip forward' },
+          { name: 'decrement', label: 'Skip backward' },
+        ],
+        onAccessibilityAction: handleAccessibilityAction,
+      }
+    : {};
+
   const scrubbingHandlers = isScrubbing
     ? {
         onStartShouldSetResponder: () => true,
@@ -165,7 +223,6 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
         // System takeover (e.g. a notification steal): drop the preview,
         // NEVER commit an abandoned drag.
         onResponderTerminate: endPreview,
-        accessibilityLabel: 'Seek',
       }
     : {};
 
@@ -197,6 +254,16 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
           style={styles.scrubSurface}
           testID="seek-track"
           onLayout={handleLayout}
+          accessibilityLabel="Seek"
+          /* S-mui-020: the value is carried on EVERY render — a grouped
+             member (canSeek=false) can HEAR where the playhead sits even
+             though the bar is display-only for them. */
+          accessibilityValue={{
+            min: 0,
+            max: Math.floor(duration),
+            now: Math.floor(displayedSeconds),
+          }}
+          {...adjustableHandlers}
           {...scrubbingHandlers}
         />
       </View>
@@ -216,9 +283,13 @@ const styles = StyleSheet.create({
     fontSize: 12,
     minWidth: 50,
   },
+  // S-mui-020 (finding mobile-ui-023): this container IS the responder band —
+  // the absolute scrub surface stretches over it (top/bottom 0), so its height
+  // is the touch target. It must clear the repo's own 44pt platform floor
+  // (searchRailTouchTargets law); the visual track stays 4px inside it.
   sliderContainer: {
     flex: 1,
-    height: 30,
+    height: 44,
     justifyContent: 'center',
   },
   sliderTrack: {
@@ -238,7 +309,8 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: '#fff',
     marginLeft: -8,
-    top: 7,
+    // Centred on the 44pt band: track mid 22 − half-thumb 8 (S-mui-020).
+    top: 14,
   },
   // Transparent full-height capture layer over the track: the responder
   // surface is deliberately larger than the 4px visual track — a thumb you
