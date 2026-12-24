@@ -72,19 +72,36 @@ const CollectionsScreen: React.FC = () => {
   // re-focus (store keeps rows until the response lands — no flash).
   useFocusRefetch(() => loadCollections());
 
-  const openCreate = async () => {
-    setNewName('');
-    setSelectedLibraryId(null);
-    setShowCreate(true);
+  // S-mui-009 (mobile-ui-010): the old `catch { setLibraries([]) }` landed a
+  // failed fetch as a silent empty picker — the viewer saw "No libraries
+  // available" as if it were truth. The failure now routes through the REST
+  // error door (apiErrorMessage, S-ui-03) to an Alert offering a Retry
+  // without leaving the sheet.
+  const loadSheetLibraries = async () => {
     try {
       const libs = await libraryManager.getLibraries();
       setLibraries(libs);
       if (libs.length === 1) {
         setSelectedLibraryId(libs[0].id);
       }
-    } catch {
+    } catch (err) {
       setLibraries([]);
+      Alert.alert(
+        'Libraries Unavailable',
+        apiErrorMessage(err, 'Failed to load your libraries.'),
+        [
+          { text: 'Retry', onPress: () => void loadSheetLibraries() },
+          { text: 'OK', style: 'cancel' },
+        ]
+      );
     }
+  };
+
+  const openCreate = async () => {
+    setNewName('');
+    setSelectedLibraryId(null);
+    setShowCreate(true);
+    await loadSheetLibraries();
   };
 
   const handleCreate = async () => {

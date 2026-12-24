@@ -32,6 +32,10 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — collections create-sheet discloses a library-fetch failure instead of a silent empty picker (mobile-ui-010) (phlix-mobile-client__ui::S-mui-009) — 2026-12-24
+
+- `CollectionsScreen`'s `openCreate()` carried `catch { setLibraries([]) }`: a rejected `getLibraries()` landed as a silent empty picker and the sheet rendered "No libraries available" as if it were truth — the viewer had no signal the fetch failed and no way to retry without closing and reopening the sheet. The load now lives in `loadSheetLibraries()`; its catch routes the error through the REST error door (`apiErrorMessage`, S-ui-03) to an `Alert.alert('Libraries Unavailable', …)` offering a Retry that re-runs the fetch in place. `src/screens/__tests__/collectionsCreateSheetFailure.test.tsx` drives the real screen's hooks through the repo's hook-host venue and fails when the catch falls back to the empty picker with no user signal (proven red on the pre-cure code, green on the cure).
+
 ### Fixed — first tap on search results is no longer swallowed; results FlatList persists keyboard taps (mobile-ui-009) (phlix-mobile-client__ui::S-mui-008) — 2026-12-24
 
 - `SearchScreen` autofocuses the `SearchBar`, so the keyboard is up when the user first presses a result card; with no `keyboardShouldPersistTaps` the results `FlatList` treated that press as a keyboard-dismiss and dropped it — the card only opened on the second tap. The list now carries `keyboardShouldPersistTaps="handled"`, the sibling idiom (`LoginScreen`, `AdminPluginsScreen`), so the first tap dismisses the keyboard *and* lands on the card. The inline `keyExtractor={(item) => item.id}` moved to the module-scope S-ui-33 pattern (one stable function instead of a fresh closure per keystroke render). `src/screens/__tests__/SearchScreen.test.tsx` pins the prop on the results list and the keyExtractor's cross-render identity.
