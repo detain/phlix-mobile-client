@@ -24,6 +24,8 @@ ios/build-device/
 ios/Pods/
 ios/*.xcworkspace
 ios/main.jsbundle.js
+ios/main.jsbundle-simulator.map
+ios/main.jsbundle-device.map
 
 # Metro
 .metro-health-check*

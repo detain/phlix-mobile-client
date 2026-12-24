@@ -65,11 +65,40 @@ const literalList = (text: string): string[] => {
 
 describe('build-ios.yml Release upload captures BOTH slices\' dSYMs (S-mobile-once-49 M-1, once-050 law)', () => {
   it('the path list is the reviewed verbatim set (rename or drop ANY entry reddens this diff)', () => {
+    // The two `.map` entries landed with S-monce-042 (review
+    // phlix-mobile-once-059): composed release JS source maps.
     expect(literalList(step('Upload Release build artifacts'))).toEqual([
       'ios/main.jsbundle.js',
+      'ios/main.jsbundle-simulator.map',
+      'ios/main.jsbundle-device.map',
       'ios/build/Build/Products/**/PhlixMobile.app.dSYM/**',
       'ios/build-device/Build/Products/**/PhlixMobile.app.dSYM/**',
     ]);
+  });
+
+  it('both Release legs set SOURCEMAP_FILE and the upload carries exactly those maps (S-monce-042)', () => {
+    // The knob react-native-xcode.sh actually reads is SOURCEMAP_FILE (the
+    // finding's SOURCE_MAP_FILE is the retired pre-0.64 name — the yml header
+    // records the rename). An absolute path pins the payload to the repo
+    // regardless of the script-phase cwd.
+    expect(step('Build iOS (Release)')).toContain(
+      'SOURCEMAP_FILE=${{ github.workspace }}/ios/main.jsbundle-simulator.map',
+    );
+    expect(step('Build iOS (Release, device slice, unsigned)')).toContain(
+      'SOURCEMAP_FILE=${{ github.workspace }}/ios/main.jsbundle-device.map',
+    );
+    // Binding: every uploaded .map must be a path some leg emits, and the
+    // census keeps a third floating map entry from slipping in unpaired.
+    const maps = literalList(step('Upload Release build artifacts')).filter((p) =>
+      p.endsWith('.map'),
+    );
+    expect(maps.length).toBe(2);
+    for (const p of maps) {
+      expect(yml).toContain(`SOURCEMAP_FILE=\${{ github.workspace }}/${p}`);
+    }
+    // The Debug leg stays map-free: it ships no minified/bytecode payload.
+    expect(step('Build iOS (Debug)')).not.toContain('SOURCEMAP_FILE');
+    expect((yml.match(/SOURCEMAP_FILE=/g) ?? []).length).toBe(2);
   });
 
   it('the simulator AND device dSYM slices each survive verbatim (anti-once-050)', () => {

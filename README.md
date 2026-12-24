@@ -712,8 +712,12 @@ Three GitHub Actions workflows — `test.yml`, `build-android.yml`,
   unsigned: once for the iOS Simulator and once for the arm64 **device**
   slice (`generic/platform=iOS`), so a device-only break (signing-adjacent
   build settings, an arm64-only pod) is caught in CI rather than first at
-  the manual archive step. It uploads the JS bundle and both dSYMs (simulator
-  and device slices). There is
+  the manual archive step. It uploads the JS bundle, both dSYMs (simulator
+  and device slices) **and** both Release JS source maps (S-mobile-once-59 /
+  S-monce-042): each Release `xcodebuild` leg sets `SOURCEMAP_FILE`, so the
+  embedded Hermes bundle gets a composed bytecode→original-JS map that
+  de-minifies a release JS crash stack offline — the offset-triage route is
+  no longer the only answer for a minified release stack. There is
   still no device-signing or TestFlight/App Store automation and no `.ipa`;
   that remains the manual archive described in §Deployment.
 

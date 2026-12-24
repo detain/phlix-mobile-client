@@ -20,6 +20,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
 
+# Release JS source maps (review phlix-mobile-once-059, S-monce-042): both
+# Release xcodebuild legs below set SOURCEMAP_FILE, so the "Bundle React
+# Native code and images" phase composes a Hermes-bytecode -> original-JS
+# map for the EMBEDDED release bundle and the ios-build-release artifact
+# uploads it beside the dSYMs. A release JS crash stack therefore
+# de-minifies offline instead of dying at offset triage against stripped
+# bytecode. The finding text calls the knob SOURCE_MAP_FILE — that is the
+# pre-0.64 RN name; react-native-xcode.sh in this repo's RN 0.88 reads
+# SOURCEMAP_FILE (node_modules/react-native/scripts/react-native-xcode.sh:146).
+# The Debug leg needs no twin: it ships no minified/bytecode payload the
+# uploaded artifacts would need to decode.
 jobs:
   build-ios-debug:
     name: Build iOS (Debug)
@@ -180,13 +191,20 @@ jobs:
         run: npx metro build index.js --platform ios --out ios/main.jsbundle.js --minify false
 
       - name: Build iOS (Release)
+        # S-monce-042 (review phlix-mobile-once-059): SOURCEMAP_FILE makes the
+        # "Bundle React Native code and images" phase emit a composed Hermes
+        # source map for the EMBEDDED release bundle (react-native-xcode.sh
+        # reads this exact name; the finding's SOURCE_MAP_FILE is the retired
+        # pre-0.64 spelling — see the workflow header note). Absolute path so
+        # the script-phase cwd (ios/) cannot move the payload; a distinct
+        # file per leg so the two builds never overwrite each other's map.
         run: |
           xcodebuild -workspace ios/PhlixMobile.xcworkspace \
             -scheme PhlixMobile \
             -configuration Release \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath ios/build \
-            build CODE_SIGNING_ALLOWED=NO
+            build CODE_SIGNING_ALLOWED=NO SOURCEMAP_FILE=${{ github.workspace }}/ios/main.jsbundle-simulator.map
 
       - name: Build iOS (Release, device slice, unsigned)
         # MOB-47: the simulator slice above never compiles arm64-device code;
@@ -197,7 +215,7 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath ios/build-device \
-            build CODE_SIGNING_ALLOWED=NO
+            build CODE_SIGNING_ALLOWED=NO SOURCEMAP_FILE=${{ github.workspace }}/ios/main.jsbundle-device.map
 
       - name: Check every Release upload slice exists
         # PLATE2-MOBILE (owner-funded belt on the once-49 r1 I-1 residual):
@@ -207,7 +225,8 @@ jobs:
         # individually so losing ANY one fails the job here and names the
         # missing slice. The checked set mirrors the golden gate exactly —
         # src/__tests__/iosDsymPaths.gate.test.ts:68-72 pins (jsbundle file,
-        # simulator dSYM slice, device dSYM slice). The Debug leg needs no
+        # simulator dSYM slice, device dSYM slice, and both Release JS source
+        # maps, S-monce-042). The Debug leg needs no
         # twin: it is a single-entry list, where the whole-list refusal IS
         # the per-entry refusal.
         run: |
@@ -235,6 +254,8 @@ jobs:
             fi
           }
           check_file ios/main.jsbundle.js
+          check_file ios/main.jsbundle-simulator.map
+          check_file ios/main.jsbundle-device.map
           check_dsym_slice ios/build
           check_dsym_slice ios/build-device
           if [ "$missing" -ne 0 ]; then
@@ -257,8 +278,16 @@ jobs:
           # The device dSYM is the one that matters for crash symbolication of
           # shipped arm64 binaries; it used to be globbed out and lost while
           # only the simulator's was uploaded (review phlix-mobile-once-050).
+          #
+          # The two `.map` entries are the composed release JS source maps
+          # (S-monce-042, review phlix-mobile-once-059): Hermes-bytecode ->
+          # original-JS maps for each leg's embedded bundle, so a release JS
+          # crash stack de-minifies offline beside the dSYMs that symbolicate
+          # its native frames.
           path: |
             ios/main.jsbundle.js
+            ios/main.jsbundle-simulator.map
+            ios/main.jsbundle-device.map
             ios/build/Build/Products/**/PhlixMobile.app.dSYM/**
             ios/build-device/Build/Products/**/PhlixMobile.app.dSYM/**
           retention-days: 14
