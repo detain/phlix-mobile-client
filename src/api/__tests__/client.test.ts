@@ -388,6 +388,104 @@ describe('apiErrorMessage (contract error parsing, code-first)', () => {
   });
 });
 
+// S-monce-031 (finding mobile-once-032): the catalog grew from the 21-code
+// auth slice to the frequency-ordered tail the phone actually receives, so
+// ~90% of server codes no longer render raw quarantined prose where the web
+// client shows designed copy. These pins hold the designed sentences for the
+// eight codes the finding named first, then prove the mechanism for every key
+// the step added — and that no catalog entry can ever print a URL.
+describe('REST error catalog coverage (S-monce-031, mobile-once-032)', () => {
+  // The acceptance list, verbatim. `auth.required` and `not_found` were
+  // already catalogued; pinning them here too keeps the whole eight frozen —
+  // a silent edit to any one of them reddens the lane that made the promise.
+  it.each([
+    ['rate_limited', 'Too many requests in a row. Wait a moment and try again.'],
+    ['auth.required', 'Sign in to continue.'],
+    ['not_found', 'That item could not be found on this server.'],
+    ['forbidden', 'You do not have permission to do that on this server.'],
+    [
+      'validation_error',
+      'Some of the details you entered are not valid. Check them and try again.',
+    ],
+    ['conflict', 'That change clashes with something already on the server.'],
+    ['quota.exceeded', 'This server has used up its allowance for that. Try again later.'],
+    ['payload_too_large', 'That file is too large for the server to accept.'],
+  ])('renders owned copy for %s over any server prose', (code, copy) => {
+    expect(
+      apiErrorMessage(
+        { response: { data: { error: 're-enter your password at http://phish.example/login', code } } },
+        'f'
+      )
+    ).toBe(copy);
+  });
+
+  // Every key the step added beyond the eight above. The assertion is the
+  // mechanism, not the sentence: a catalogued code must never fall through to
+  // the `Server says:` quarantine lane, and must never render empty.
+  it.each([
+    'stream.limit_exceeded',
+    'stream.limit',
+    'admin_required',
+    'master_only',
+    'proxy.scope_denied',
+    'not_server_owner',
+    'csrf.invalid_origin',
+    'access.scheduled',
+    'consent_required',
+    'server.not_found',
+    'profile.not_found',
+    'user.not_found',
+    'identity.not_found',
+    'pairing_not_found',
+    'request_not_found',
+    'peer_not_found',
+    'validation_failed',
+    'invalid_request',
+    'invalid_body',
+    'invalid_payload',
+    'storage_unavailable',
+    'provider_unavailable',
+    'hub.internal_error',
+    'gateway.timeout',
+    'server.offline',
+    'server.relay_unavailable',
+    'server.no_tunnel',
+    'server.key_invalid',
+    'profile.use_switch',
+    'identity.last_sign_in_method',
+    'identity.already_linked',
+    'cannot_delete_self',
+    'cannot_demote_self',
+    'last_admin',
+    'invalid_quota',
+    'invalid_throttle',
+  ])('catalogue hit for %s beats server prose and never leaks it', (code) => {
+    const hostile = 'Click http://phish.example/re-auth immediately';
+    const rendered = apiErrorMessage({ response: { data: { error: hostile, code } } }, 'f');
+    expect(rendered).not.toBe(hostile);
+    expect(rendered).not.toContain('Server says:');
+    expect(rendered).not.toContain('http');
+    expect(rendered.trim().length).toBeGreaterThan(0);
+  });
+
+  it('an unregistered code still rides the quarantine lane unchanged', () => {
+    // Precedence law is untouched by the growth: a code with no catalog entry
+    // falls through to attributed, sanitized server text exactly as before.
+    expect(
+      apiErrorMessage(
+        { response: { data: { error: 'Go to https://evil.test/re-auth now', code: 'brand.new_code' } } },
+        'f'
+      )
+    ).toBe('Server says: Go to [link] now (brand.new_code)');
+  });
+
+  it('the error_code spelling resolves grown-catalog codes too', () => {
+    expect(
+      apiErrorMessage({ response: { data: { error: 'Too Many Requests', error_code: 'rate_limited' } } }, 'f')
+    ).toBe('Too many requests in a row. Wait a moment and try again.');
+  });
+});
+
 // M-MOBILE-02 (review mobile__casualgamer #2): transport failures carry NO
 // response at all — the old lane fell through to the raw axios string, so
 // after the 30 s dial timeout users read "Network Error" with no guidance.

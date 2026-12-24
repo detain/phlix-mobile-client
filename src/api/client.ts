@@ -417,6 +417,18 @@ const effectiveHeaders = async (
  * the same problem code-first (`describeSyncPlayError`); the REST lane now
  * follows the same precedence: catalog hit for the code → quarantined server
  * text → generic fallback.
+ *
+ * Growth law (review mobile-once-032, S-monce-031): the catalog is ordered by
+ * OBSERVED wire frequency, not by domain. The block above is the auth/session
+ * surface it started as; the sections below add the codes the server and hub
+ * emit on the wire TODAY that a phone screen can actually receive, then the
+ * status-named codes the finding measured as the bulk of un-catalogued
+ * traffic. A key is cheap and inert — an unmatched key never renders — so
+ * mirroring copy ahead of an emitter is the intended posture, exactly as
+ * `not_found` above did for the hub C1 leg: the code-first lane is live the
+ * day the emit lands. Entries marked RESERVED are NOT in the contracts
+ * registry yet; when one is minted its wire string must match the key here,
+ * or the entry silently becomes dead copy.
  */
 const REST_ERROR_USER_MESSAGES: Readonly<Record<string, string>> = {
   'auth.invalid_credentials': 'Invalid username or password.',
@@ -449,6 +461,79 @@ const REST_ERROR_USER_MESSAGES: Readonly<Record<string, string>> = {
   // instead of owned copy — 'That PIN was not accepted.' is the honest shape.
   'profile.pin_mismatch': 'That PIN is not correct.',
   'profile.no_pin': 'This profile has no PIN set on the server.',
+
+  // ── S-monce-031 (finding mobile-once-032): the tail the phone actually
+  // receives. Keys below are grouped by the HTTP status family they ride, in
+  // observed-frequency order (server + hub `error()` call-site census at the
+  // contracts v0.5.9 pin). Copy is viewer-facing: it names what happened and,
+  // where the viewer can act, what to do — never a URL, never a credential ask.
+
+  // Throttle and limits — the highest-frequency un-catalogued codes on the
+  // REST lane (server Response::rateLimited + StreamLimitMiddleware, hub 429/409).
+  'rate_limited': 'Too many requests in a row. Wait a moment and try again.',
+  'stream.limit_exceeded': 'You have reached the number of streams this server allows at once. Stop one and try again.',
+  'stream.limit': 'You have reached the number of streams this server allows at once.',
+  'quota.exceeded': 'This server has used up its allowance for that. Try again later.',
+
+  // Sign-in and permission — 401/403 surface beyond the auth block above.
+  // `forbidden` is the generic 403 sentence the finding counted; it is NOT in
+  // the contracts registry yet (the emitters name their domain code instead —
+  // auth.not_admin, access.scheduled, …), so it rides as RESERVED copy.
+  'forbidden': 'You do not have permission to do that on this server.',
+  'admin_required': 'This action needs a server administrator account.',
+  'master_only': 'Only the primary Hub can carry out that action.',
+  'proxy.scope_denied': 'Your Hub session is not allowed to reach that server.',
+  'not_server_owner': 'You do not own that server on your Hub account.',
+  'csrf.invalid_origin': 'That request came from an address this server does not trust. Sign in again.',
+  'access.scheduled': 'This profile is only allowed to sign in during its permitted hours.',
+  'consent_required': 'That action needs your consent. Confirm it and try again.',
+
+  // Not found — 404 family. Bare `not_found` above already carries the generic.
+  'server.not_found': 'That server is not registered with your Hub account.',
+  'profile.not_found': 'That profile no longer exists on this server.',
+  'user.not_found': 'No account with that name exists on this server.',
+  'identity.not_found': 'That sign-in method is no longer linked to your account.',
+  'pairing_not_found': 'That pairing has expired. Start it again from the other device.',
+  'request_not_found': 'That request is no longer on the server.',
+  'peer_not_found': 'That connected server is no longer paired with this one.',
+
+  // Bad request and validation — 400/422 family. `validation_error` and
+  // `conflict` are RESERVED: the registry names the domain code
+  // (validation_failed, invalid_body, …) and the emitters use it; these two
+  // cover the generic status sentence the finding measured, live the day a
+  // mint lands with this exact wire string.
+  'validation_error': 'Some of the details you entered are not valid. Check them and try again.',
+  'validation_failed': 'Some of the details you entered are not valid. Check them and try again.',
+  'conflict': 'That change clashes with something already on the server.',
+  'invalid_request': 'The server did not understand that request. Try again.',
+  'invalid_body': 'The server could not read what was sent. Try again.',
+  'invalid_payload': 'That upload was not accepted — it may be too large for the server.',
+
+  // Upload size — 413. RESERVED: today's hub 413 rides `invalid_payload`
+  // (above); this key catches the day the status gets its own registered code.
+  'payload_too_large': 'That file is too large for the server to accept.',
+
+  // Server-side state the viewer cannot fix — 5xx and relay/tunnel family.
+  'storage_unavailable': 'The server cannot reach its storage right now. Try again later.',
+  'provider_unavailable': 'The service that answers that lookup is not reachable from the server right now.',
+  'hub.internal_error': 'The Hub hit an internal error. Try again in a moment.',
+  'gateway.timeout': 'The Hub took too long to reach that server. Try again.',
+  'server.offline': 'That server is offline right now.',
+  'server.relay_unavailable': 'The relay to that server is not available right now.',
+  'server.no_tunnel': 'That server has no open tunnel to the Hub. Start it and try again.',
+  'server.key_invalid': "That server's Hub key is no longer valid. Re-enroll it.",
+
+  // Profile and identity switches — 409 family the server emits live.
+  'profile.use_switch': 'Switch to that profile first.',
+  'identity.last_sign_in_method': 'That is the only sign-in method left on your account, so it cannot be removed.',
+  'identity.already_linked': 'That sign-in method is already linked to a different account.',
+
+  // Account administration — 409 family the hub emits live.
+  'cannot_delete_self': 'You cannot delete the account you are signed in with.',
+  'cannot_demote_self': 'You cannot remove your own administrator rights.',
+  'last_admin': 'That is the last administrator account, so it cannot be changed.',
+  'invalid_quota': 'That quota value is not valid.',
+  'invalid_throttle': 'That throttle value is not valid.',
 };
 
 /** Wire-code shape: dotted lowercase snake tokens (plus legacy SCREAMING
