@@ -192,11 +192,32 @@ const ProfileSelectScreen: React.FC = () => {
 
   const renderProfile = ({ item }: { item: Profile }) => {
     const isActive = activeProfile?.id === item.id;
+    // S-mui-044 (phlix-mobile-ui-061): the active profile rode only the
+    // #0066cc border and the small 'Active' badge — color-first signalling a
+    // screen reader never hears. Follow the MediaCard label+role precedent
+    // (S-ui-35): the press target is announced as a button, carries its
+    // selected state via accessibilityState, and 'Active' is folded into the
+    // single spoken label so the state survives without the badge/color.
+    const ratingText = ratingToLabel(
+      labelToRating(item.settings?.content_rating ?? 'UNRATED')
+    );
+    const spokenLabel = [
+      item.name,
+      ratingText,
+      item.is_admin ? 'Admin' : null,
+      item.settings?.pin_required_for_admin ? 'PIN protected' : null,
+      isActive ? 'Active' : null,
+    ]
+      .filter((part): part is string => part !== null)
+      .join(', ');
     return (
       <View style={[styles.profileCard, isActive && styles.profileCardActive]}>
         <TouchableOpacity
           style={styles.profileMain}
           onPress={() => handleSelect(item)}
+          accessibilityRole="button"
+          accessibilityState={{ selected: isActive }}
+          accessibilityLabel={spokenLabel}
         >
           {item.avatar_url ? (
             <Image source={{ uri: item.avatar_url }} style={styles.avatar} resizeMethod="resize" />
