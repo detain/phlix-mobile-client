@@ -72,6 +72,17 @@ const ISSUED_ORIGIN_KEY = 'phlix.access_issued_origin';
  * lifecycle (written by storeHubTokens, wiped by clearHubTokens).
  */
 const HUB_ISSUED_HOST_KEY = 'phlix.hub_issued_host';
+/**
+ * The biometric gate's ARMED capability flag (review mobile-native-022).
+ * Deliberately UNPROTECTED — it records that the gate was armed, it is not
+ * the gate. Status reads (SettingsScreen mount) hit this key so opening
+ * Settings can never raise a biometric sheet; the OS-protected marker slot
+ * stays the only thing a cold start has to pass. Written only AFTER the
+ * protected write lands and cleared BEFORE the marker is wiped, so the flag
+ * can lag toward "off" (a real gate shown as off — the next arm rewrites
+ * both legs) but never claims a gate that does not exist.
+ */
+const BIOMETRIC_ARMED_KEY = 'phlix_biometric_armed';
 const ABSOLUTE_URL_RE = /^https?:\/\//i;
 /** Keychain username half — the password half is the credential itself. */
 const TOKEN_USERNAME = 'phlix';
@@ -454,7 +465,13 @@ class SecureStorage {
 
   /**
    * Arm the OS-enforced biometric gate by writing the marker slot under
-   * `BIOMETRY_ANY` + `WHEN_PASSCODE_SET_THIS_DEVICE_ONLY` access control.
+   * `BIOMETRY_ANY` + `WHEN_PASSCODE_SET_THIS_DEVICE_ONLY` access control,
+   * then mirror the arming into the unprotected capability flag that
+   * `isBiometricEnabled()` reads (review mobile-native-022). The flag is
+   * written only AFTER the protected write lands, so a `true` here can never
+   * be paired with a flag claiming a gate that does not exist; a flag write
+   * that fails after a successful arm leaves the gate real but the status
+   * mirror off — the next toggle-on rewrites both legs.
    *
    * Working posture (review mobile-native-004): iOS only lets a
    * `BIOMETRY_ANY`-protected item be read by an app bundle that declares
@@ -477,25 +494,45 @@ class SecureStorage {
           accessible: Keychain.ACCESSIBLE.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY,
         }
       );
-      return !!result;
+      if (!result) {
+        return false;
+      }
+      // The gate is real — land the unprotected status mirror after it.
+      await AsyncStorage.setItem(BIOMETRIC_ARMED_KEY, 'true');
+      return true;
     } catch {
       return false;
     }
   }
 
+  /**
+   * Gate STATUS only — reads the unprotected armed flag, never the
+   * `BIOMETRY_ANY` marker slot (review mobile-native-022). The old shape
+   * called `getGenericPassword` on the protected slot, so merely opening
+   * Settings raised a Face ID prompt the user never asked for. The
+   * protected read stays the property of `authenticateWithBiometric()`,
+   * which is the explicit action that means "authenticate me". A flag that
+   * disagrees with the slot is transient by construction: the flag is
+   * written only after a successful arm and cleared before a disarm, so the
+   * mount-time correction may lag toward `false` (the next arm rewrites
+   * both legs) but never claims a gate the OS would not enforce.
+   */
   async isBiometricEnabled(): Promise<boolean> {
     try {
-      const credentials = await Keychain.getGenericPassword({
-        service: `${SERVICE_NAME}.biometric`,
-      });
-      return !!credentials;
+      return (await AsyncStorage.getItem(BIOMETRIC_ARMED_KEY)) === 'true';
     } catch {
       return false;
     }
   }
 
-  /** Disarm the gate: wipe the protected marker slot (SettingsScreen toggle-off). */
+  /**
+   * Disarm the gate: drop the unprotected armed flag FIRST, then wipe the
+   * protected marker slot (SettingsScreen toggle-off). Clearing before the
+   * wipe keeps the flag's one-way law — it can never outlive the gate it
+   * describes.
+   */
   async disableBiometric(): Promise<void> {
+    await AsyncStorage.removeItem(BIOMETRIC_ARMED_KEY);
     await Keychain.resetGenericPassword({ service: `${SERVICE_NAME}.biometric` });
   }
 

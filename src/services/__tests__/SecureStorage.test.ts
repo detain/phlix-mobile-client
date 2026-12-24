@@ -26,6 +26,7 @@ const keychainMock = jest.requireMock('react-native-keychain') as {
   __resetKeychainMock: () => void;
   getGenericPassword: jest.Mock;
   setGenericPassword: jest.Mock;
+  resetGenericPassword: jest.Mock;
 };
 
 /**
@@ -268,22 +269,58 @@ describe('SecureStorage (token vault)', () => {
       const result = await secureStorage.enableBiometric();
       expect(result).toBe(false);
     });
+
+    it('arms the unprotected flag only after the protected marker write lands (S-mnative-020)', async () => {
+      // A refused arm (protected write throws) must never leave the status
+      // flag claiming a gate that does not exist.
+      keychainMock.setGenericPassword.mockRejectedValueOnce(new Error('refused'));
+      expect(await secureStorage.enableBiometric()).toBe(false);
+      expect(await AsyncStorage.getItem('phlix_biometric_armed')).toBeNull();
+      expect(await secureStorage.isBiometricEnabled()).toBe(false);
+
+      // A landed arm mirrors into the flag.
+      expect(await secureStorage.enableBiometric()).toBe(true);
+      expect(await AsyncStorage.getItem('phlix_biometric_armed')).toBe('true');
+    });
   });
 
-  describe('isBiometricEnabled', () => {
-    it('reflects the biometric service slot', async () => {
-      const result = await secureStorage.isBiometricEnabled();
-      expect(result).toBe(false); // empty mock store
+  describe('isBiometricEnabled (S-mnative-020: status never touches the protected slot)', () => {
+    it('reads only the unprotected armed flag — no keychain read at all', async () => {
+      expect(await secureStorage.isBiometricEnabled()).toBe(false);
 
-      // Seed the biometric service slot directly through the same API.
+      await secureStorage.enableBiometric();
+
+      keychainMock.getGenericPassword.mockClear();
+      expect(await secureStorage.isBiometricEnabled()).toBe(true);
+      // The whole point of the flag: opening Settings must never raise an
+      // OS biometric prompt, so the status read cannot touch the keychain.
+      expect(keychainMock.getGenericPassword).not.toHaveBeenCalled();
+    });
+
+    it('a marker seeded without the flag reports OFF (the flag is the status source)', async () => {
+      // Lag-toward-off is the safe half of the one-way law: the gate may
+      // physically exist while the mirror says no, and the next toggle-on
+      // rewrites both legs — but the mirror never claims a gate the OS
+      // would not enforce.
       await keychainMock.setGenericPassword('biometric_enabled', 'true', {
         service: 'com.phlix.mobile.biometric',
       });
-      expect(await secureStorage.isBiometricEnabled()).toBe(true);
+      expect(await secureStorage.isBiometricEnabled()).toBe(false);
     });
 
-    it('returns false when Keychain check throws', async () => {
-      keychainMock.getGenericPassword.mockRejectedValueOnce(new Error('Keychain error'));
+    it('disableBiometric clears the flag BEFORE the protected wipe', async () => {
+      // Order proof via failure injection: if the flag clear rode after the
+      // reset, a throwing wipe would strand the flag ON over a gate the
+      // user just disarmed.
+      await secureStorage.enableBiometric();
+      keychainMock.resetGenericPassword.mockRejectedValueOnce(new Error('wipe failed'));
+      await expect(secureStorage.disableBiometric()).rejects.toThrow('wipe failed');
+      expect(await AsyncStorage.getItem('phlix_biometric_armed')).toBeNull();
+      expect(await secureStorage.isBiometricEnabled()).toBe(false);
+    });
+
+    it('returns false when the flag read throws', async () => {
+      (AsyncStorage.getItem as jest.Mock).mockRejectedValueOnce(new Error('storage down'));
       const result = await secureStorage.isBiometricEnabled();
       expect(result).toBe(false);
     });

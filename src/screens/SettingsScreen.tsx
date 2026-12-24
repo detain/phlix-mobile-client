@@ -387,7 +387,10 @@ const SettingsScreen: React.FC = () => {
   // M-MOBILE-33 — the OS marker slot is the authority for the biometric gate;
   // the persisted settings flag is only a UI mirror. If the vault lost the
   // marker (device wipe, keychain eviction) the switch must not lie about a
-  // gate that no longer exists.
+  // gate that no longer exists. The status read itself goes through the
+  // unprotected armed flag (review mobile-native-022): opening Settings must
+  // never raise a Face ID prompt — the protected read belongs to
+  // authenticateWithBiometric's explicit cold-start action only.
   useEffect(() => {
     let active = true;
     secureStorage
