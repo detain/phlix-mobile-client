@@ -6,7 +6,7 @@
  */
 
 // src/api/__tests__/AuthManager.test.ts
-import { authManager } from '../AuthManager';
+import { authManager, QuickConnectCodeError } from '../AuthManager';
 import apiClient, { getApiBaseUrl, absolutizeApiPath } from '../client';
 import { secureStorage } from '../../services/SecureStorage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -107,6 +107,89 @@ describe('AuthManager', () => {
 
     expect(mockedClient.get).toHaveBeenCalledWith('/auth/me');
     expect(user.username).toBe('bob');
+  });
+
+  // S-mdata-013 (finding phlix-mobile-data-008): the pairing code arrives from
+  // a scanned QR — untrusted bytes. Both legs shape-gate /^[A-Za-z0-9]{4,12}$/
+  // BEFORE fetch (typed refusal, nothing sent) and pass the surviving code
+  // through encodeURIComponent, so a QR string carrying '/', '#', '?' can
+  // never mutate the effective same-origin path.
+  describe('quick-connect code gate + encoding (S-mdata-013)', () => {
+    it('status leg GETs the built URL with the code encoded', async () => {
+      mockedClient.get.mockResolvedValue({ state: 'pending' });
+
+      const res = await authManager.getQuickConnectStatus('ACDEFG');
+
+      // encodeURIComponent is identity on the shape-gate survivors — the
+      // built URL is pinned exactly, and the gate above it is the wall.
+      expect(mockedClient.get).toHaveBeenCalledWith(
+        `/auth/quick-connect/${encodeURIComponent('ACDEFG')}/status`
+      );
+      expect(res).toEqual({ state: 'pending' });
+    });
+
+    it('approve leg POSTs the built URL with the code encoded and { secret }', async () => {
+      mockedClient.post.mockResolvedValue({ state: 'approved' });
+
+      const state = await authManager.approveQuickConnect('ACDEFG', 'sec-1');
+
+      expect(mockedClient.post).toHaveBeenCalledWith(
+        `/auth/quick-connect/${encodeURIComponent('ACDEFG')}/approve`,
+        { secret: 'sec-1' }
+      );
+      expect(state).toBe('approved');
+    });
+
+    it('the gate is exactly the declared shape: 4 and 12 pass, 3 and 13 refuse', async () => {
+      mockedClient.get.mockResolvedValue({ state: 'pending' });
+
+      await authManager.getQuickConnectStatus('ABCD');
+      await authManager.getQuickConnectStatus('ABCDEFGHIJKL');
+      expect(mockedClient.get).toHaveBeenCalledTimes(2);
+
+      await expect(authManager.getQuickConnectStatus('ABC')).rejects.toBeInstanceOf(
+        QuickConnectCodeError
+      );
+      await expect(
+        authManager.getQuickConnectStatus('ABCDEFGHIJKLM')
+      ).rejects.toBeInstanceOf(QuickConnectCodeError);
+      expect(mockedClient.get).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      'AC/DE#F?',
+      'a/b',
+      'a#b',
+      'a?b',
+      'ab', // too short
+      'abcdefghijklm', // too long
+      'ab@cd', // authority-forging character class
+      '', // empty
+      '   ', // whitespace
+    ])('a QR code %s is refused with the typed error and NOTHING is fetched', async (code) => {
+      await expect(
+        authManager.getQuickConnectStatus(code)
+      ).rejects.toBeInstanceOf(QuickConnectCodeError);
+      await expect(
+        authManager.approveQuickConnect(code, 'sec')
+      ).rejects.toBeInstanceOf(QuickConnectCodeError);
+
+      // The effective same-origin path is unmutatable: no fetch at all for
+      // a hostile string — the built URL never exists.
+      expect(mockedClient.get).not.toHaveBeenCalled();
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('the refusal carries the stable machine code', async () => {
+      const err = await authManager
+        .getQuickConnectStatus('a/b')
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(QuickConnectCodeError);
+      expect((err as QuickConnectCodeError).refusalCode).toBe(
+        'invalid_pairing_code_shape'
+      );
+    });
   });
 
   it('logout POSTs the root-level /auth/logout revoke leg, then clears local credentials', async () => {

@@ -53,6 +53,42 @@ export interface QuickConnectStatus {
 }
 
 /**
+ * S-mdata-013 (finding phlix-mobile-data-008): the pairing-code shape gate
+ * both quick-connect legs run BEFORE the fetch. Deliberately broader than
+ * the TV's six-letter alphabet (the ui belt in QuickConnectScreen stays
+ * tighter, and the server owns the exact alphabet): this gate's job is the
+ * WIRE. An unvalidated QR string carrying '/', '#', '?' or '@' could
+ * otherwise rewrite the effective same-origin path or forge an
+ * authority-looking segment. Alphanumeric, 4-12 chars — nothing left for
+ * any encoder to turn back into structure.
+ */
+export const PAIRING_CODE_SHAPE = /^[A-Za-z0-9]{4,12}$/;
+
+/**
+ * A wrongly-shaped pairing code refused locally, before any request leaves.
+ * Same typed-refusal shape as WebAuthnRpIdError so UI + logs name the law
+ * that fired instead of guessing from prose.
+ */
+export class QuickConnectCodeError extends Error {
+  readonly refusalCode: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'QuickConnectCodeError';
+    this.refusalCode = code;
+  }
+}
+
+function assertPairingCode(code: string): void {
+  if (!PAIRING_CODE_SHAPE.test(code)) {
+    throw new QuickConnectCodeError(
+      'invalid_pairing_code_shape',
+      'Invalid pairing code.'
+    );
+  }
+}
+
+/**
  * Storage-boundary gate for the cached profile blob (S-data-26, finding
  * phlix-mobile-data-031). The AsyncStorage 'user' value is UNTRUSTED bytes:
  * hand-edited on a rooted device, half-written when the process died inside
@@ -186,10 +222,16 @@ class AuthManager {
    * `pairing_not_found` envelope — anti-oracle by contract). The wire shape
    * is the server's state enum verbatim; read it as delivered, exactly as
    * getMe() above trusts its envelope.
+   *
+   * S-mdata-013 (finding phlix-mobile-data-008): the code is QR-scanned
+   * input — UNTRUSTED. Shape-gate first (typed refusal, nothing sent), then
+   * encodeURIComponent, so a hostile string can never mutate the effective
+   * same-origin path.
    */
   async getQuickConnectStatus(code: string): Promise<QuickConnectStatus> {
+    assertPairingCode(code);
     return apiClient.get<QuickConnectStatus>(
-      `/auth/quick-connect/${code}/status`
+      `/auth/quick-connect/${encodeURIComponent(code)}/status`
     );
   }
 
@@ -206,13 +248,17 @@ class AuthManager {
    * No cleartext-credential gate here: the pairing secret is not an account
    * credential — the TV already printed it in the open, and the server's
    * own limiter bounds any abuse of it over http.
+   *
+   * S-mdata-013: same QR-input law as the status leg — shape-gate before
+   * fetch (typed refusal), encode the code on the wire.
    */
   async approveQuickConnect(
     code: string,
     secret: string
   ): Promise<QuickConnectState> {
+    assertPairingCode(code);
     const res = await apiClient.post<{ state: QuickConnectState }>(
-      `/auth/quick-connect/${code}/approve`,
+      `/auth/quick-connect/${encodeURIComponent(code)}/approve`,
       { secret }
     );
     return res.state;
