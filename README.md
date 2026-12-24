@@ -83,13 +83,20 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   straight to titles starting with any letter (letters with no matches are
   greyed out). Results page in as you scroll.
 - **User Preferences**: Settings is a scroll of section cards — Account, Profiles,
-  Library, Security, Parental controls, Hub, Playback, Downloads, Notifications,
-  Server and About (an Admin card appears only for server administrators) — with
-  real switches inside them. **Playback**: **Start playing automatically** and
+  Library, Security, Parental controls, Hub, Playback, Appearance, Downloads,
+  Notifications, Server and About (an Admin card appears only for server
+  administrators) — with real switches inside them. **Playback**: **Start
+  playing automatically** and
   **Auto-play next episode**, plus a **Default video quality** row that opens a
   picker — **Auto**, 2160p (4K), 1080p (Full HD), 720p (HD), 480p (SD) — whose
-  choice seeds every player session. **Downloads**: **Download over Wi-Fi only**
-  genuinely holds queued downloads while you're on cellular. **Notifications**:
+  choice seeds every player session. **Appearance**: signed-in users get a
+  **Theme** row fed by the server's own theme gallery (built-ins plus
+  installed-and-enabled UI-theme plugins); the pick is saved to your account,
+  and which themes actually render on mobile — how plugin themes layer over
+  their parent chain, and what a saved id the server no longer knows becomes —
+  is spelled out in [docs/themes.md](docs/themes.md). **Downloads**: **Download
+  over Wi-Fi only** genuinely holds queued downloads while you're on cellular.
+  **Notifications**:
   the **Notifications** switch gates the app's *local* notifications only (a
   finished download, and titles newly added to your library while the app is
   open — there are no push notifications, by deliberate skip: see "Push
@@ -130,6 +137,19 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   WebSocket (`:8097`) and the hub-relay route (`:8804/syncplay/{server_id}`)
   when the session came through a hub — and BOTH carry the credential in the
   `Sec-WebSocket-Protocol: bearer, <jwt>` subprotocol, never in the URL.
+- **Quick Connect**: Pair a TV with your account from your phone. The TV shows
+  a **6-letter pairing code**; tap **Quick Connect** on the login screen — it
+  waits for you to sign in, then opens the pairing screen. Type the code and
+  **Check pairing**; codes use only the confusable-free letters your TV names
+  (A, C, D, E, F, G, H, J, K, M, N, P, Q, R, T, V, W, X, Y — no I, L, O, S, U,
+  B or Z), and a wrongly-shaped code is caught on the spot instead of sent.
+  While the pairing is **pending**, paste the pairing secret your TV's QR
+  carries and **Approve** — your session, not any typed field, is the approval
+  authority, so the TV signs in as you. A spent pairing never offers Approve
+  again: **approved**, **denied** and **expired** each answer with their own
+  honest notice (an expired code says start again on your TV). There is no
+  camera scanner in the app — both halves the TV displays are typed or
+  pasted.<!-- S-monce-016 -->
 - **Downloads**: Download movies and shows from their detail screen and watch them
   offline later. Every task lives through a visible lifecycle — **Queued**,
   then a percentage with a progress bar and a pause button, **Paused —
@@ -239,8 +259,12 @@ Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keych
 | [README.md](README.md) | This file — overview, setup, configuration, build/run, deployment |
 | [DEVELOPER.md](DEVELOPER.md) | Architecture deep-dive: source layout, navigation, API layer, state, native modules |
 | [docs/signing.md](docs/signing.md) | Release signing for Android (keystore) and iOS (certificates, profiles, exportOptions) |
+| [docs/themes.md](docs/themes.md) | Which themes actually render on this client and what Settings → Appearance → Theme writes (built-ins, plugin layering, unknown-id disclosure) |
+| [docs/data-safety.md](docs/data-safety.md) | Google Play Data-Safety / App Store privacy-label working worksheet — every collection site traced to a code cite |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | Privacy policy draft source text — STATUS: DRAFT; publication and the store-listing answers are owner-gated (open questions enumerated there) |
 | [CHANGELOG.md](CHANGELOG.md) | Landed-change history (repo-local format, see its header preamble) |
 | [AGENTS.md](AGENTS.md) | Contributor/agent ground rules for this repo (store-vs-stores trap, wire law, venue — terms defined in *Reading the docs* below) |
+| [CLAUDE.md](CLAUDE.md) | The condensed agent-context regeneration Claude Code loads (same ground rules as AGENTS.md; full per-file docs live in DEVELOPER.md) |
 
 ### Reading the docs
 
