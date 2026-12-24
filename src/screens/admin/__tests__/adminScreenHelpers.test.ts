@@ -6,6 +6,8 @@
  */
 
 // src/screens/admin/__tests__/adminScreenHelpers.test.ts
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   USER_STATUS_FILTERS,
   filterUsersByStatus,
@@ -617,5 +619,63 @@ describe('activeStreamLabel (S-mobile-once-37)', () => {
     expect(activeStreamLabel('dev-1', 'transcode')).toBe('dev-1 · transcode');
     expect(activeStreamLabel('dev-1', '')).toBe('dev-1 · direct');
     expect(activeStreamLabel('dev-1', undefined)).toBe('dev-1 · direct');
+  });
+});
+
+// ── S-mui-038 / mobile-ui-048: security-helper anti-bypass guard ───────────
+//
+// validatePluginUrl is pinned above as a pure function, but a pure pin gives
+// false comfort if the screen ever stops calling it. Until the S-mui-001
+// render legs exist (then a behavioral case 'install with non-allowlisted url
+// → helper refuses, zero store call' replaces this arm), this source-pin
+// guards the wiring itself: AdminPluginsScreen must pipe every URL it hands
+// to the store through validatePluginUrl BEFORE the store call, and must
+// never reach the network directly — useAdminStore is the only door.
+
+describe('AdminPluginsScreen routes URL input through validatePluginUrl (mobile-ui-048 guard)', () => {
+  const screenSource = fs.readFileSync(
+    path.resolve(__dirname, '../AdminPluginsScreen.tsx'),
+    'utf8'
+  );
+
+  const fnBody = (start: string, end: string): string => {
+    const from = screenSource.indexOf(start);
+    const to = screenSource.indexOf(end);
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(to).toBeGreaterThan(from);
+    return screenSource.slice(from, to);
+  };
+
+  it('imports validatePluginUrl from the security helpers', () => {
+    expect(screenSource).toMatch(
+      /import\s*\{[^}]*\bvalidatePluginUrl\b[^}]*\}\s*from\s*'\.\/adminScreenHelpers'/
+    );
+  });
+
+  it('install: validates the URL ahead of any store call, and refuses on error', () => {
+    const body = fnBody('const handleInstall', 'const handleToggle');
+    expect(body).toMatch(/validatePluginUrl\(installUrl\)/);
+    expect(body).toMatch(/if \(validationError\)/);
+    expect(
+      body.indexOf('validatePluginUrl(installUrl)')
+    ).toBeLessThan(body.indexOf('installPlugin(installUrl'));
+  });
+
+  it('add-source: validates the URL ahead of any store call, and refuses on error', () => {
+    const body = fnBody('const handleAddSource', 'const handleRemoveSource');
+    expect(body).toMatch(/validatePluginUrl\(sourceUrl\)/);
+    expect(body).toMatch(/if \(validationError\)/);
+    expect(
+      body.indexOf('validatePluginUrl(sourceUrl)')
+    ).toBeLessThan(body.indexOf('addCatalogSource(sourceUrl'));
+  });
+
+  it('never bypasses the store with a direct network call', () => {
+    // A raw fetch/axios in this screen would be an install path that skips
+    // validatePluginUrl (and the store) entirely — the bypass this guard
+    // exists to catch.
+    expect(screenSource).not.toMatch(/\bfetch\s*\(/);
+    expect(screenSource).not.toMatch(/\baxios\b/);
+    expect(screenSource).not.toMatch(/XMLHttpRequest/);
   });
 });
