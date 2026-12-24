@@ -637,3 +637,103 @@ describe('SyncPlayTransport — malformed password hash is a hard refusal (phlix
     transport.destroy();
   });
 });
+
+// ---------------------------------------------------------------------------
+// phlix-mobile-data-035/048 (S-mdata-031): the unified egress-truth contract.
+// Every boolean verb of SyncPlayTransport returns the library dispatch verdict
+// FOLDED with the sink latch (`dispatched && lastSinkOk`) — never either leg
+// alone. The retired arms each carried one half: the command family
+// (`return this.lastSinkOk`) reported a STALE latch true on the no-group
+// false-without-send path, and `sendChat`/`leaveGroup` (bare dispatch)
+// reported true for a frame the CLOSED socket never took. Either way the
+// service's optimistic-mirror law (phlix-mobile-data-021) could move the store
+// on a frame that never hit the wire. These tests pin both failure directions
+// plus the happy path, verb by verb.
+// ---------------------------------------------------------------------------
+
+describe('SyncPlayTransport — egress truth is dispatch AND latch, folded (phlix-mobile-data-035/048)', () => {
+  function storeGroupFixture(): SyncPlayGroup {
+    return {
+      id: 'sp_abc123',
+      name: 'Party',
+      members: [{ id: 'a', name: 'Ann', isHost: true, joinedAt: 1_700_000_000_000 }],
+      currentMediaId: 'm1',
+      playbackState: 'playing',
+      playbackPosition: 30,
+      hostId: 'a',
+      hasPassword: false,
+    };
+  }
+
+  function makeTransport(): { transport: SyncPlayTransport; socket: FakeSocket } {
+    const socket = new FakeSocket('wss://example.test/syncplay');
+    socket.markOpen();
+    const transport = new SyncPlayTransport(
+      'a',
+      'Ann',
+      { getSocket: () => socket as unknown as WebSocket, onSendResult: () => {} },
+      {},
+    );
+    return { transport, socket };
+  }
+
+  type Verb = (t: SyncPlayTransport, g: SyncPlayGroup | null, id: string) => boolean;
+  const VERBS: ReadonlyArray<readonly [string, Verb]> = [
+    ['sendPlay', (t, g, id) => t.sendPlay(40_000, g, id)],
+    ['sendPause', (t, g, id) => t.sendPause(40_000, g, id)],
+    ['sendSeek', (t, g, id) => t.sendSeek(30_000, 40_000, g, id)],
+    ['reportPosition', (t, g, id) => t.reportPosition(40_000, true, g, id)],
+    ['sendChat', (t, g, id) => t.sendChat('hello', g, id)],
+    ['leaveGroup', (t, g, id) => t.leaveGroup(g, id)],
+  ];
+
+  beforeAll(() => {
+    FakeSocket.instances = [];
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    FakeSocket.instances = [];
+  });
+
+  it.each(VERBS)('%s: true only on a confirmed send (warm cache, OPEN socket)', (_name, call) => {
+    const { transport, socket } = makeTransport();
+
+    expect(call(transport, storeGroupFixture(), 'a')).toBe(true);
+    expect(socket.sent.length).toBeGreaterThan(0);
+    transport.destroy();
+  });
+
+  it.each(VERBS)('%s: false when the socket never took the frame (dispatch true, sink false)', (_name, call) => {
+    const { transport, socket } = makeTransport();
+    // Warm the cache through the INBOUND rail (the join path's own lane) so
+    // the group-gate passes without any verb having touched the socket yet.
+    transport.handleInbound(JSON.stringify(stateFrame('a')), null, 'a');
+    socket.close();
+    socket.sent.length = 0;
+
+    // The library dispatches (cache holds the group) but write() refuses:
+    // the retired bare-dispatch arms (sendChat/leaveGroup) returned TRUE here.
+    expect(call(transport, null, 'a')).toBe(false);
+    expect(socket.sent).toHaveLength(0);
+    transport.destroy();
+  });
+
+  it.each(VERBS)('%s: false on no-dispatch even with a stale latch true (cold cache after a real send)', (_name, call) => {
+    const { transport, socket } = makeTransport();
+    // A confirmed send first: the latch is now true — the state the retired
+    // command-family arms (`return this.lastSinkOk`) misread as success.
+    expect(call(transport, storeGroupFixture(), 'a')).toBe(true);
+    // Cold transport-state cache (onDisconnect clears the group; the store
+    // truth is null too, so priming cannot refill it) while the latch stays
+    // stale true.
+    transport.onSocketClosed();
+    socket.sent.length = 0;
+
+    // The retired mobile-data-048 path: no group → library false → the fold
+    // must report false, not the stale latch.
+    expect(call(transport, null, 'a')).toBe(false);
+    expect(socket.sent).toHaveLength(0);
+    transport.destroy();
+  });
+});

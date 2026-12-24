@@ -23,10 +23,14 @@
  *    group_state from the store so the library's group-gates pass. In
  *    production the real join group_state fills the cache first and priming is
  *    a no-op (it only runs when client.getGroup() === null).
- *  - Egress truth: library senders return "frame was dispatched", not "the
- *    socket took it"; lastWriteSucceeded() reports the SINK outcome so the
- *    service can keep its optimistic-mirror law (phlix-mobile-data-021: store
- *    writes only on a frame that actually hit an OPEN socket).
+ *  - Egress truth (ONE contract, S-mdata-031): library senders return "frame
+ *    was dispatched", not "the socket took it", and the sink outcome lives in
+ *    lastWriteSucceeded(). EVERY boolean verb of this adapter therefore returns
+ *    the two legs FOLDED — `dispatched && this.lastSinkOk` — never one of them
+ *    alone, so the service can keep its optimistic-mirror law
+ *    (phlix-mobile-data-021: store writes only on a frame that actually hit an
+ *    OPEN socket). The per-verb docblock above the command family states why
+ *    the fold, not either leg, is the only honest answer.
  *  - Every outbound verb is the library's. requestGroupList() /
  *    requestHostTransfer() are thin egress-truth wrappers over its own
  *    listGroups() / transferHost() senders; S-sp-019 retired the hand-rolled
@@ -169,6 +173,18 @@ export class SyncPlayTransport {
   }
 
   // --- outbound actions (each ensures the group cache before delegating) ---
+  //
+  // EGRESS-TRUTH CONTRACT (phlix-mobile-data-035/048, S-mdata-031): every
+  // boolean verb below returns the library dispatch verdict FOLDED with the
+  // sink latch — `dispatched && this.lastSinkOk` — never either leg alone.
+  // The dispatch verdict says "a frame was handed to the send sink"; the
+  // latch says "the last frame the sink saw actually hit an OPEN socket".
+  // Either leg in isolation can report a send that never happened: dispatch
+  // true over a CLOSED socket, or — the mobile-data-048 bug — a no-group
+  // false dispatch reading a STALE latch true left by the previous verb's
+  // successful write. Only the fold is egress truth, and it is the premise
+  // of the service's optimistic-mirror law (phlix-mobile-data-021): the
+  // store moves only on a frame that hit the wire.
 
   /**
    * Fail-loud law (phlix-mobile-data-022): a DEFINED `passwordHash` that is
@@ -206,36 +222,44 @@ export class SyncPlayTransport {
   /** Leave: ensure a cache exists (store seam) so the frame can carry group_id. */
   leaveGroup(storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    return this.client.leaveGroup();
+    const dispatched = this.client.leaveGroup();
+    return dispatched && this.lastSinkOk;
   }
 
   sendPlay(positionMs: number, storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    this.client.sendPlay(positionMs);
-    return this.lastSinkOk;
+    const dispatched = this.client.sendPlay(positionMs);
+    return dispatched && this.lastSinkOk;
   }
 
   sendPause(positionMs: number, storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    this.client.sendPause(positionMs);
-    return this.lastSinkOk;
+    const dispatched = this.client.sendPause(positionMs);
+    return dispatched && this.lastSinkOk;
   }
 
   sendSeek(fromMs: number, toMs: number, storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    this.client.sendSeek(fromMs, toMs);
-    return this.lastSinkOk;
+    const dispatched = this.client.sendSeek(fromMs, toMs);
+    return dispatched && this.lastSinkOk;
   }
 
   reportPosition(positionMs: number, isPlaying: boolean, storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    this.client.reportPosition(positionMs, isPlaying);
-    return this.lastSinkOk;
+    const dispatched = this.client.reportPosition(positionMs, isPlaying);
+    return dispatched && this.lastSinkOk;
   }
 
+  /**
+   * Chat shares the egress-truth contract stated above the command family
+   * (S-mdata-031): the retired arm returned the bare dispatch verdict, which
+   * reports true over a CLOSED socket — the mirror image of the stale-latch
+   * bug the fold closes. `true` here means the frame hit an OPEN socket.
+   */
   sendChat(message: string, storeGroup: SyncPlayGroup | null, yourId: string): boolean {
     this.primeFromStore(storeGroup, yourId);
-    return this.client.sendChat(message);
+    const dispatched = this.client.sendChat(message);
+    return dispatched && this.lastSinkOk;
   }
 
   /** Library ping (single-flight; no-ops within 1 s of an unresolved ping). */
