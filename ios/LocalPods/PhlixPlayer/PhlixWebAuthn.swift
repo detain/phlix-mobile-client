@@ -21,7 +21,10 @@
 // CONSUMED, not believed. Both ceremonies also take the connected server's
 // host (expectedRpId, hostOf of the API base) and refuse fail-closed
 // (rp_id_missing / rp_id_mismatch) before any sheet appears — the same
-// registrable-domain rule the JS service and the Android bridge apply.
+// bounded-suffix rule the JS service and the Android bridge apply
+// (S-mnative-026 renamed the helper to what it actually checks: equal, or
+// the host is the rpId plus exactly one leading label; never a
+// public-suffix-aware domain test).
 //
 // S-native-14 (findings phlix-mobile-native-009, phlix-mobile-native-033):
 // ceremony lifetime, made honest. Apple documents ASAuthorizationController
@@ -116,17 +119,37 @@ class PhlixWebAuthn: NSObject {
         return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    /// The registrable-domain test: equal, or the connected host is a strict
-    /// subdomain of the rpId. The dot is mandatory, so
+    /// The honest rpId binding test (S-mnative-026, finding
+    /// phlix-mobile-native-028): a BOUNDED SUFFIX check — equal, or the
+    /// connected host is the rpId plus exactly one leading label — NOT a
+    /// public-suffix-aware domain test; no suffix table ships here, so this
+    /// lane never claims to know which two-label strings are real
+    /// registrable domains. Enforced: equality passes; the suffix ride is
+    /// depth <= 1 (`honeypot.phlix.is.cc` under rpId `phlix.is.cc` yes,
+    /// `a.b.phlix.is.cc` no); and a bare-TLD-shaped rpId (a single label,
+    /// e.g. `app` or `cc`) never takes the suffix arm, so rpId `cc` cannot
+    /// ride every `*.cc` host. The dot is mandatory, so
     /// `phlix.is.cc.evil.example` cannot ride the suffix. Mirrors the JS
     /// matcher in WebAuthnService and the Kotlin lane — three gates, one law.
-    private static func rpIdMatches(rpId: String, expectedHost: String) -> Bool {
+    private static func rpIdIsHostOrOneLabelSuffix(rpId: String, expectedHost: String) -> Bool {
         let rp = normalizedHost(rpId)
         let host = normalizedHost(expectedHost)
         if rp.isEmpty || host.isEmpty {
             return false
         }
-        return rp == host || host.hasSuffix("." + rp)
+        if rp == host {
+            return true
+        }
+        // A bare TLD (single label) never takes the suffix arm.
+        if !rp.contains(".") {
+            return false
+        }
+        guard host.hasSuffix("." + rp) else {
+            return false
+        }
+        // Depth <= 1: the host part above the rpId is exactly one label.
+        let prefix = String(host.dropLast(rp.count + 1))
+        return !prefix.isEmpty && !prefix.contains(".")
     }
 
     // MARK: - Exported methods
@@ -224,7 +247,7 @@ class PhlixWebAuthn: NSObject {
             )
             return
         }
-        if !PhlixWebAuthn.rpIdMatches(rpId: rpId, expectedHost: expected) {
+        if !PhlixWebAuthn.rpIdIsHostOrOneLabelSuffix(rpId: rpId, expectedHost: expected) {
             reject(
                 "rp_id_mismatch",
                 "The passkey ceremony names a relying party that is not the connected server.",
@@ -293,7 +316,7 @@ class PhlixWebAuthn: NSObject {
             )
             return
         }
-        if !PhlixWebAuthn.rpIdMatches(rpId: rpId, expectedHost: expected) {
+        if !PhlixWebAuthn.rpIdIsHostOrOneLabelSuffix(rpId: rpId, expectedHost: expected) {
             reject(
                 "rp_id_mismatch",
                 "The passkey ceremony names a relying party that is not the connected server.",

@@ -399,7 +399,9 @@ export interface PhlixWebAuthnInterface extends NativeModule {
    *                    from `POST /auth/webauthn/register/options`.
    * @param expectedRpId Hostname of the CONNECTED server (hostOf of the API
    *                    base). S-native-15: the bridge re-verifies the options'
-   *                    rp.id against it (equal or a registrable-domain suffix)
+   *                    rp.id against it (equal, or the host is the rpId plus
+   *                    exactly one leading label — a bounded suffix, not a
+   *                    public-suffix-aware domain test; S-mnative-026)
    *                    and rejects the ceremony fail-closed on mismatch or a
    *                    missing rp.id — the JS pin is not the only gate.
    * @returns A JSON string of the attestation credential:

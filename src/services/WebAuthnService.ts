@@ -36,8 +36,13 @@
 // S-native-15 (finding phlix-mobile-native-021): the server's rpId is
 // CONSUMED, not believed. Before a ceremony reaches the authenticator — on
 // the JS side AND again on each native bridge — the options' relying party
-// must equal the connected server's host (or be a registrable-domain suffix
-// of it, e.g. apex `phlix.is.cc` while dialed `honeypot.phlix.is.cc`). This
+// must equal the connected server's host or be that host with exactly one
+// leading label removed (apex `phlix.is.cc` while dialed
+// `honeypot.phlix.is.cc`). S-mnative-026 (finding phlix-mobile-native-028)
+// named that rule honestly: a BOUNDED SUFFIX (depth <= 1), NOT a
+// registrable-domain test — no public-suffix table ships in this client, so
+// a bare TLD rpId (`app` while dialed `phlix.app`) and anything deeper than
+// a one-label suffix are refused outright. This
 // mirrors the token `issuedHost` pin in api/client.ts: a mismatch is refused
 // fail-closed, so a compromised or misconfigured server cannot coax the
 // device into signing a credential for (or an assertion under) someone
@@ -139,18 +144,42 @@ function withCeremonyTimeout<T>(ceremony: Promise<T>): Promise<T> {
 }
 
 /**
- * The registrable-domain test: equal, or the connected host is a strict
- * subdomain of the rpId (rpId `phlix.is.cc` ↔ host `honeypot.phlix.is.cc`).
- * Anything looser (`phlix.is.cc.evil.example`) fails — the suffix is pinned
- * with a mandatory dot. Lower-case + trim on both sides, matching hostOf.
+ * The honest rpId binding test — S-mnative-026 (finding
+ * phlix-mobile-native-028) renamed and documented what this always was: a
+ * BOUNDED SUFFIX check (equal, or the connected host is the rpId plus
+ * exactly one leading label), NOT a public-suffix-aware domain test. No
+ * suffix table ships in this client, so nothing here can know which
+ * two-label strings are real registrable domains and which are suffixes
+ * (`co.uk` vs `is.cc`); what it CAN enforce, and does:
+ *   * equality passes — the passkey is bound to exactly this host;
+ *   * the suffix ride is depth <= 1 only — `honeypot.phlix.is.cc` under
+ *     rpId `phlix.is.cc` yes, `a.b.phlix.is.cc` under it no;
+ *   * a bare-TLD-shaped rpId (a single label, e.g. `app` or `cc`) never
+ *     takes the suffix arm — otherwise rpId `cc` would ride every `*.cc`
+ *     host. It can still pass by equality with a single-label host.
+ * The dot is mandatory, so `phlix.is.cc.evil.example` cannot ride the
+ * suffix. Lower-case + trim on both sides, matching hostOf. Mirrored on
+ * both native bridges — three gates, one law.
  */
-function rpIdMatchesHost(rpId: string, host: string): boolean {
+function rpIdIsHostOrOneLabelSuffix(rpId: string, host: string): boolean {
   const rp = rpId.trim().toLowerCase();
   const h = host.trim().toLowerCase();
   if (rp === '' || h === '') {
     return false;
   }
-  return rp === h || h.endsWith(`.${rp}`);
+  if (rp === h) {
+    return true;
+  }
+  // A bare TLD (single label) never takes the suffix arm.
+  if (!rp.includes('.')) {
+    return false;
+  }
+  if (!h.endsWith(`.${rp}`)) {
+    return false;
+  }
+  // Depth <= 1: the host part above the rpId is exactly one label.
+  const prefix = h.slice(0, h.length - rp.length - 1);
+  return prefix !== '' && !prefix.includes('.');
 }
 
 /**
@@ -180,7 +209,7 @@ function assertRpIdBound(rpId: unknown): string {
     );
   }
   const expectedRpId = hostOf(getApiBaseUrl());
-  if (!rpIdMatchesHost(rpId, expectedRpId)) {
+  if (!rpIdIsHostOrOneLabelSuffix(rpId, expectedRpId)) {
     throw new WebAuthnRpIdError(
       WEBAUTHN_RP_ID_MISMATCH_CODE,
       WEBAUTHN_RP_ID_MISMATCH_MESSAGE

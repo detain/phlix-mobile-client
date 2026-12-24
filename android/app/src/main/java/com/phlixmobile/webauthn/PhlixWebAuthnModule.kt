@@ -155,13 +155,51 @@ class PhlixWebAuthnModule(
     }
 
     /**
+     * The honest rpId binding test (S-mnative-026, finding
+     * phlix-mobile-native-028): a BOUNDED SUFFIX check — equal, or the
+     * connected host is the rpId plus exactly one leading label — NOT a
+     * public-suffix-aware domain test; no suffix table ships here, so this
+     * lane never claims to know which two-label strings are real registrable
+     * domains. Enforced: equality passes; the suffix ride is depth <= 1
+     * (`honeypot.phlix.is.cc` under rpId `phlix.is.cc` yes, `a.b.phlix.is.cc`
+     * no); a bare-TLD-shaped rpId (a single label, e.g. `app` or `cc`) never
+     * takes the suffix arm, so rpId `cc` cannot ride every `*.cc` host. The
+     * dot is mandatory, so `phlix.is.cc.evil.example` cannot ride the suffix.
+     * This is the bridge's own pre-flight gate: CredentialManager's provider
+     * lane enforces its OWN rpId/asset-linkage rules underneath, but that
+     * answer arrives only once the sheet exists, so the fail-closed refusal
+     * happens here first. Mirrors the JS matcher and the Swift lane — three
+     * gates, one law.
+     */
+    private fun rpIdIsHostOrOneLabelSuffix(rpId: String, expectedHost: String): Boolean {
+        val rp = rpId.trim().lowercase()
+        val host = expectedHost.trim().lowercase()
+        if (rp.isEmpty() || host.isEmpty()) {
+            return false
+        }
+        if (rp == host) {
+            return true
+        }
+        // A bare TLD (single label) never takes the suffix arm.
+        if (!rp.contains('.')) {
+            return false
+        }
+        if (!host.endsWith(".$rp")) {
+            return false
+        }
+        // Depth <= 1: the host part above the rpId is exactly one label.
+        val prefix = host.dropLast(rp.length + 1)
+        return prefix.isNotEmpty() && !prefix.contains('.')
+    }
+
+    /**
      * S-native-15 (finding phlix-mobile-native-021): the server's rpId is
      * CONSUMED, not believed. The wrapper hands down the connected server's
      * host (hostOf of the API base); the bridge re-checks the ceremony's
      * relying party against it BEFORE showing any prompt and refuses
-     * fail-closed. Accept when equal or when the host is a strict subdomain
-     * of the rpId (the legitimate registrable-domain relationship) — the dot
-     * is mandatory, so `phlix.is.cc.evil.example` cannot ride the suffix.
+     * fail-closed. Accept when equal or when the host is the rpId plus
+     * exactly one leading label — see rpIdIsHostOrOneLabelSuffix for the
+     * honest shape of that rule (S-mnative-026).
      * Returns false after rejecting; callers must return immediately.
      */
     private fun assertRpIdBound(optionsJson: String, expectedRpId: String, promise: Promise): Boolean {
@@ -185,7 +223,7 @@ class PhlixWebAuthnModule(
             )
             return false
         }
-        if (rpId.trim().lowercase() != expected && !expected.endsWith(".${rpId.trim().lowercase()}")) {
+        if (!rpIdIsHostOrOneLabelSuffix(rpId, expected)) {
             promise.reject(
                 "rp_id_mismatch",
                 "The passkey ceremony names a relying party that is not the connected server."

@@ -176,9 +176,10 @@ describe('WebAuthnService', () => {
 
   // S-native-15 (finding phlix-mobile-native-021): the server's rpId is
   // CONSUMED, not believed. A ceremony whose relying party is not the
-  // connected server's host (or a registrable suffix of it) is refused on
-  // the JS side BEFORE the native bridge ever sees the options — the same
-  // fail-closed posture as the token issuedHost pin.
+  // connected server's host (nor that host with exactly one leading label
+  // removed — the bounded suffix law S-mnative-026 named honestly) is
+  // refused on the JS side BEFORE the native bridge ever sees the options —
+  // the same fail-closed posture as the token issuedHost pin.
   describe('rpId host binding (S-native-15)', () => {
     it('registerPasskey refuses a ceremony whose rp.id is a foreign host', async () => {
       mockedManager.registerOptions.mockResolvedValue({
@@ -235,10 +236,11 @@ describe('WebAuthnService', () => {
       expect(mockedNative.authenticate).not.toHaveBeenCalled();
     });
 
-    it('accepts a registrable-domain suffix of the connected host', async () => {
-      // Connected server on a subdomain; rpId at the apex is the legitimate
-      // WebAuthn registrable-domain relationship, so the ceremony proceeds
-      // and the bridge gets the FULL connected host to re-verify against.
+    it('accepts a one-label suffix of the connected host', async () => {
+      // Connected server on a subdomain; rpId one label below the host is
+      // the legitimate WebAuthn relationship the bounded suffix allows, so
+      // the ceremony proceeds and the bridge gets the FULL connected host
+      // to re-verify against.
       mockedApiBaseUrl.mockImplementationOnce(
         () => 'https://honeypot.phlix.is.cc/api/v1'
       );
@@ -257,6 +259,62 @@ describe('WebAuthnService', () => {
       expect(mockedNative.register).toHaveBeenCalledWith(
         JSON.stringify(options),
         'honeypot.phlix.is.cc'
+      );
+    });
+
+    // S-mnative-026 (finding phlix-mobile-native-028): the matcher is a
+    // bounded suffix (depth <= 1), NOT a registrable-domain test — no
+    // suffix table ships here, so a bare-TLD-shaped rpId and a two-label
+    // suffix are refused outright.
+    it('refuses a bare-TLD-shaped rpId riding a one-label suffix (rpId `app` vs host `phlix.app`)', async () => {
+      mockedApiBaseUrl.mockImplementationOnce(() => 'https://phlix.app/api/v1');
+      mockedManager.registerOptions.mockResolvedValue({
+        challenge: 'CHAL',
+        rp: { id: 'app' },
+      } as never);
+
+      await expect(webAuthnService.registerPasskey('alice')).rejects.toMatchObject({
+        name: 'WebAuthnRpIdError',
+        refusalCode: 'WEBAUTHN_RP_ID_MISMATCH',
+      });
+      expect(mockedNative.register).not.toHaveBeenCalled();
+    });
+
+    it('refuses a suffix deeper than one label (rpId `phlix.is.cc` vs host `a.b.phlix.is.cc`)', async () => {
+      mockedApiBaseUrl.mockImplementationOnce(
+        () => 'https://a.b.phlix.is.cc/api/v1'
+      );
+      mockedManager.registerOptions.mockResolvedValue({
+        challenge: 'CHAL',
+        rp: { id: 'phlix.is.cc' },
+      } as never);
+
+      await expect(webAuthnService.registerPasskey('alice')).rejects.toMatchObject({
+        name: 'WebAuthnRpIdError',
+        refusalCode: 'WEBAUTHN_RP_ID_MISMATCH',
+      });
+      expect(mockedNative.register).not.toHaveBeenCalled();
+    });
+
+    it('still accepts a single-label rpId by EQUALITY (rpId `app` vs host `app`)', async () => {
+      // The bare-TLD refusal kills the SUFFIX arm only; equality is the
+      // strictest binding there is and stays a pass.
+      mockedApiBaseUrl.mockImplementationOnce(() => 'https://app/api/v1');
+      const options = { challenge: 'CHAL', rp: { id: 'app' } };
+      mockedManager.registerOptions.mockResolvedValue(options as never);
+      mockedNative.register.mockResolvedValue(
+        JSON.stringify({ id: 'x', type: 'public-key' })
+      );
+      mockedManager.registerVerify.mockResolvedValue({
+        credential_id: 'x',
+        message: 'ok',
+      } as never);
+
+      await webAuthnService.registerPasskey('alice');
+
+      expect(mockedNative.register).toHaveBeenCalledWith(
+        JSON.stringify(options),
+        'app'
       );
     });
   });
