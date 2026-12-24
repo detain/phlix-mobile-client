@@ -34,7 +34,7 @@
 // the Player suite uses: mock React's hooks, invoke the component function to
 // get its element tree, run committed effects, re-invoke to observe state.
 
-import { Alert as RNAlert } from 'react-native';
+import { Alert as RNAlert, Linking } from 'react-native';
 import { formatFileSize } from '../../utils/formatters';
 
 // ── controlled hook host (mirrors PlayerScreen.test.tsx verbatim) ──────────
@@ -973,8 +973,8 @@ describe('MediaDetailScreen — detail extras: Trailers / Similar (S-mobile-once
 
     const { tree } = await boot();
 
-    // Trailers are informational: title + source/quality meta, external url
-    // is never mounted as a touch target.
+    // Title + source/quality meta still render; S-monce-023 turned the
+    // url-carrying card into a press door (its legs are below).
     expect(textOf(tree)).toContain('Trailers');
     expect(textOf(tree)).toContain('Official Trailer');
     expect(textOf(tree)).toContain('youtube · 1080p');
@@ -1003,5 +1003,92 @@ describe('MediaDetailScreen — detail extras: Trailers / Similar (S-mobile-once
     expect(textOf(tree)).not.toContain('Trailers');
     expect(textOf(tree)).toContain('Similar Titles');
     expect(RNAlert.alert).not.toHaveBeenCalled();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-monce-023 (finding mobile-once-024) — trailer cards are press doors.
+// A url-carrying card must hand its WIRE url to Linking.openURL (the
+// AboutScreen door); the card carries a visible press affordance; a row
+// without a url (local file_path trailer) stays a plain informational card.
+describe('MediaDetailScreen — trailer cards open the trailer (S-monce-023)', () => {
+  let openUrlSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    openUrlSpy = jest
+      .spyOn(Linking, 'openURL')
+      .mockResolvedValue(undefined);
+    // spyOn hands back the SAME mock every leg, so its call history would
+    // otherwise leak across tests; each leg asserts its own presses only.
+    openUrlSpy.mockClear();
+    mockMedia.item = { ...MOVIE };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+    mockUserApi.getTrailers.mockReset().mockResolvedValue([]);
+    mockUserApi.getSimilar.mockReset().mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('pressing a url-carrying card calls Linking.openURL with the wire URL', async () => {
+    mockUserApi.getTrailers.mockResolvedValue([
+      {
+        id: 't-1',
+        title: 'Official Trailer',
+        source: 'youtube',
+        quality: '1080p',
+        url: 'https://youtu.be/x',
+      },
+    ]);
+
+    const { tree } = await boot();
+
+    // The press affordance: an accessibility-labelled link role + a visible
+    // "Watch Trailer" line on the card.
+    const card = findButton(tree, 'Play trailer Official Trailer');
+    expect(card).not.toBeNull();
+    expect(card!.props.accessibilityRole).toBe('link');
+    expect(textOf(card!.props.children)).toContain('Watch Trailer');
+
+    // RED-FIRST AT THE PARENT: pre-fix the card was a bare View with no
+    // onPress, so there was no door to press and openURL never fired.
+    (card!.props.onPress as () => void)();
+    expect(openUrlSpy).toHaveBeenCalledTimes(1);
+    expect(openUrlSpy).toHaveBeenCalledWith('https://youtu.be/x');
+  });
+
+  it('a refused open surfaces the target through Alert, not a silent drop', async () => {
+    mockUserApi.getTrailers.mockResolvedValue([
+      { id: 't-1', title: 'Teaser', url: 'https://youtu.be/nope' },
+    ]);
+    openUrlSpy.mockRejectedValueOnce(new Error('no handler'));
+
+    const { tree } = await boot();
+    (findButton(tree, 'Play trailer Teaser')!.props.onPress as () => void)();
+    await flush();
+
+    const alert = lastAlert();
+    expect(alert.title).toBe('Unable to open link');
+    expect(alert.message).toBe('https://youtu.be/nope');
+  });
+
+  it('a url-less trailer row (local file_path) stays an informational card', async () => {
+    mockUserApi.getTrailers.mockResolvedValue([
+      { id: 't-2', title: 'Local Clip', file_path: '/media/trailers/clip.mp4' },
+    ]);
+
+    const { tree } = await boot();
+
+    // No press door, no affordance, nothing handed to Linking.
+    expect(textOf(tree)).toContain('Local Clip');
+    expect(findButton(tree, 'Play trailer Local Clip')).toBeNull();
+    expect(textOf(tree)).not.toContain('Watch Trailer');
+    expect(openUrlSpy).not.toHaveBeenCalled();
   });
 });

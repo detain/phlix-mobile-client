@@ -17,6 +17,7 @@ import {
   Image,
   Platform,
   Alert,
+  Linking,
 } from 'react-native';
 import { useRoute, useNavigation, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -95,6 +96,15 @@ const formatRuntime = (minutes: number): string => {
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
   return hours > 0 ? `${hours}h ${mins}m` : `${mins} min`;
+};
+
+// S-monce-023 (finding mobile-once-024): the trailer card's press door. The
+// wire url is external (TMDB/YouTube hosted), so the system browser is the
+// hand-off — the same door AboutScreen's openDocLink uses, refusal surfaced.
+const openTrailerUrl = (url: string): void => {
+  Linking.openURL(url).catch(() => {
+    Alert.alert('Unable to open link', url);
+  });
 };
 
 // MOB-20: season episode list is chunked-render (not a nested FlatList: the
@@ -897,9 +907,10 @@ const MediaDetailScreen: React.FC = () => {
         )}
 
         {/* S-mobile-once-36 priority 3: trailers (server GET
-            /media/{id}/trailers). Informational cards: the upstream url is
-            external (TMDB/YouTube hosted) and this screen has no external
-            link door, so there is deliberately no play affordance. */}
+            /media/{id}/trailers). S-monce-023 (finding mobile-once-024):
+            the cards are press doors now — a press hands the wire url to
+            Linking.openURL (system browser, the AboutScreen door). Rows
+            without a url (local file_path trailers) stay informational. */}
         {trailers.length > 0 && (
           <View style={styles.chaptersSection}>
             <Text style={styles.sectionLabel} accessibilityRole="header">
@@ -910,17 +921,39 @@ const MediaDetailScreen: React.FC = () => {
                 const meta = [trailer.source, trailer.quality]
                   .filter((part): part is string => Boolean(part))
                   .join(' · ');
-                return (
-                  <View key={trailer.id} style={styles.trailerCard}>
+                const title = trailer.title || 'Trailer';
+                const trailerUrl = trailer.url ?? '';
+                const cardBody = (
+                  <>
                     <Text style={styles.trailerTitle} numberOfLines={2}>
-                      {trailer.title || 'Trailer'}
+                      {title}
                     </Text>
                     {meta !== '' && (
                       <Text style={styles.trailerMeta} numberOfLines={1}>
                         {meta}
                       </Text>
                     )}
-                  </View>
+                  </>
+                );
+                if (trailerUrl === '') {
+                  return (
+                    <View key={trailer.id} style={styles.trailerCard}>
+                      {cardBody}
+                    </View>
+                  );
+                }
+                return (
+                  <TouchableOpacity
+                    key={trailer.id}
+                    style={styles.trailerCard}
+                    onPress={() => openTrailerUrl(trailerUrl)}
+                    accessibilityRole="link"
+                    accessibilityLabel={`Play trailer ${title}`}
+                    accessibilityHint="Opens the trailer in the system browser"
+                  >
+                    {cardBody}
+                    <Text style={styles.trailerPlay}>▶ Watch Trailer</Text>
+                  </TouchableOpacity>
                 );
               })}
             </ScrollView>
@@ -1426,6 +1459,13 @@ const styles = StyleSheet.create({
   trailerMeta: {
     color: '#888',
     fontSize: 12,
+    marginTop: 6,
+  },
+  // S-monce-023: press affordance on url-carrying trailer cards.
+  trailerPlay: {
+    color: '#0066cc',
+    fontSize: 12,
+    fontWeight: '600',
     marginTop: 6,
   },
   // S-mobile-once-36 priority 3: similar-title cards (horizontal rail,
