@@ -567,6 +567,49 @@ describe('CastScreen — phlix-mobile-ui-023 failed-seek rollback', () => {
     expect(hasText(host.tree, '0:00')).toBe(true);
     expect(mocked.seek).toHaveBeenLastCalledWith(tv, 0);
   });
+
+  // S-mui-033 (finding mobile-ui-043): the rollback is GUARDED by a
+  // current-value equality. Two rapid taps race: B (+15s) stays in flight
+  // while C (+15s again) is accepted. When B's rejection lands late, an
+  // unguarded setPositionMs(prev) rewound the tally to 0:15 — clobbering
+  // C's accepted 0:30. The functional setter is the equality check: revert
+  // only while the tally still reads what THIS operation wrote.
+  it('stale rejection (B) after a newer accepted seek (C) leaves C standing', async () => {
+    const host = await mountTransport();
+    let rejectB: ((err: Error) => void) | null = null;
+    mocked.seek
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectB = reject;
+          }),
+      )
+      .mockImplementationOnce(() => Promise.resolve(undefined));
+
+    // B: +15s — the optimistic 0:15 shows, the transport call stays in flight.
+    press(host, '15s ⏩');
+    await flush();
+    host.rerender();
+    expect(hasText(host.tree, '0:15')).toBe(true);
+
+    // C: +15s again — 0:30, accepted.
+    press(host, '15s ⏩');
+    await flush();
+    host.rerender();
+    expect(hasText(host.tree, '0:30')).toBe(true);
+
+    // B's rejection lands AFTER C succeeded.
+    (rejectB as unknown as (err: Error) => void)(new Error('late refusal'));
+    await flush();
+    host.rerender();
+
+    expect(mocked.seek).toHaveBeenNthCalledWith(1, tv, 15000);
+    expect(mocked.seek).toHaveBeenNthCalledWith(2, tv, 30000);
+    // C stands: no rewind to 0:15 (B's optimistic value) or 0:00 (B's prev).
+    expect(hasText(host.tree, '0:30')).toBe(true);
+    // The failure is still surfaced honestly.
+    expect(alertSpy.mock.calls.some((c) => c[0] === 'Seek failed')).toBe(true);
+  });
 });
 
 // ── S-ui-25 r1 issue 2: the transport-state badge renders HUMAN copy ─────

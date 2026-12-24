@@ -242,6 +242,19 @@ const SettingsScreen: React.FC = () => {
   const biometricTargetRef = useRef<boolean | null>(null);
   const notificationsTargetRef = useRef<boolean | null>(null);
 
+  // S-mui-033 (finding mobile-ui-043): write stamps for the optimistic
+  // mirrors. Every guarded push takes the next stamp for its key, and the
+  // rejection arm reverts ONLY while its own stamp is still the newest write
+  // for that key — a stale rejection (B) must never roll back a newer value
+  // (C) that was written (and accepted) after it. The server-authoritative
+  // re-pull on (re)login (the getSettings effect below) stays the backstop
+  // for anything the stamps cannot arbitrate.
+  const languageWriteRef = useRef<{ audio: number; subtitle: number }>({
+    audio: 0,
+    subtitle: 0,
+  });
+  const themeWriteRef = useRef(0);
+
   // S-mobile-once-36 priority 5: cross-device preferences. The server row is
   // the authority — on (re)login pull the two language keys into the local
   // store mirrors. Best-effort by the same law as the Live TV read above:
@@ -297,6 +310,13 @@ const SettingsScreen: React.FC = () => {
   // S-mobile-once-36 priority 5: writing a language optimistically mirrors
   // it locally, then PUTs the single whitelisted key. A rejected write
   // reverts the mirror — the UI never lies about what the server holds.
+  // S-mui-033 (finding mobile-ui-043): the revert is GUARDED. Out-of-order
+  // responses used to let a slow rejection of an older pick (B) clobber a
+  // newer one (C) that had already been accepted — setLocal(previous) wrote
+  // B's stale predecessor over C. Each push stamps its key; the catch only
+  // reverts while its own stamp is still the newest write for that key, so a
+  // B-rejects-after-C-succeeds race leaves C standing. The login re-pull
+  // above remains the server-authoritative backstop.
   const applyLanguageSetting = (kind: 'audio' | 'subtitle', value: string) => {
     const previous =
       kind === 'audio' ? defaultAudioLanguage : defaultSubtitleLanguage;
@@ -307,13 +327,16 @@ const SettingsScreen: React.FC = () => {
       kind === 'audio'
         ? setDefaultAudioLanguage
         : setDefaultSubtitleLanguage;
+    const stamp = ++languageWriteRef.current[kind];
     setLocal(value);
     const partial =
       kind === 'audio'
         ? { preferred_audio_language: value }
         : { preferred_subtitle_language: value };
     userManager.updateSettings(partial).catch((err) => {
-      setLocal(previous);
+      if (languageWriteRef.current[kind] === stamp) {
+        setLocal(previous);
+      }
       Alert.alert(
         'Settings Failed',
         apiErrorMessage(err, 'Could not save the language preference.')
@@ -331,12 +354,18 @@ const SettingsScreen: React.FC = () => {
   // make-it-real-or-remove-it resolved toward single-door, so the key
   // literal lives in exactly one production place, symmetric to the
   // applyEffectiveTheme read door).
+  // S-mui-033 (finding mobile-ui-043): the revert is GUARDED by a write
+  // stamp, same law as the language rows — when B's rejection lands after C
+  // was already accepted, B's stamp is stale and its revert must not tear C's
+  // bundle back to B's predecessor. The Alert still fires: the server did
+  // refuse that write, and the login/gallery re-pull keeps the mirror honest.
   const applyThemeChoice = (themeId: string) => {
     if (themeId === serverTheme) {
       return;
     }
     const previous = resolveMobileTheme(serverTheme, themeGallery);
     const next = resolveMobileTheme(themeId, themeGallery);
+    const stamp = ++themeWriteRef.current;
     setServerThemeState({
       serverTheme: themeId,
       themePalette: next.palette,
@@ -344,12 +373,14 @@ const SettingsScreen: React.FC = () => {
       serverThemeDark: next.dark,
     });
     themeManager.persistTheme(themeId).catch((err) => {
-      setServerThemeState({
-        serverTheme,
-        themePalette: previous.palette,
-        serverThemeNote: previous.note,
-        serverThemeDark: previous.dark,
-      });
+      if (themeWriteRef.current === stamp) {
+        setServerThemeState({
+          serverTheme,
+          themePalette: previous.palette,
+          serverThemeNote: previous.note,
+          serverThemeDark: previous.dark,
+        });
+      }
       Alert.alert(
         'Settings Failed',
         apiErrorMessage(err, 'Could not save the theme preference.')

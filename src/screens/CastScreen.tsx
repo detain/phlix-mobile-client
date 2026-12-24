@@ -190,13 +190,19 @@ const CastScreen: React.FC = () => {
     // the tap immediately — but the DEVICE has only moved if the transport
     // call succeeds. On rejection the tally must return to the pressed-from
     // value, or every refused ±15s tap permanently desyncs it from playback.
+    // S-mui-033 (finding mobile-ui-043): the rollback is GUARDED. Two rapid
+    // taps race (seek(B) then seek(C)); when B rejects AFTER C landed, an
+    // unguarded setPositionMs(prev) rewinds the counter to A — clobbering
+    // C's accepted position. The functional setter is the equality check:
+    // revert only while the tally still reads `next` (what THIS operation
+    // wrote); a newer write leaves it standing.
     const prev = positionMs;
     const next = Math.max(0, prev + deltaMs);
     setPositionMs(next);
     try {
       await seek(next);
     } catch (err) {
-      setPositionMs(prev);
+      setPositionMs((current) => (current === next ? prev : current));
       Alert.alert('Seek failed', apiErrorMessage(err, 'Could not seek.'));
     }
   };

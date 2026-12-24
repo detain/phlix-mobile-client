@@ -161,7 +161,17 @@ jest.mock('../../stores/useSettingsStore', () => {
     // S-mobile-once-38: the theme mirror fields + the bundle setter.
     serverTheme: '',
     serverThemeNote: null as string | null,
-    setServerThemeState: jest.fn(),
+    // S-mui-033 (finding mobile-ui-043): the bundle setter ALSO commits the
+    // two fields this screen reads back, so the guarded-revert race pin can
+    // ask "what does the mirror hold now?" (the real store commits; a bare
+    // jest.fn() cannot). The revert-bundle ARGS stay asserted through the
+    // mock's call log exactly as before.
+    setServerThemeState: jest.fn((bundle: { serverTheme: string; serverThemeNote?: string | null }) => {
+      state.serverTheme = bundle.serverTheme;
+      if ('serverThemeNote' in bundle) {
+        state.serverThemeNote = bundle.serverThemeNote ?? null;
+      }
+    }),
   };
   const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
     getState: () => state,
@@ -541,6 +551,52 @@ describe('SettingsScreen — Appearance theme section (S-mobile-once-38)', () =>
     expect(revert.serverTheme).toBe('');
     expect(revert.themePalette).toBe(colors);
     expect(revert.serverThemeNote).toBeNull();
+    const alert = lastAlert();
+    expect(alert.title).toBe('Settings Failed');
+    expect(alert.message).toBe('Theme rejected');
+  });
+
+  // S-mui-033 (finding mobile-ui-043): the revert is GUARDED by a write
+  // stamp. B (midnight) rejects AFTER C (daylight) was accepted: an
+  // unguarded revert tore C's bundle back to B's predecessor. The stamp
+  // guard skips the stale revert — C stands — while the Alert still fires.
+  it('a stale rejection (B) after a newer accepted write (C) leaves C standing', async () => {
+    let rejectB: ((err: Error) => void) | null = null;
+    // The facade's own door: B stays in flight, C resolves. (persistTheme's
+    // base delegation to updateSettings is untouched for every other test.)
+    gallery().persistTheme
+      .mockImplementationOnce(
+        () =>
+          new Promise<undefined>((_resolve, reject) => {
+            rejectB = reject;
+          }),
+      )
+      .mockImplementationOnce(() => Promise.resolve(undefined));
+    const { render, rerender } = mount();
+    let tree = render();
+    await flush();
+
+    // B: Midnight — optimistic bundle commit, the PUT stays in flight.
+    press(findRow(tree, 'Theme'));
+    tree = rerender();
+    press(findLabel(tree, 'theme-midnight'));
+    await flush();
+    expect(settings().serverTheme).toBe('midnight');
+
+    // C: Daylight — accepted. (The sheet closes on a press; reopen it.)
+    press(findRow(rerender(), 'Theme'));
+    press(findLabel(rerender(), 'theme-daylight'));
+    await flush();
+    expect(settings().serverTheme).toBe('daylight');
+
+    // B's rejection lands AFTER C succeeded.
+    (rejectB as unknown as (err: Error) => void)(new Error('Theme rejected'));
+    await flush();
+
+    // C stands: the guard skipped B's revert — exactly the two optimistic
+    // bundle writes happened, no third write back to B's predecessor.
+    expect(settings().setServerThemeState).toHaveBeenCalledTimes(2);
+    expect(settings().serverTheme).toBe('daylight');
     const alert = lastAlert();
     expect(alert.title).toBe('Settings Failed');
     expect(alert.message).toBe('Theme rejected');

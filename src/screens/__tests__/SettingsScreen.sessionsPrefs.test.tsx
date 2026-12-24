@@ -173,10 +173,18 @@ jest.mock('../../stores/useSettingsStore', () => {
     // S-mobile-once-36b: the P5 mirror fields + setters SettingsScreen pulls
     // into and pushes through. Setters stay jest.fn()s — the store commit is
     // simulated by the test (same law as the quality write legs).
+    // S-mui-033 (finding mobile-ui-043): the two language setters ALSO write
+    // the mirror through, so the guarded-revert race pins can read the
+    // current value back (the real store commits; a jest.fn() alone cannot
+    // answer "what does the mirror hold now?").
     defaultAudioLanguage: 'en',
-    setDefaultAudioLanguage: jest.fn(),
+    setDefaultAudioLanguage: jest.fn((value: string) => {
+      state.defaultAudioLanguage = value;
+    }),
     defaultSubtitleLanguage: 'en',
-    setDefaultSubtitleLanguage: jest.fn(),
+    setDefaultSubtitleLanguage: jest.fn((value: string) => {
+      state.defaultSubtitleLanguage = value;
+    }),
   };
   const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
     getState: () => state,
@@ -554,6 +562,49 @@ describe('SettingsScreen — cross-device language prefs (S-mobile-once-36 prior
     // Two mirror writes: optimistic 'de', then revert to the previous 'en'.
     expect(settings().setDefaultAudioLanguage).toHaveBeenNthCalledWith(1, 'de');
     expect(settings().setDefaultAudioLanguage).toHaveBeenNthCalledWith(2, 'en');
+    const alert = lastAlert();
+    expect(alert.title).toBe('Settings Failed');
+    expect(alert.message).toBe('nope');
+  });
+
+  // S-mui-033 (finding mobile-ui-043): the revert is GUARDED by a per-key
+  // write stamp. B (de) rejects AFTER C (fr) was accepted: an unguarded
+  // revert wrote B's stale predecessor over C's accepted value. The stamp
+  // guard skips the stale revert — C stands — while the Alert still fires.
+  it('a stale rejection (B) after a newer accepted write (C) leaves C standing', async () => {
+    let rejectB: ((err: Error) => void) | null = null;
+    api().updateSettings
+      .mockImplementationOnce(
+        () =>
+          new Promise<undefined>((_resolve, reject) => {
+            rejectB = reject;
+          }),
+      )
+      .mockImplementationOnce(() => Promise.resolve(undefined));
+    const { host, render, rerender } = mount();
+    render();
+    press(findRow(host.tree, 'Audio language'));
+    rerender();
+
+    // B: Deutsch — optimistic mirror, the PUT stays in flight.
+    press(findLabel(host.tree, 'language-audio-de'));
+    await flush();
+    expect(settings().defaultAudioLanguage).toBe('de');
+
+    // C: Français — accepted. (The sheet closes on a press; reopen it.)
+    press(findRow(rerender(), 'Audio language'));
+    press(findLabel(rerender(), 'language-audio-fr'));
+    await flush();
+    expect(settings().defaultAudioLanguage).toBe('fr');
+
+    // B's rejection lands AFTER C succeeded.
+    (rejectB as unknown as (err: Error) => void)(new Error('nope'));
+    await flush();
+
+    // C stands: the guard skipped B's revert — exactly the two optimistic
+    // writes happened, no third 'en' write.
+    expect(settings().setDefaultAudioLanguage).toHaveBeenCalledTimes(2);
+    expect(settings().defaultAudioLanguage).toBe('fr');
     const alert = lastAlert();
     expect(alert.title).toBe('Settings Failed');
     expect(alert.message).toBe('nope');
