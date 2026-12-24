@@ -269,6 +269,13 @@ when an entry is missing; run `bundle install` once, then
 `bundle exec pod install --project-directory=ios` from the repo root (the
 canonical bundler-pinned form — see Prerequisites) and commit the refreshed
 `Podfile.lock` after adding or removing a native dependency.
+`npm run check:i18n` (`scripts/check-i18n-catalogs.mjs`, also a CI leg of
+`test.yml`) enforces the i18n catalog law: `src/i18n/lang/en.json` is the
+source of truth, every other locale must carry its exact key set with
+matching placeholder lists, the `keys.json` and `pinned-files.json` pins
+must match their sources exactly (re-grown only by a deliberate
+`--write-keys` / `--write-pinned` act), and files on the grow-only pinned
+list may never re-acquire raw display prose.<!-- S-monce-014 -->
 
 ## Prerequisites
 

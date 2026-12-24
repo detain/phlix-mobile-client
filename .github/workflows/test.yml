@@ -74,6 +74,16 @@ jobs:
       - name: Podfile.lock sync (native pod auto-link)
         run: npm run check:podfile-lock
 
+      # S-monce-014 (review phlix-mobile-once-014): the i18n checker's own
+      # docs promised "CI fails on it" — until this leg existed that promise
+      # was false. Node-only like the Podfile.lock leg above (it parses the
+      # catalogs and the source with the repo's own typescript dependency),
+      # so it runs right here: en/locale key-set and placeholder parity, the
+      # keys.json and pinned-files.json pins, and the grow-only no-raw-prose
+      # ratchet over converted files.
+      - name: i18n catalogs (key drift + hardcoded prose guard)
+        run: npm run check:i18n
+
       - name: Security audit (reviewed-allowlist gate)
         # MW-100 (review w07L4 DD #3): replaces the bare `npm audit
         # --audit-level=high` posture — a severity filter hides every
