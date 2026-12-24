@@ -78,14 +78,34 @@ const initialState = {
  * Request sequence (MOB-5): every search/jumpToLetter claims a new token; only
  * the holder of the latest token may write results/error/loading, so the latest
  * query supersedes any in-flight one instead of being dropped or overwritten.
+ *
+ * S-mdata-023 (mobile-data-020): the letter-index rail carries the SAME
+ * latest-wins law — every loadLetterIndex claims a token and only the latest
+ * holder may write letterIndex/letterIndexError/letterIndexLoading, so an
+ * overlapping older-filters response can never win. The token stays
+ * rail-scoped (a counter of its own) on purpose: each rail's latest holder
+ * clears its own loading flag, so a superseded results write can never strand
+ * the index spinner (and vice versa) the way one shared counter would.
  */
 let requestSeq = 0;
+let letterIndexSeq = 0;
 
 export const useSearchStore = create<SearchState>((set, get) => ({
   ...initialState,
 
-  setQuery: (query) => set({ query }),
-  setFilters: (filters) => set({ filters }),
+  // S-mdata-023 (mobile-data-020): a query/filter change invalidates the
+  // cached letter index — its offsets are a distribution of the PREVIOUS
+  // filters, and a pagination cursor must never be computed from another
+  // query's distribution. Bumping letterIndexSeq also orphans an in-flight
+  // load so an older-filters response can't resurrect the stale cache.
+  setQuery: (query) => {
+    letterIndexSeq += 1;
+    set({ query, letterIndex: null, letterIndexLoading: false });
+  },
+  setFilters: (filters) => {
+    letterIndexSeq += 1;
+    set({ filters, letterIndex: null, letterIndexLoading: false });
+  },
 
   search: async (reset = true) => {
     // Load-more must not stack on an in-flight request; a fresh search supersedes.
@@ -125,13 +145,23 @@ export const useSearchStore = create<SearchState>((set, get) => ({
   },
 
   loadLetterIndex: async () => {
+    // S-mdata-023 (mobile-data-020): the rail obeys the same latest-wins law
+    // as search/jumpToLetter — only the holder of the newest token may write
+    // the index, so an overlapping older-filters response can never win.
+    const seq = ++letterIndexSeq;
     set({ letterIndexLoading: true, letterIndexError: null });
     try {
       const { query, filters } = get();
       const params = buildBrowseParams(query, filters);
       const letterIndex = await libraryManager.getLetterIndex(params);
+      if (seq !== letterIndexSeq) {
+        return;
+      }
       set({ letterIndex, letterIndexLoading: false });
     } catch (error) {
+      if (seq !== letterIndexSeq) {
+        return;
+      }
       set({
         letterIndexError: apiErrorMessage(error, 'Failed to load index'),
         letterIndexLoading: false,
@@ -179,6 +209,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
 
   reset: () => {
     requestSeq += 1; // orphan any in-flight request
+    letterIndexSeq += 1; // S-mdata-023: ...and any in-flight index load
     // S-mdata-026: the filters override predates this law; the results rail
     // also needs a fresh literal — the module-level seed must never be
     // handed out again (syncplayStore.ts law).

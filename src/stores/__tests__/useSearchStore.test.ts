@@ -234,4 +234,47 @@ describe('useSearchStore', () => {
     expect(s.error).toBe('boom');
     expect(s.loading).toBe(false);
   });
+
+  it('loadLetterIndex obeys the latest-wins law: an older overlapping load can never win (S-mdata-023)', async () => {
+    let resolveOld: (v: any) => void = () => undefined;
+    mocked.getLetterIndex
+      .mockImplementationOnce(() => new Promise((r) => { resolveOld = r; }))
+      .mockResolvedValueOnce({
+        letters: [{ letter: 'B', offset: 0, count: 2 }],
+        total: 2,
+      });
+
+    useSearchStore.getState().setFilters({ genres: ['Old'] });
+    const oldP = useSearchStore.getState().loadLetterIndex();
+    useSearchStore.getState().setFilters({ genres: ['New'] });
+    await useSearchStore.getState().loadLetterIndex();
+    // The older-filters response lands LAST — it must not overwrite the index.
+    resolveOld({ letters: [{ letter: 'A', offset: 0, count: 9 }], total: 9 });
+    await oldP;
+
+    const s = useSearchStore.getState();
+    expect(s.letterIndex?.total).toBe(2);
+    expect(s.letterIndex?.letters[0].letter).toBe('B');
+    expect(s.letterIndexLoading).toBe(false);
+    expect(s.letterIndexError).toBeNull();
+  });
+
+  it('a query change nulls the cached index so jumpToLetter refuses the mismatch (S-mdata-023)', async () => {
+    mocked.getLetterIndex.mockResolvedValue({
+      letters: [{ letter: 'M', offset: 40, count: 4 }],
+      total: 44,
+    });
+    await useSearchStore.getState().loadLetterIndex();
+    expect(useSearchStore.getState().letterIndex?.total).toBe(44);
+
+    // The cached distribution belongs to the PREVIOUS query — it is dropped...
+    useSearchStore.getState().setQuery('matrix');
+    expect(useSearchStore.getState().letterIndex).toBeNull();
+    expect(useSearchStore.getState().letterIndexLoading).toBe(false);
+
+    // ...so a jump that would re-anchor at another query's offset is refused
+    // rather than issuing a browse at a stale cursor.
+    await useSearchStore.getState().jumpToLetter('M');
+    expect(mocked.browseMedia).not.toHaveBeenCalled();
+  });
 });
