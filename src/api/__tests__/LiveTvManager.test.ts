@@ -379,7 +379,20 @@ describe('LiveTvManager', () => {
       );
     });
 
-    it('routes a probe 401 through the refresh seam and resolves on the retry', async () => {
+    // S-mdata-035 (finding mobile-data-042): the leg below used to prove only
+    // that a retry DIAL HAPPENS — buildRequestHeaders was mocked to one
+    // constant header object, so a manager that cached the first headers and
+    // re-flung them at the retry would have passed with zero reds. The mock
+    // now yields a stale-then-fresh pair (mockResolvedValueOnce), and the
+    // assertions pin WHAT each dial carried: the retry must re-ask the pinned
+    // seam per origin (LiveTvManager.ts issue(), the fresh-header law of
+    // S-data-22). Mutation note: hoisting `await buildRequestHeaders(...)` out
+    // of issue() to reuse across dials reddens BOTH the toHaveBeenCalledTimes
+    // (2) here and the 'Bearer fresh' nth-call header — never silently green.
+    it('routes a probe 401 through the refresh seam and retries with FRESH headers', async () => {
+      mockedBuildHeaders
+        .mockResolvedValueOnce({ Authorization: 'Bearer stale' })
+        .mockResolvedValueOnce({ Authorization: 'Bearer fresh' });
       const first = jest.fn(async () => reply({ status: 401, location: null }));
       const second = jest.fn(async () =>
         reply({ status: 302, location: 'https://tuner.local/hls/c1.m3u8' }),
@@ -392,6 +405,19 @@ describe('LiveTvManager', () => {
       expect(mockedRefresh).toHaveBeenCalledTimes(1);
       expect(first).toHaveBeenCalledTimes(1);
       expect(second).toHaveBeenCalledTimes(1);
+      // One header build per dial — the pin is per-origin AND per-dial.
+      expect(mockedBuildHeaders).toHaveBeenCalledTimes(2);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      expect(global.fetch).toHaveBeenNthCalledWith(
+        1,
+        endpoint,
+        expect.objectContaining({ headers: { Authorization: 'Bearer stale' } }),
+      );
+      expect(global.fetch).toHaveBeenNthCalledWith(
+        2,
+        endpoint,
+        expect.objectContaining({ headers: { Authorization: 'Bearer fresh' } }),
+      );
       expect(url).toBe('https://tuner.local/hls/c1.m3u8');
     });
 
