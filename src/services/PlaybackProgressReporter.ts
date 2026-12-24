@@ -14,6 +14,10 @@
 // lazy session per stable device id (idempotent server-side), throttled tick
 // reports, forced reports on play/pause transitions, a retained snapshot
 // flushed on unmount, and the explicit `/complete` signal on the natural end.
+// Every POST is serialized behind the one in flight (mobile-native-025): a
+// forced transition or the teardown flush APPENDS after a slow leg — force
+// bypasses only the time throttle, never the wire order — so the freshest
+// position always reaches the server, and always last.
 //
 // Best-effort by law: every failure (offline, 401, 5xx) is swallowed — a
 // missed checkpoint is covered by the next tick, the local rails, or another
@@ -48,6 +52,14 @@ export interface ProgressSnapshot {
   paused: boolean;
 }
 
+/** The progress POST body: seconds → ticks at the wire boundary. */
+const progressBody = (snapshot: ProgressSnapshot) => ({
+  mediaItemId: snapshot.mediaItemId,
+  positionTicks: secondsToTicks(snapshot.positionSeconds),
+  durationTicks: secondsToTicks(snapshot.durationSeconds),
+  isPaused: snapshot.paused,
+});
+
 class PlaybackProgressReporter {
   private sessionId: string | null = null;
   /**
@@ -71,7 +83,20 @@ class PlaybackProgressReporter {
   /** Single in-flight session creation shared by concurrent callers. */
   private sessionCreation: Promise<string | null> | null = null;
   private lastReportMs = 0;
-  private inFlight = false;
+  /**
+   * The send chain (mobile-native-025): a handle on the LAST armed leg —
+   * in flight or queued behind the one in flight. Every POST the reporter
+   * makes (a throttled tick, a forced play/pause transition, the teardown
+   * flush) is serialized behind it instead of racing it or being swallowed
+   * by it: force bypasses only the time throttle, never the wire order, so
+   * the server sees positions in arm order and the last pre-unmount
+   * position can never be clobbered by an older write still on the wire.
+   * The chain never rejects — each leg swallows its own failure — so a
+   * dead POST cannot jam every leg queued behind it.
+   */
+  private inFlight: Promise<void> = Promise.resolve();
+  /** Legs armed but not yet settled — the "is the wire busy" read. */
+  private legsPending = 0;
   /**
    * The freshest in-band progress, retained on EVERY reportable tick AHEAD of
    * the throttle (web S506 lineage): the unmount flush posts this even when
@@ -82,7 +107,9 @@ class PlaybackProgressReporter {
   /**
    * Report a playback position. No-op when logged out, when the media length
    * is unknown (live streams report duration 0), or below the resume floor.
-   * Throttled unless `force` (a pause/resume transition never waits).
+   * Throttled unless `force` (a pause/resume transition never waits on the
+   * throttle — but it keeps its place in the wire order, queueing behind
+   * the leg in flight rather than being dropped by it, mobile-native-025).
    */
   async report(snapshot: ProgressSnapshot, force = false): Promise<void> {
     const state = useAuthStore.getState();
@@ -107,27 +134,21 @@ class PlaybackProgressReporter {
     // survive even a tick that the throttle swallows.
     this.lastSnapshot = snapshot;
     const now = Date.now();
-    if (this.inFlight || (!force && now - this.lastReportMs < REPORT_THROTTLE_MS)) {
+    if (!force && now - this.lastReportMs < REPORT_THROTTLE_MS) {
       return;
     }
-    this.inFlight = true;
-    this.lastReportMs = now;
-    try {
-      const sessionId = await this.ensureSession(userId);
-      if (sessionId === null) {
-        return;
-      }
-      await playbackManager.reportProgress(sessionId, {
-        mediaItemId: snapshot.mediaItemId,
-        positionTicks: secondsToTicks(snapshot.positionSeconds),
-        durationTicks: secondsToTicks(snapshot.durationSeconds),
-        isPaused: snapshot.paused,
-      });
-    } catch {
-      // best-effort — the next checkpoint (or another device) covers it.
-    } finally {
-      this.inFlight = false;
+    if (!force && this.legsPending > 0) {
+      // A plain tick does NOT queue behind a slow POST — one checkpoint on
+      // the wire is enough; the fresher position is retained above and the
+      // next window carries it. Only force and the teardown flush append.
+      return;
     }
+    this.lastReportMs = now;
+    const generation = useHubStore.getState().serverGeneration;
+    // mobile-native-025: the forced arm APPENDS behind the leg in flight
+    // instead of being dropped by it — the pause transition IS the resume
+    // point and must reach the server, just never ahead of an older write.
+    return this.enqueue(() => this.sendProgress(snapshot, userId, generation));
   }
 
   /**
@@ -157,17 +178,25 @@ class PlaybackProgressReporter {
     }
     const snapshot = this.lastSnapshot;
     const sessionId = this.sessionId;
-    try {
-      await playbackManager.reportProgress(sessionId, {
-        mediaItemId: snapshot.mediaItemId,
-        positionTicks: secondsToTicks(snapshot.positionSeconds),
-        durationTicks: secondsToTicks(snapshot.durationSeconds),
-        isPaused: snapshot.paused,
-      });
-    } catch {
-      // best-effort — a lost tail costs at most one throttle window of
-      // progress; the last server checkpoint still resumes the title.
-    }
+    const userId = state.user?.id ?? null;
+    const generation = useHubStore.getState().serverGeneration;
+    // mobile-native-025: the tail APPENDS behind the leg in flight. It used
+    // to POST concurrently, so an older position still on the wire could
+    // land AFTER the flush and leave the server resumed behind the point
+    // the viewer actually stopped at.
+    return this.enqueue(async () => {
+      if (this.sessionId !== sessionId || this.staleDrift(userId, generation)) {
+        // The account or server moved (or the user logged out) while this
+        // tail waited behind the leg in flight — a stale tail is dropped.
+        return;
+      }
+      try {
+        await playbackManager.reportProgress(sessionId, progressBody(snapshot));
+      } catch {
+        // best-effort — a lost tail costs at most one throttle window of
+        // progress; the last server checkpoint still resumes the title.
+      }
+    });
   }
 
   /**
@@ -203,6 +232,10 @@ class PlaybackProgressReporter {
     this.sessionCreation = null;
     this.lastSnapshot = null;
     this.lastReportMs = 0;
+    // The send chain (mobile-native-025) deliberately survives a forget:
+    // legs still queued drop THEMSELVES at the wire (the session-identity
+    // and staleDrift checks), and breaking the chain here would let the
+    // next arm race a leg still in flight.
   }
 
   /**
@@ -223,6 +256,62 @@ class PlaybackProgressReporter {
       useHubStore.getState().serverGeneration !== this.sessionGeneration
     ) {
       this.forgetSession();
+    }
+  }
+
+  /**
+   * Arm one serialized leg (mobile-native-025). With the wire idle the leg
+   * starts synchronously NOW (the pre-existing timing, kept for the
+   * session-mint guards); otherwise it appends behind the chain tail. The
+   * chain promise never rejects — a failed leg must not jam every leg
+   * queued behind it (best-effort by law).
+   */
+  private enqueue(send: () => Promise<void>): Promise<void> {
+    this.legsPending += 1;
+    const leg = (this.legsPending === 1 ? send() : this.inFlight.then(send))
+      .catch(() => {
+        // best-effort — the next checkpoint (or another device) covers a
+        // lost leg; the chain stays armed for the ones behind it.
+      })
+      .finally(() => {
+        this.legsPending -= 1;
+      });
+    this.inFlight = leg;
+    return leg;
+  }
+
+  /**
+   * True when the live account/server no longer match the stamps taken
+   * when a leg was armed. A leg that queued behind a slow POST must not
+   * deliver after a logout, an account switch or a hub-server switch — the
+   * same drop law as the entry points, re-applied at the wire.
+   */
+  private staleDrift(userId: string | null, generation: number): boolean {
+    const state = useAuthStore.getState();
+    return (
+      !state.isAuthenticated ||
+      (state.user?.id ?? null) !== userId ||
+      useHubStore.getState().serverGeneration !== generation
+    );
+  }
+
+  /** One progress leg on the wire (throttled tick or forced transition). */
+  private async sendProgress(
+    snapshot: ProgressSnapshot,
+    userId: string | null,
+    generation: number,
+  ): Promise<void> {
+    if (this.staleDrift(userId, generation)) {
+      return;
+    }
+    try {
+      const sessionId = await this.ensureSession(userId);
+      if (sessionId === null) {
+        return;
+      }
+      await playbackManager.reportProgress(sessionId, progressBody(snapshot));
+    } catch {
+      // best-effort — the next checkpoint (or another device) covers it.
     }
   }
 

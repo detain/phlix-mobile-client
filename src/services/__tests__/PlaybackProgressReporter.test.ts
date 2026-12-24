@@ -286,6 +286,153 @@ describe('PlaybackProgressReporter', () => {
     expect(mockReport).not.toHaveBeenCalled();
   });
 
+  // ── mobile-native-025: the send chain — nothing overtakes, nothing is ──
+  // ── swallowed by the leg in flight. Force bypasses only the throttle.  ──
+  describe('serialization behind the in-flight leg (mobile-native-025)', () => {
+    /** Stall the NEXT reportProgress POST; returns its release handle. */
+    const stallNextPost = () => {
+      let release: () => void = () => undefined;
+      mockReport.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      return () => release();
+    };
+
+    /** Let armed microtasks run (the stalled POST actually hitting the wire). */
+    const settle = () => jest.advanceTimersByTimeAsync(0);
+
+    /** The positions posted, in CALL order — the wire's own receipt log. */
+    const postedTicks = () =>
+      mockReport.mock.calls.map((call) => call[1].positionTicks as number);
+
+    it('the last pre-unmount position is transmitted despite a slow in-flight POST, and lands LAST', async () => {
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 120 }));
+
+      // Second window: the tick POST goes out and stalls on the wire.
+      const release = stallNextPost();
+      jest.setSystemTime(START + 16_000);
+      const slowLeg = playbackProgressReporter.report(snapshot({ positionSeconds: 136 }));
+      await settle();
+      expect(mockReport).toHaveBeenCalledTimes(2);
+
+      // The viewer quits while that POST is still stalled. The old code
+      // posted this tail CONCURRENTLY — an HTTP/2-less server could apply
+      // it first and leave resume behind 590s; the flush must instead park
+      // behind the in-flight leg.
+      let tailSettled = false;
+      const tail = playbackProgressReporter
+        .flush(snapshot({ positionSeconds: 590 }))
+        .then(() => {
+          tailSettled = true;
+        });
+      await settle();
+      expect(tailSettled).toBe(false); // parked behind the slow leg…
+      expect(mockReport).toHaveBeenCalledTimes(2); // …and never raced past it
+
+      release();
+      await slowLeg;
+      await tail;
+
+      expect(mockReport).toHaveBeenCalledTimes(3);
+      // Monotonic: the freshest (pre-unmount) position is transmitted last.
+      expect(postedTicks()).toEqual([1_200_000_000, 1_360_000_000, 5_900_000_000]);
+    });
+
+    it('a forced transition appends behind the leg in flight instead of being dropped by it', async () => {
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 120 }));
+
+      const release = stallNextPost();
+      jest.setSystemTime(START + 16_000);
+      const slowLeg = playbackProgressReporter.report(snapshot({ positionSeconds: 136 }));
+      await settle();
+      expect(mockReport).toHaveBeenCalledTimes(2);
+
+      // Pause mid-stall: the old `inFlight` boolean swallowed this arm —
+      // the resume point never reached the server. Force bypasses the
+      // throttle, not the wire order: it queues, it does not race.
+      const forced = playbackProgressReporter.report(
+        snapshot({ positionSeconds: 140, paused: true }),
+        true,
+      );
+      await settle();
+      expect(mockReport).toHaveBeenCalledTimes(2); // queued behind the slow leg
+
+      release();
+      await slowLeg;
+      await forced;
+
+      expect(mockReport).toHaveBeenCalledTimes(3);
+      expect(postedTicks()).toEqual([1_200_000_000, 1_360_000_000, 1_400_000_000]);
+      expect(mockReport.mock.calls[2][1].isPaused).toBe(true);
+    });
+
+    it('a tail parked behind a slow POST is dropped if the account moves while it waits', async () => {
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 120 }));
+
+      const release = stallNextPost();
+      jest.setSystemTime(START + 16_000);
+      const slowLeg = playbackProgressReporter.report(snapshot({ positionSeconds: 136 }));
+      await settle();
+      const tail = playbackProgressReporter.flush(snapshot({ positionSeconds: 590 }));
+
+      // Silent account switch WHILE the tail is queued — the drop law is
+      // re-checked at the wire, not only at the arm.
+      mockAuth.user = { id: 'user-b' };
+
+      release();
+      await slowLeg;
+      await tail;
+
+      expect(mockReport).toHaveBeenCalledTimes(2); // stale tail never posted
+      expect(postedTicks()).toEqual([1_200_000_000, 1_360_000_000]);
+    });
+
+    it('a failed leg never jams the legs queued behind it (best-effort chain)', async () => {
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 120 }));
+
+      // The stalled leg now fails outright; the flush queued behind it must
+      // still run — a dead POST cannot poison the whole chain.
+      mockReport.mockImplementationOnce(() => Promise.reject(new Error('500')));
+      jest.setSystemTime(START + 16_000);
+      const slowLeg = playbackProgressReporter.report(snapshot({ positionSeconds: 136 }));
+      const tail = playbackProgressReporter.flush(snapshot({ positionSeconds: 590 }));
+
+      await slowLeg;
+      await tail;
+
+      expect(mockReport).toHaveBeenCalledTimes(3);
+      expect(postedTicks()[2]).toBe(5_900_000_000); // tail ran after the dead leg
+    });
+
+    it('plain ticks do not pile up behind a slow POST — one checkpoint is enough', async () => {
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 120 }));
+
+      const release = stallNextPost();
+      jest.setSystemTime(START + 16_000);
+      const slowLeg = playbackProgressReporter.report(snapshot({ positionSeconds: 136 }));
+      await settle();
+
+      // Later windows while the wire is busy: unforced arms are dropped
+      // (the freshest position stays RETAINED for the flush), so a slow
+      // server can never grow the queue without bound.
+      jest.setSystemTime(START + 32_000);
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 152 }));
+      jest.setSystemTime(START + 48_000);
+      await playbackProgressReporter.report(snapshot({ positionSeconds: 168 }));
+      expect(mockReport).toHaveBeenCalledTimes(2);
+
+      release();
+      await slowLeg;
+
+      // And the retained freshest still wins the teardown tail.
+      await playbackProgressReporter.flush();
+      expect(postedTicks()).toEqual([1_200_000_000, 1_360_000_000, 1_680_000_000]);
+    });
+  });
+
   // ── M-MOBILE-18 (review mobile__gameux M-G): the cross-server write trap ──
   // Same drift law as the account switch above, one axis later: the session
   // handle, its media ids and every queued progress write belong to the
