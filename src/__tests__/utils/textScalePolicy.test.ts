@@ -86,6 +86,10 @@ describe('M-MOBILE-45 ceiling law (prop-level on fixed-height chrome)', () => {
     ['src/components/syncplay/SyncPlayOverlay.tsx', 'player pill'],
     ['src/screens/HomeScreen.tsx', 'profile glyph (44pt circle)'],
     ['src/components/media/ContinueWatching.tsx', 'play glyph (44pt circle)'],
+    // S-mui-007 (finding mobile-ui-008): the player chrome — 44pt glyph
+    // circles (✕/±15s/play-pause) and the top-bar/pill labels — now carries
+    // the bounded ceiling too, so it joins the pinned roster.
+    ['src/screens/PlayerScreen.tsx', 'player chrome (44pt glyphs + pills)'],
   ])('%s carries the bounded ceiling (%s)', (rel) => {
     expect(read(rel)).toMatch(/maxFontSizeMultiplier=\{TEXT_MAX_FONT_SIZE_MULTIPLIER\}/);
   });

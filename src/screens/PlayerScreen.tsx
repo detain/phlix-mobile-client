@@ -115,6 +115,11 @@ import {
   queueUpdatedNotice,
 } from './syncplayNoticeCopy';
 import { SyncPlayModal, SyncPlayOverlay } from '../components/syncplay';
+// S-mui-007 (finding mobile-ui-008): the text-scale CEILING law — the fixed
+// height player chrome (44pt glyph circles, top-bar/pill labels) carries the
+// bounded multiplier as a prop so large text never blows past the geometry
+// (src/utils/textScalePolicy.ts). Body copy stays fully scalable by design.
+import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
 
 /** Window in which an identical SyncPlay failure is Alerted once, not per
  * frame (review mobile__casualgamer m12). Distinct failures are unaffected. */
@@ -2317,11 +2322,11 @@ const PlayerScreen: React.FC = () => {
               onPress={() => navigation.goBack()}
               accessibilityLabel="Close player"
             >
-              <Text style={styles.closeButtonText}>✕</Text>
+              <Text style={styles.closeButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>✕</Text>
             </TouchableOpacity>
 
             {mediaTitle ? (
-              <Text testID="playerMediaTitle" style={styles.topBarTitle} numberOfLines={1}>
+              <Text testID="playerMediaTitle" style={styles.topBarTitle} numberOfLines={1} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>
                 {mediaTitle}
               </Text>
             ) : null}
@@ -2332,7 +2337,7 @@ const PlayerScreen: React.FC = () => {
                   playback is NOT a local file (which consumes no data). */}
               {onCellular && !isOfflineMode && (
                 <View style={styles.cellularBadge} accessibilityLabel="Playing over mobile data">
-                  <Text style={styles.cellularBadgeText} maxFontSizeMultiplier={1.5}>
+                  <Text style={styles.cellularBadgeText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>
                     ⚠ Mobile data
                   </Text>
                 </View>
@@ -2346,7 +2351,7 @@ const PlayerScreen: React.FC = () => {
                       View's own label, so it rides as a presentation-marked
                       nested child (the PasskeysScreen idiom); marking the
                       outer Text would silence "Offline" too. */}
-                  <Text style={styles.offlineBadgeText}>
+                  <Text style={styles.offlineBadgeText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>
                     <Text accessibilityRole="presentation">⤓ </Text>Offline
                   </Text>
                 </View>
@@ -2362,7 +2367,7 @@ const PlayerScreen: React.FC = () => {
                   onPress={() => setShowQualityMenu(true)}
                   accessibilityLabel="Video quality"
                 >
-                  <Text style={styles.qualityButtonText} numberOfLines={1}>
+                  <Text style={styles.qualityButtonText} numberOfLines={1} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>
                     {activeQualityLabel(qualityOptions, selectedQuality)}
                   </Text>
                 </TouchableOpacity>
@@ -2378,7 +2383,7 @@ const PlayerScreen: React.FC = () => {
                   onPress={() => setShowSubtitlePicker(true)}
                   accessibilityLabel="Subtitles"
                 >
-                  <Text style={styles.syncPlayButtonText}>CC</Text>
+                  <Text style={styles.syncPlayButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>CC</Text>
                 </TouchableOpacity>
               )}
 
@@ -2392,7 +2397,7 @@ const PlayerScreen: React.FC = () => {
                   onPress={() => setShowAudioPicker(true)}
                   accessibilityLabel="Audio tracks"
                 >
-                  <Text style={styles.syncPlayButtonText}>🎧</Text>
+                  <Text style={styles.syncPlayButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>🎧</Text>
                 </TouchableOpacity>
               )}
 
@@ -2410,7 +2415,7 @@ const PlayerScreen: React.FC = () => {
                 onPress={() => setShowSpeedMenu(true)}
                 accessibilityLabel="Playback speed"
               >
-                <Text style={styles.qualityButtonText}>
+                <Text style={styles.qualityButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>
                   {formatPlaybackRate(playbackRate)}
                 </Text>
               </TouchableOpacity>
@@ -2427,7 +2432,7 @@ const PlayerScreen: React.FC = () => {
                 onPress={() => setShowAspectMenu(true)}
                 accessibilityLabel="Aspect ratio"
               >
-                <Text style={styles.qualityButtonText}>⛶</Text>
+                <Text style={styles.qualityButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>⛶</Text>
               </TouchableOpacity>
 
               {/* SyncPlay entry (MW-117, review mobile__gameux #2): while IN a
@@ -2441,7 +2446,7 @@ const PlayerScreen: React.FC = () => {
                   onPress={() => setShowSyncPlayOverlay(true)}
                   accessibilityLabel="SyncPlay"
                 >
-                  <Text style={styles.syncPlayButtonText}>👥</Text>
+                  <Text style={styles.syncPlayButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>👥</Text>
                 </TouchableOpacity>
               )}
 
@@ -2454,7 +2459,7 @@ const PlayerScreen: React.FC = () => {
                   onPress={() => setShowSleepTimer(true)}
                   accessibilityLabel="Sleep timer"
                 >
-                  <Text style={styles.syncPlayButtonText}>🌙</Text>
+                  <Text style={styles.syncPlayButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>🌙</Text>
                 </TouchableOpacity>
               )}
 
@@ -2495,7 +2500,7 @@ const PlayerScreen: React.FC = () => {
                 onPress={handleStartPiP}
                 accessibilityLabel="Picture in picture"
               >
-                <Text style={styles.syncPlayButtonText}>📺</Text>
+                <Text style={styles.syncPlayButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>📺</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2506,7 +2511,7 @@ const PlayerScreen: React.FC = () => {
               onPress={handleSeekBackward}
               accessibilityLabel="Rewind 15 seconds"
             >
-              <Text style={styles.seekButtonText}>-15</Text>
+              <Text style={styles.seekButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>-15</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -2514,7 +2519,7 @@ const PlayerScreen: React.FC = () => {
               onPress={handlePlayPause}
               accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
             >
-              <Text style={styles.playPauseButtonText}>{isPlaying ? '⏸' : '▶'}</Text>
+              <Text style={styles.playPauseButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>{isPlaying ? '⏸' : '▶'}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -2522,7 +2527,7 @@ const PlayerScreen: React.FC = () => {
               onPress={handleSeekForward}
               accessibilityLabel="Forward 15 seconds"
             >
-              <Text style={styles.seekButtonText}>+15</Text>
+              <Text style={styles.seekButtonText} maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}>+15</Text>
             </TouchableOpacity>
           </View>
           {memberPauseHint && currentGroup !== null && !isHost && (

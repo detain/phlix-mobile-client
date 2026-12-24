@@ -141,10 +141,13 @@ describe('S-mui-041 / mobile-ui-054 — the ⤓ offline badge (the arm the seat 
     // The glyph shares one Text with the word ("⤓ Offline"), so it is hidden
     // as a NESTED presentation child (the PasskeysScreen idiom the r1 review
     // called correct) — marking the outer Text would silence "Offline" too.
+    // The outer match tolerates other PROPS (S-mui-007 added the
+    // TEXT_MAX_FONT_SIZE_MULTIPLIER ceiling there): what is pinned is the
+    // nested presentation shape and the spoken word, not a prop-free tag.
     const src = read('screens', 'PlayerScreen.tsx');
     expect((stripComments(src).match(/⤓/g) ?? []).length).toBe(1);
     expect(src).toMatch(
-      /<Text style=\{styles\.offlineBadgeText\}>\s*<Text[^>]*accessibilityRole="presentation"[^>]*>⤓ <\/Text>Offline/
+      /<Text style=\{styles\.offlineBadgeText\}[^>]*>\s*<Text[^>]*accessibilityRole="presentation"[^>]*>⤓ <\/Text>Offline/
     );
     // The meaning half: the parent View carries the spoken words.
     expect(src).toContain('accessibilityLabel="Playing offline"');
