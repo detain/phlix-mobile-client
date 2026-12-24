@@ -68,6 +68,17 @@ const QuickConnectScreen = () => {
   const [lastState, setLastState] = useState<QuickConnectState | null>(null);
   const secretRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
+  // S-mui-034 (finding mobile-ui-044): a check answers for the code that was
+  // typed when it ran. Editing the code retires that answer — clear the
+  // status card (lastState) and the success notice so a stale verdict can
+  // never ride a pairing the user is now changing. The secret field and the
+  // Approve arm hang off lastState, so they blank with it.
+  const handleCodeChange = (text: string) => {
+    setCode(text);
+    setLastState(null);
+    setNotice(null);
+  };
+
   const handleCheck = async () => {
     if (busy) {
       return; // one pairing leg at a time; it owns the outcome.
@@ -143,7 +154,7 @@ const QuickConnectScreen = () => {
           <TextInput
             style={styles.input}
             value={code}
-            onChangeText={setCode}
+            onChangeText={handleCodeChange}
             placeholder="ABCDEF"
             placeholderTextColor={colors.placeholderText}
             accessibilityLabel="Pairing code"

@@ -366,6 +366,67 @@ describe('QuickConnectScreen (S-mobile-once-33 approver leg)', () => {
     }
   });
 
+  it('S-mui-034: editing the code retires the stale status card, secret field and Approve arm', async () => {
+    qc.getQuickConnectStatus.mockResolvedValue({ state: 'pending' });
+    const h = await boot();
+    typeInto(findField(h.tree, 'ABCDEF'), VALID_CODE);
+    press(findButton(h.tree, 'Check pairing'));
+    await flush();
+    h.rerender();
+    expect(
+      textNodeIncludes(h.tree, 'This pairing is waiting for approval.'),
+    ).toBe(true);
+    expect(findField(h.tree, 'Pairing secret')).toBeTruthy();
+    expect(findButton(h.tree, 'Approve')).toBeTruthy();
+
+    // A typo-fix retypes the code — the pending answer belongs to the code
+    // that was checked, not this one. The card, the secret field and the
+    // Approve arm must all blank with the edit.
+    typeInto(findField(h.tree, 'ABCDEF'), 'ACDEFA');
+    expect(
+      textNodeIncludes(h.tree, 'This pairing is waiting for approval.'),
+    ).toBe(false);
+    let secretGone = false;
+    try {
+      findField(h.tree, 'Pairing secret');
+    } catch {
+      secretGone = true;
+    }
+    expect(secretGone).toBe(true);
+    let approveGone = false;
+    try {
+      findButton(h.tree, 'Approve');
+    } catch {
+      approveGone = true;
+    }
+    expect(approveGone).toBe(true);
+    expect(qc.approveQuickConnect).not.toHaveBeenCalled();
+  });
+
+  it('S-mui-034: editing the code clears a stale success notice and spent-state card', async () => {
+    qc.getQuickConnectStatus.mockResolvedValue({ state: 'pending' });
+    qc.approveQuickConnect.mockResolvedValue('approved');
+    const h = await boot();
+    typeInto(findField(h.tree, 'ABCDEF'), VALID_CODE);
+    press(findButton(h.tree, 'Check pairing'));
+    await flush();
+    h.rerender();
+    typeInto(findField(h.tree, 'Pairing secret'), VALID_SECRET);
+    press(findButton(h.tree, 'Approve'));
+    await flush();
+    h.rerender();
+    expect(textNodeIncludes(h.tree, 'TV connected')).toBe(true);
+    expect(textNodeIncludes(h.tree, 'This TV is already connected.')).toBe(
+      true,
+    );
+
+    typeInto(findField(h.tree, 'ABCDEF'), 'ACDEFA');
+    expect(textNodeIncludes(h.tree, 'TV connected')).toBe(false);
+    expect(textNodeIncludes(h.tree, 'This TV is already connected.')).toBe(
+      false,
+    );
+  });
+
   it('a failed status check surfaces the server copy', async () => {
     qc.getQuickConnectStatus.mockRejectedValue(new Error('Pairing not found'));
     const h = await boot();
