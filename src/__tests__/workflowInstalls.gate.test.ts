@@ -27,6 +27,11 @@
  * S-mobile-once-59 (review phlix-mobile-once-061): adds the full SHA-pin
  * sweep law for the trio's `uses:` lines — format guard plus an exact
  * pin-set census (see the describe block near the end of this file).
+ *
+ * S-monce-039 (review mobile-once-047): adds the annotation arm — every
+ * `uses:` line must carry its ` # vX.Y.Z` version annotation, cross-checked
+ * against the version recorded in the census comment for that pin (see the
+ * final describe block).
  */
 import fs from 'fs';
 import path from 'path';
@@ -400,5 +405,73 @@ describe('S-mobile-once-59: workflow trio `uses:` lines are SHA-pinned (review p
       'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5', // v7.1.1
       'ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4', // v1.346.0 (was the moving `v1` BRANCH — no v1 tag exists)
     ]);
+  });
+});
+
+/**
+ * S-monce-039 (review mobile-once-047): the annotation arm. The once-59 sweep
+ * pinned every ref to a full SHA but left four lines bare of the ` # vX.Y.Z`
+ * comment that keeps a bump story readable (build-android.yml's three
+ * setup-android legs and test.yml's codacy leg) — the format guard there
+ * ALLOWS an annotation and strips it, so nothing enforced its presence.
+ * Here it is REQUIRED, and its value is cross-checked against the version
+ * this gate's own census records for the same pin: one source of truth, the
+ * census comment. Stripping an annotation reddens the gate; so does an
+ * annotation that disagrees with the census (a wrong version), and so does a
+ * census entry that forgets to record one.
+ */
+describe('S-monce-039: every uses: line carries its version annotation (review mobile-once-047)', () => {
+  /** Every `uses:` line across the trio as { ref, annotation } (annotation null when bare). */
+  const usesLines = (): Array<{ ref: string; annotation: string | null }> =>
+    WORKFLOWS.flatMap((file) =>
+      Array.from(
+        read(file).matchAll(/^\s*uses:\s*(\S+)(?:\s+#\s*(.+?))?\s*$/gm),
+        (m) => ({ ref: m[1], annotation: m[2] ?? null })
+      )
+    );
+
+  /** pin -> version, parsed from this gate's own committed census comments. */
+  const censusVersions = (): Map<string, string> => {
+    const src = committed('src/__tests__/workflowInstalls.gate.test.ts');
+    const map = new Map<string, string>();
+    for (const m of src.matchAll(/'([^'@\s]+@[0-9a-f]{40})',\s*\/\/\s*(v[0-9][^\s]*)/g)) {
+      map.set(m[1], m[2]);
+    }
+    return map;
+  };
+
+  it('every uses: line is parsed by this arm (no line escapes the check)', () => {
+    // Non-vacuity pairing: the raw count of `uses:` lines must equal what the
+    // regex above collected, so a line shape the arm cannot parse reddens it
+    // instead of silently dropping out of the census cross-check.
+    const raw = WORKFLOWS.reduce((n, file) => n + (read(file).match(/^\s*uses:/gm) ?? []).length, 0);
+    expect(raw).toBeGreaterThan(0);
+    expect(usesLines().length).toBe(raw);
+  });
+
+  it('the census comments record a version for every distinct pin', () => {
+    const versions = censusVersions();
+    const refs = Array.from(new Set(usesLines().map((l) => l.ref))).sort();
+    expect(refs.length).toBeGreaterThan(0);
+    const missing = refs.filter((ref) => !versions.has(ref));
+    expect(missing).toEqual([]);
+  });
+
+  it('no uses: line is missing its # vX.Y.Z annotation', () => {
+    const bare = usesLines()
+      .filter((l) => l.annotation === null)
+      .map((l) => l.ref);
+    expect(bare).toEqual([]);
+  });
+
+  it('each annotation matches the version the census records for that pin', () => {
+    // Same-pin equality against the single source of truth: a bump that
+    // rotates the workflow annotation without rotating the census (or the
+    // other way round) is exactly the wrong-version plant this arms against.
+    const versions = censusVersions();
+    const mismatches = usesLines()
+      .filter((l) => versions.has(l.ref) && l.annotation !== versions.get(l.ref))
+      .map((l) => `${l.ref}: annotation '${l.annotation}' != census '${versions.get(l.ref)}'`);
+    expect(mismatches).toEqual([]);
   });
 });
