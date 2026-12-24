@@ -141,6 +141,16 @@ dependencies {
     implementation("com.facebook.react:react-android")
     implementation("com.facebook.react:hermes-android")
 
+    // S-mnative-025: the download/ Kotlin sources (PhlixDownloadWorker,
+    // PhlixDownloaderModule, PhlixDownloadRegistry) import okhttp3 directly,
+    // but until now that package only reached the compile classpath through
+    // node_modules/react-native's `api(libs.okhttp3)` exposure — an internal
+    // of a dependency we do not own. Declare it explicitly at 4.9.2, the
+    // version RN 0.88.2 resolves (node_modules/react-native/gradle/
+    // libs.versions.toml `okhttp = "4.9.2"`), so the graph is unchanged and
+    // the app no longer relies on RN internals staying api-exposed.
+    implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+
     // Navigation
     implementation 'androidx.navigation:navigation-fragment-ktx:2.7.7'
     implementation 'androidx.navigation:navigation-ui-ktx:2.7.7'
