@@ -13,6 +13,8 @@ import notifee, {
   type Event,
 } from '@notifee/react-native';
 import { Platform } from 'react-native';
+import type { NavigationAction } from '@react-navigation/native';
+import type { TabParamList } from '../types/navigation';
 
 const GENERAL_CHANNEL_ID = 'phlix-general';
 const PLAYBACK_CHANNEL_ID = 'phlix-playback';
@@ -257,39 +259,100 @@ class NotificationService {
     void notifee.cancelNotification(PLAYBACK_NOTIFICATION_ID);
   }
 
+  // Badges
+  setBadgeCount(count: number): void {
+    this.ensureStarted();
+    void notifee.setBadgeCount(count);
+  }
+
+  /**
+   * S-mnative-024 (finding mobile-native-026): the press arms below used to
+   * be console.log-only — tapping any notification did nothing visible. They
+   * now route through the SAME navigationRef seam the hub-relay consumer
+   * navigates with (S298), targeting routes that already exist in the
+   * linking table (linking.ts). The ref is required LAZILY inside the press
+   * arm: module import must stay inert (the S-native-22 lazy-boot law) and
+   * the navigator module graph must not ride into every importer's
+   * module-eval set — the useAuthStore:113 lazy-require precedent applies.
+   * The NAVIGATE actions are hand-built (the CommonActions.navigate shape)
+   * so no runtime @react-navigation import is added either; the deep-link
+   * replay lane (RootNavigator's replayPendingDeepLink) already speaks
+   * dispatch(NavigationAction) at this ref.
+   */
+  private dispatchPress(action: NavigationAction): void {
+    const { navigationRef } = require('../navigation') as typeof import('../navigation');
+    if (navigationRef.isReady()) {
+      navigationRef.dispatch(action);
+    }
+  }
+
+  /** Switch to a bottom-tab route: NAVIGATE Main with the nested screen. */
+  private navigateToTab(screen: keyof TabParamList): void {
+    this.dispatchPress({
+      type: 'NAVIGATE',
+      payload: { name: 'Main', params: { screen } },
+    });
+  }
+
+  /** Open an item's detail — the same target as the phlix://media/{id}
+   *  deep link (Main > Home > MediaDetail). */
+  private navigateToMedia(itemId: string): void {
+    this.dispatchPress({
+      type: 'NAVIGATE',
+      payload: {
+        name: 'Main',
+        params: {
+          screen: 'Home',
+          params: { screen: 'MediaDetail', params: { itemId } },
+        },
+      },
+    });
+  }
+
   // M-MOBILE-85 (review mobile__crossfe Minor 22 + secnet m3): these four
   // handlers used to print their WHOLE payload data bags — library ids, titles
   // and download state readable by any on-device log reader (adb logcat /
-  // sysdiagnose). Log the EVENT, never the payload.
+  // sysdiagnose). Log the EVENT, never the payload. That law holds below:
+  // each arm logs its event string only, then navigates (S-mnative-024).
   // Handle library update notification
   private handleLibraryUpdate(_data: NotificationData): void {
-    // Navigate to library or refresh content
     console.log('[notifications] library_update');
+    // S-mnative-024: a library change is worth seeing where the library
+    // lives — the Library tab.
+    this.navigateToTab('Library');
   }
 
   // Handle new content notification
   private handleNewContent(_data: NotificationData): void {
-    // Navigate to new content
     console.log('[notifications] new_content');
+    // S-mnative-024: the arrivals the interim poll announces ride the Home
+    // screen's Recently Added rail — that is where the press should land.
+    this.navigateToTab('Home');
   }
 
   // Handle sync complete notification
   private handleSyncComplete(_data: NotificationData): void {
     console.log('[notifications] sync_complete');
+    // S-mnative-024: sync completion is about locally-held content, which
+    // the Downloads screen lists.
+    this.navigateToTab('Downloads');
   }
 
   // Handle download-complete notification (wired production call site:
   // DownloadService.handleNativeComplete, review mobile__crossfe M3).
-  // Press-to-Downloads navigation needs a navigation ref at the service
-  // layer — the same open seam as the sibling stubs above.
-  private handleDownloadComplete(_data: NotificationData): void {
+  // S-mnative-024 closes the open seam the sibling stubs above documented:
+  // the press now navigates. The completion notification carries the item's
+  // id (DownloadService sends data: { itemId }), so the press opens the
+  // item's detail — the offline-playback entry point. An id-less press
+  // still lands somewhere honest: the Downloads list.
+  private handleDownloadComplete(data: NotificationData): void {
     console.log('[notifications] download_complete_pressed');
-  }
-
-  // Badges
-  setBadgeCount(count: number): void {
-    this.ensureStarted();
-    void notifee.setBadgeCount(count);
+    const itemId = typeof data.itemId === 'string' && data.itemId !== '' ? data.itemId : null;
+    if (itemId !== null) {
+      this.navigateToMedia(itemId);
+    } else {
+      this.navigateToTab('Downloads');
+    }
   }
 
   // Cancel all notifications. Teardown arm — intentionally NOT an

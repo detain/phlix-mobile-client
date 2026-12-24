@@ -9,6 +9,19 @@
 // Note: notifee is already mocked in jest.setup.js
 // This tests the service's public interface with notifee properly stubbed.
 
+// S-mnative-024 (finding mobile-native-026): the press handlers navigate
+// through a LAZY require('../navigation') at press time (the S-native-22
+// import-inert law — the seam must not ride module-eval). Mock that seam
+// file-wide so every press in this suite drives a recording ref instead of
+// dragging the real navigator graph into the node test environment.
+const mockNavRef = {
+  isReady: jest.fn(() => true),
+  dispatch: jest.fn(),
+};
+jest.mock('../../navigation', () => ({
+  navigationRef: mockNavRef,
+}));
+
 describe('NotificationService', () => {
   // Get references to the already-loaded singleton and notifee mock
   // NotificationService is a singleton, created when the module is first loaded
@@ -405,5 +418,147 @@ describe('NotificationService — S-native-22 lazy boot law', () => {
     service.ensureStarted();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(onForegroundEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── S-mnative-024 (finding mobile-native-026): the press handlers NAVIGATE.
+// Pre-cure all four were console.log-only, so tapping a notification did
+// nothing visible. Each arm now dispatches a NAVIGATE action at the shared
+// navigationRef, aimed at a route the linking table already maps. The seam
+// is the file-level jest.mock('../../navigation') above, so this drives the
+// REAL handleForegroundEvent (the registered press entry point) rather than
+// reaching into a private arm — the router leg and the navigation leg are
+// both under test.
+describe('NotificationService — S-mnative-024 press handlers navigate', () => {
+  const notificationService = require('../NotificationService').notificationService;
+  const notifeeMod = require('@notifee/react-native');
+  const handleEvent = (notificationService as unknown as {
+    handleForegroundEvent: (e: {
+      type: number;
+      detail: { notification?: { data?: Record<string, string | number> } };
+    }) => void;
+  }).handleForegroundEvent;
+
+  const pressWith = (data: Record<string, string | number>) =>
+    handleEvent({
+      type: notifeeMod.EventType.PRESS,
+      detail: { notification: { data } },
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockNavRef.isReady.mockReturnValue(true);
+  });
+
+  // The M-MOBILE-85 log law still holds: every press logs its EVENT TYPE
+  // string and nothing else. Silence the four arms' console.log here so the
+  // suite output stays readable; the routing assertions do not depend on it.
+  const quiet = (fn: () => void): void => {
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      fn();
+    } finally {
+      logSpy.mockRestore();
+    }
+  };
+
+  const dispatched = (): Array<{ type: string; payload: unknown }> =>
+    mockNavRef.dispatch.mock.calls.map((c) => c[0] as { type: string; payload: unknown });
+
+  it('library_update press navigates to the Library tab', () => {
+    quiet(() => pressWith({ type: 'library_update' }));
+    expect(mockNavRef.dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatched()[0]).toEqual({
+      type: 'NAVIGATE',
+      payload: { name: 'Main', params: { screen: 'Library' } },
+    });
+  });
+
+  it('new_content press navigates to the Home tab', () => {
+    quiet(() => pressWith({ type: 'new_content' }));
+    expect(mockNavRef.dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatched()[0]).toEqual({
+      type: 'NAVIGATE',
+      payload: { name: 'Main', params: { screen: 'Home' } },
+    });
+  });
+
+  it('sync_complete press navigates to the Downloads tab', () => {
+    quiet(() => pressWith({ type: 'sync_complete' }));
+    expect(mockNavRef.dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatched()[0]).toEqual({
+      type: 'NAVIGATE',
+      payload: { name: 'Main', params: { screen: 'Downloads' } },
+    });
+  });
+
+  it("download_complete press with an itemId opens that item's detail", () => {
+    quiet(() => pressWith({ type: 'download_complete', itemId: 'abc-123' }));
+    expect(mockNavRef.dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatched()[0]).toEqual({
+      type: 'NAVIGATE',
+      payload: {
+        name: 'Main',
+        params: {
+          screen: 'Home',
+          params: { screen: 'MediaDetail', params: { itemId: 'abc-123' } },
+        },
+      },
+    });
+  });
+
+  it('download_complete press WITHOUT an itemId falls back to the Downloads tab', () => {
+    // The honest-empty case: a completion frame that carries no id (an
+    // older producer, or a hand-minted local notification) must still land
+    // somewhere real rather than dispatch a MediaDetail route with a blank id.
+    quiet(() => pressWith({ type: 'download_complete' }));
+    expect(mockNavRef.dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatched()[0]).toEqual({
+      type: 'NAVIGATE',
+      payload: { name: 'Main', params: { screen: 'Downloads' } },
+    });
+  });
+
+  it('a non-PRESS event dispatches nothing (only a press navigates)', () => {
+    quiet(() =>
+      handleEvent({
+        type: notifeeMod.EventType.DISMISSED,
+        detail: { notification: { data: { type: 'library_update' } } },
+      })
+    );
+    expect(mockNavRef.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('an unknown type dispatches nothing and still logs the unknown arm', () => {
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      pressWith({ type: 'bogus_type' });
+      expect(mockNavRef.dispatch).not.toHaveBeenCalled();
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Unknown notification type'),
+        'bogus_type'
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('a press before the navigator is ready dispatches nothing (no crash)', () => {
+    // The ref only exists after NavigationContainer mounts; the hub-relay
+    // consumer applies the same isReady() door (App.tsx). A press that
+    // beats first paint is dropped rather than throwing across the bridge.
+    mockNavRef.isReady.mockReturnValue(false);
+    quiet(() => pressWith({ type: 'new_content' }));
+    expect(mockNavRef.isReady).toHaveBeenCalled();
+    expect(mockNavRef.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('no handler arm is log-only any more (anti-regression census)', () => {
+    // The finding's shape: four arms, four navigate calls. Re-adding a bare
+    // console.log stub would satisfy the per-arm tests above only by
+    // dropping one of these, so the census is the backstop.
+    const cases = ['library_update', 'new_content', 'sync_complete', 'download_complete'];
+    quiet(() => cases.forEach((t) => pressWith({ type: t })));
+    expect(mockNavRef.dispatch).toHaveBeenCalledTimes(cases.length);
   });
 });

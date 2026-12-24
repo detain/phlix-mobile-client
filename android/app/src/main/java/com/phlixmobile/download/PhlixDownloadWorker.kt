@@ -50,6 +50,7 @@
 // compile and merged-manifest gates are the verification floor.
 package com.phlixmobile.download
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -261,19 +262,74 @@ class PhlixDownloadWorker(
      * NOTIFICATION_ID the FGS must re-adopt. Null-guarded throughout —
      * the system-service lookup degrades to the builder's own defaults
      * rather than throwing across the platform contract.
+     *
+     * S-mnative-024 (finding mobile-native-026): the frame names its file.
+     * The title used to be the fixed literal "Downloading" with the bare
+     * filename as text — a shade full of concurrent downloads could not be
+     * told apart and carried no progress. The title is now the download's
+     * file name (the localPath tail — the worker knows the path, never the
+     * server item row) and the text the honest percent, seeded from the
+     * persisted resume offset + total hint so even the SystemForeground-
+     * Service restore path re-presents a meaningful frame before the first
+     * throttled update lands.
      */
     private fun buildForegroundInfo(): ForegroundInfo {
         ensureNotificationChannel(applicationContext)
+        val notification = buildNotification(
+            inputData.getLong(KEY_RESUME_OFFSET, 0L),
+            inputData.getLong(KEY_TOTAL_BYTES_HINT, 0L)
+        )
+        return ForegroundInfo(NOTIFICATION_ID, notification)
+    }
+
+    /**
+     * S-mnative-024: the one notification shape — file title + progress
+     * text — shared by the ForegroundInfo build (promotion AND platform
+     * restore, via buildForegroundInfo) and the throttled in-flight updates
+     * below, so every re-present of id [NOTIFICATION_ID] says the same
+     * thing in the same words.
+     */
+    private fun buildNotification(written: Long, totalBytes: Long): Notification {
         val localPath = inputData.getString(KEY_LOCAL_PATH) ?: ""
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+        return NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Downloading")
-            .setContentText(localPath.substringAfterLast(File.separatorChar))
+            .setContentTitle(localPath.substringAfterLast(File.separatorChar))
+            .setContentText(downloadProgressText(written, totalBytes))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
-        return ForegroundInfo(NOTIFICATION_ID, notification)
+    }
+
+    /**
+     * S-mnative-024: progress prose. With a known total, the percent
+     * (clamped 0..100 — a resume offset may legitimately exceed a stale
+     * hint); with an unknown total (0 or less) the honest "Downloading"
+     * with no fake number.
+     */
+    private fun downloadProgressText(written: Long, totalBytes: Long): String {
+        if (totalBytes <= 0L) {
+            return "Downloading"
+        }
+        val percent = ((written * 100L) / totalBytes).coerceIn(0L, 100L)
+        return "Downloading $percent%"
+    }
+
+    /**
+     * S-mnative-024: re-present the ongoing FGS frame with the live
+     * percent, riding the SAME id the promotion adopted so the platform
+     * updates in place. Called from the dual-watermark progress arm only —
+     * at most ~4/s per task, and only while the promotion actually landed.
+     * Fail-soft like the promotion itself: a notification the platform
+     * refuses must never abort the durable download.
+     */
+    private fun updateProgressNotification(written: Long, totalBytes: Long) {
+        try {
+            val manager = applicationContext.getSystemService(NotificationManager::class.java) ?: return
+            manager.notify(NOTIFICATION_ID, buildNotification(written, totalBytes))
+        } catch (e: Throwable) {
+            Log.w(TAG, "Progress notification update failed; download proceeds", e)
+        }
     }
 
     /**
@@ -418,6 +474,13 @@ class PhlixDownloadWorker(
                                     PhlixDownloadRegistry.EVENT_PROGRESS,
                                     progressMap(taskId, written, totalBytes)
                                 )
+                                // S-mnative-024 (finding mobile-native-026):
+                                // the same dual-watermark arm that paces the
+                                // bridge now re-presents the ongoing FGS
+                                // frame with the live percent — the shade
+                                // names its file and says how far along it
+                                // is, instead of freezing on the seed text.
+                                updateProgressNotification(written, totalBytes)
                             }
                         }
                     }
