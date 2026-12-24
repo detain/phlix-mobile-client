@@ -12,7 +12,12 @@ apply from: project(':react-native-config').projectDir.getPath() + "/dotenv.grad
 // line moves Android versionName AND the Play Store versionCode together, so
 // the rolling-`latest` sideload artifact can no longer re-publish under an
 // identical version stamp (the old hardcoded `versionCode 1` made every
-// release byte-indistinguishable for upgraders). SemVer maps into the int as
+// release byte-indistinguishable for upgraders). And the bump is no longer
+// the ONLY thing keeping consecutive publishes apart: since S-monce-032 the
+// CI run number folds into the published versionName on every Actions build
+// (see the DISTINGUISHABLE-STAMP block below `phlixVersionCode`), so two
+// `latest` publishes off the SAME package.json version still carry
+// different, strictly-ordered stamps. SemVer maps into the int as
 // major*1_000_000 + minor*1_000 + patch — monotonic for normal bumps. The iOS
 // side stays literal in `project.pbxproj` (Xcode cannot read package.json),
 // so `src/__tests__/versionSync.test.ts` fails loudly when the stores drift.
@@ -72,6 +77,31 @@ if (phlixVersionCodeLong > phlixMaxVersionCode) {
 }
 def phlixVersionCode = phlixVersionCodeLong.intValue()
 
+// ── DISTINGUISHABLE STAMP (phlix-mobile-client__once::S-monce-032, finding
+// mobile-once-033) ───────────────────────────────────────────────────────────
+// The bump above makes two DIFFERENT package.json versions pack to two
+// different stamps; it does nothing for two publishes of the SAME version.
+// docs/signing.md's monotonic-identity law ("every published artifact needs
+// a fresh, in-band stamp") was a human checklist duty: nothing stopped two
+// master pushes between version bumps from rolling `latest` under a
+// byte-identical versionName/versionCode, so an upgrader — or a support
+// ticket reading the phone's App-info — could not tell which build it held.
+// The law is automated HERE instead of by a committed stamp file the job
+// rewrites (a CI writer to the tree is a second source of truth that drifts
+// the moment a run dies mid-publish): the sideload versionName folds the
+// GitHub Actions run number as SemVer BUILD METADATA — `1.0.0+ci501`.
+// Consecutive `latest` publishes always carry different, strictly increasing
+// stamps even when package.json never moved. The suffix never touches
+// precedence: a `+build` fragment is not part of SemVer ordering, and the
+// versionCode derivation above reads the raw package.json string, so the
+// store stamp is untouched — Android replaces an EQUAL versionCode cleanly
+// (it only refuses a lower one), which is exactly the prerelease-policy band
+// versionSync.test.ts already documents. Hand-run local builds have no
+// GITHUB_RUN_NUMBER in the environment and keep the plain versionName,
+// byte-for-byte the previous shape; the versionSync gate pins both arms.
+def phlixCiRunNumber = System.getenv('GITHUB_RUN_NUMBER')
+def phlixVersionName = phlixCiRunNumber ? "${phlixVersionString}+ci${phlixCiRunNumber}" : phlixVersionString
+
 react {
     // Autolinking: link all React Native native modules into the app.
     autolinkLibrariesWithApp()
@@ -101,7 +131,9 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode phlixVersionCode
-        versionName phlixPackageJson.version.toString()
+        // S-monce-032: package.json version, plus `+ci<run>` when built by
+        // Actions so every `latest` publish is a distinguishable stamp.
+        versionName phlixVersionName
     }
 
     signingConfigs {

@@ -33,6 +33,11 @@
 // version outside the 0..999 bands and on any derived code beyond Android's
 // signed-32-bit versionCode ceiling.
 //
+// S-monce-032 (review mobile-once-033) adds the DISTINGUISHABLE-STAMP law
+// below in its own describe: the CI run number folds into the sideload
+// versionName as `+ci<run>` build metadata, so consecutive `latest`
+// publishes are tellable apart even between version bumps.
+//
 // PRERELEASE POLICY (documented band): a `-prerelease` suffix never moves the
 // versionCode — `2.0.0-beta.1` derives to 2_000_000, exactly like `2.0.0`. A
 // prerelease and its core release therefore share one stamp on device;
@@ -122,7 +127,11 @@ describe('version stamping is single-sourced and in sync (M-MOBILE-15/25)', () =
     // (android/package.json does not exist) — never let it back in.
     expect(gradle).not.toContain("new File(projectDir, '../package.json')");
     expect(gradle).toMatch(/versionCode\s+phlixVersionCode/);
-    expect(gradle).toMatch(/versionName\s+phlixPackageJson\.version\.toString\(\)/);
+    // S-monce-032 rotated the wiring: versionName is now the stamped value
+    // derived from the package.json string (see the stamp describe below) —
+    // still single-sourced, never hardcoded.
+    expect(gradle).toMatch(/versionName\s+phlixVersionName/);
+    expect(gradle).toMatch(/def phlixVersionString = phlixPackageJson\.version\.toString\(\)/);
     // …and the old frozen literals are gone from defaultConfig.
     expect(gradle).not.toMatch(/versionCode\s+1\s*$/m);
     expect(gradle).not.toMatch(/versionName\s+"1\.0\.0"/);
@@ -207,5 +216,87 @@ describe('monotonic version identity for sideload upgrades (S-mobile-once-27)', 
   it('docs/signing.md carries the version-bump identity row (law is published)', () => {
     const signing = read('docs/signing.md');
     expect(signing).toMatch(/Release Checklist[\s\S]*version[- ]bump|Bump `package\.json`/i);
+  });
+});
+
+/**
+ * S-monce-032 (review mobile-once-033): every sideload `latest` publish is a
+ * DISTINGUISHABLE version stamp. The band/ceiling guard above orders two
+ * DIFFERENT package.json versions; it says nothing about two `latest`
+ * publishes of the SAME version — the monotonic law in docs/signing.md was a
+ * human checklist duty, and nothing automated refused a re-roll under a
+ * byte-identical versionName/versionCode. The cure folds the GitHub Actions
+ * run number into the sideload versionName as SemVer BUILD METADATA
+ * (`1.0.0+ci501`): consecutive runs always carry different, strictly-
+ * increasing stamps, a local hand build (no GITHUB_RUN_NUMBER) keeps the
+ * plain versionName, and the store versionCode is untouched — the suffix is
+ * build metadata, never precedence, and the packing reads the raw
+ * package.json string. (Chosen over the stamp-file alternative: a CI job
+ * rewriting a committed file is a second source of truth that drifts the
+ * moment a run dies mid-publish.)
+ */
+
+/**
+ * JS mirror of the Groovy stamping in android/app/build.gradle:
+ * `phlixCiRunNumber ? "${phlixVersionString}+ci${phlixCiRunNumber}" : phlixVersionString`.
+ * Groovy truthiness on a String treats null AND empty as false; JS `||` on
+ * the same inputs agrees, so the mirror is exact for every value the CI env
+ * can carry.
+ */
+const deriveVersionName = (version: string, runNumber: string | null | undefined): string =>
+  runNumber ? `${version}+ci${runNumber}` : version;
+
+describe('distinguishable stamp on every sideload publish (S-monce-032)', () => {
+  it('build.gradle folds GITHUB_RUN_NUMBER into versionName as +ci<run>', () => {
+    const gradle = read('android/app/build.gradle');
+    expect(gradle).toContain("System.getenv('GITHUB_RUN_NUMBER')");
+    expect(gradle).toMatch(
+      /def phlixVersionName = phlixCiRunNumber \? "\$\{phlixVersionString\}\+ci\$\{phlixCiRunNumber\}" : phlixVersionString/,
+    );
+    // The stamp is derived AFTER the code packing and the code path never
+    // sees it: `phlixVersionCode` is defined before `phlixVersionName`, and
+    // the versionCode derivation indexes phlixVersionString (the raw
+    // package.json value), not the stamped name.
+    expect(gradle.indexOf('def phlixVersionCode =')).toBeLessThan(
+      gradle.indexOf('def phlixVersionName ='),
+    );
+    expect(gradle).toMatch(/def phlixVersionCore = phlixVersionString\.tokenize/);
+  });
+
+  it('consecutive runs on an UNBUMPED version yield strictly different stamps', () => {
+    // The exact failure mobile-once-033 named: two master pushes between
+    // version bumps used to roll `latest` under one indistinguishable name.
+    const a = deriveVersionName('1.0.0', '501');
+    const b = deriveVersionName('1.0.0', '502');
+    expect(a).not.toBe(b);
+    // The folded run number is numeric and monotonically increasing with it,
+    // so the stamps ORDER the same way the publishes did.
+    const runOf = (name: string): number => Number(name.match(/\+ci(\d+)$/)![1]);
+    expect(runOf(a)).toBeLessThan(runOf(b));
+    expect(a).toBe('1.0.0+ci501');
+  });
+
+  it('a local build (no CI env) keeps the plain package.json versionName', () => {
+    // Regression guard for the ternary's false arm: null and the empty
+    // string an unset-var shell can hand over both fall back to the bare
+    // version, byte-for-byte the pre-S-monce-032 shape.
+    expect(deriveVersionName('1.0.0', null)).toBe('1.0.0');
+    expect(deriveVersionName('1.0.0', '')).toBe('1.0.0');
+    expect(deriveVersionName('1.0.0', undefined)).toBe('1.0.0');
+  });
+
+  it('the stamp is build metadata: core and versionCode are untouched by it', () => {
+    // The `+ci` fragment is SemVer build metadata — never precedence — and
+    // stripping it recovers exactly the single-source version, so the store
+    // stamp (derived from the raw package.json string) cannot move.
+    const stamped = deriveVersionName(pkgVersion, '999');
+    expect(stamped.split('+')[0]).toBe(pkgVersion);
+    expect(deriveVersionCode(pkgVersion)).toBe(deriveVersionCode(stamped.split('+')[0]));
+  });
+
+  it('docs/signing.md states the stamp is automated (law is published, updated)', () => {
+    const signing = read('docs/signing.md');
+    expect(signing).toMatch(/GITHUB_RUN_NUMBER/);
+    expect(signing).toMatch(/\+ci/);
   });
 });
