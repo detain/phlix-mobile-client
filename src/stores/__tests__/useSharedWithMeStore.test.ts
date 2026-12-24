@@ -31,9 +31,11 @@ const row = (shareId: string): HubSharedLibrary => ({
   serverName: 'Ada Server',
   libraryName: `Library ${shareId}`,
   permissionLevel: 'read',
-  itemCount: 10,
+  itemCount: 0,
   expiresAt: null,
-  serverLiveness: 'online',
+  // The hub's word for this field is `reachable` (ShareServerLiveness), not
+  // the servers-roster `online` — see hubMemberSurfaces.test.ts.
+  serverLiveness: 'reachable',
 });
 
 const SESSION = {

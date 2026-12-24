@@ -17,7 +17,12 @@
 // fixtures below are copied from the hub controllers' actual payloads
 // (LibraryShareController::listShares → SharedLibraryDto::toPayload();
 // InviteLinkController::redeem → LibraryShare::toPayload(); RequestManager
-// hydrateRequest rows), not invented shapes — the MW-022 lesson.
+// hydrateRequest rows), not invented shapes — the MW-022 lesson. That law
+// binds the VALUES as much as the key set: `server_liveness` carries the
+// ShareServerLiveness vocabulary (`reachable`/`unreachable`/`unknown`,
+// phlix-hub src/Hub/ShareServerLiveness.php:58/64/71) and NOT the roster's
+// `online`/`offline`, and `library_item_count` is the literal 0 the hub
+// actually sends for every incoming row (LibrarySharingHandler.php:685).
 //
 // Boundary law pinned here (MW-022): identity fields fail loud, labels
 // degrade per row, and the '' all-libraries sentinel (tunnel-033) survives
@@ -39,7 +44,15 @@ const session = {
   userId: 'user-123',
 };
 
-/** One SharedLibraryDto::toPayload() row, verbatim key set. */
+/**
+ * One SharedLibraryDto::toPayload() row, verbatim key set — and verbatim
+ * VALUES where the hub hardcodes them: `library_item_count: 0` is what the
+ * incoming arm really carries (LibrarySharingHandler.php:685 passes the
+ * literal 0 for every row), and `server_liveness` speaks the
+ * ShareServerLiveness vocabulary `reachable`/`unreachable`/`unknown`
+ * (ShareServerLiveness.php:58/64/71, wire contract at
+ * SharedLibraryDto.php:41-43) — NOT the servers-roster `online`/`offline`.
+ */
 const incomingRow = {
   share_id: 'share-1',
   owner_user_id: 'owner-9',
@@ -48,12 +61,12 @@ const incomingRow = {
   server_name: 'Ada Server',
   library_id: 'lib-1',
   library_name: 'Movies',
-  library_item_count: 42,
+  library_item_count: 0,
   permission_level: 'read',
   access_urls: ['https://10.0.0.5:8096'],
   created_at: 1780000000,
   expires_at: null,
-  server_liveness: 'online',
+  server_liveness: 'reachable',
   server_last_seen_at: 1780000100,
   server_relay_active: true,
 };
@@ -83,11 +96,65 @@ describe('HubAuthService.listSharedWithMe (GET /api/v1/me/shares)', () => {
         serverName: 'Ada Server',
         libraryName: 'Movies',
         permissionLevel: 'read',
-        itemCount: 42,
+        // The hub's incoming arm hardcodes 0 (LibrarySharingHandler.php:685);
+        // the parse mirrors the wire and the screen refuses to render it.
+        itemCount: 0,
         expiresAt: null,
-        serverLiveness: 'online',
+        // ShareServerLiveness::REACHABLE — the hub's actual word for this
+        // field, not the servers-roster 'online'.
+        serverLiveness: 'reachable',
       },
     ]);
+  });
+
+  it('passes the hub\'s own reachable/unreachable/unknown trio through verbatim', async () => {
+    mockGet.mockResolvedValueOnce({
+      data: {
+        incoming: [
+          { ...incomingRow, share_id: 's-reach', server_liveness: 'reachable' },
+          { ...incomingRow, share_id: 's-unreach', server_liveness: 'unreachable' },
+          { ...incomingRow, share_id: 's-unknown', server_liveness: 'unknown' },
+        ],
+      },
+    });
+
+    const result = await service.listSharedWithMe('https://hub.example.com', session);
+
+    expect(result.map((s) => s.serverLiveness)).toEqual([
+      'reachable',
+      'unreachable',
+      'unknown',
+    ]);
+  });
+
+  it('floors the FOREIGN servers-roster words to unknown — online is not a liveness value', async () => {
+    // MW-022 conflation guard: `online`/`offline` belong to
+    // GET /api/v1/me/servers `status` (HubServer.status), NOT to
+    // server_liveness, whose vocabulary is ShareServerLiveness
+    // reachable/unreachable/unknown. Accepting 'online' here would read a
+    // value the hub never emits as a live server.
+    mockGet.mockResolvedValueOnce({
+      data: {
+        incoming: [
+          { ...incomingRow, share_id: 's-online', server_liveness: 'online' },
+          { ...incomingRow, share_id: 's-offline', server_liveness: 'offline' },
+        ],
+      },
+    });
+
+    const result = await service.listSharedWithMe('https://hub.example.com', session);
+
+    expect(result.map((s) => s.serverLiveness)).toEqual(['unknown', 'unknown']);
+  });
+
+  it('treats an absent server_liveness (pre-liveness hub) as unknown, never false-live', async () => {
+    const legacy = { ...incomingRow } as Record<string, unknown>;
+    delete legacy.server_liveness;
+    mockGet.mockResolvedValueOnce({ data: { incoming: [legacy] } });
+
+    const result = await service.listSharedWithMe('https://hub.example.com', session);
+
+    expect(result[0].serverLiveness).toBe('unknown');
   });
 
   it('keeps the tunnel-033 all-libraries sentinel as the empty string, not an error', async () => {
@@ -100,7 +167,7 @@ describe('HubAuthService.listSharedWithMe (GET /api/v1/me/shares)', () => {
     expect(result[0].libraryId).toBe('');
   });
 
-  it('collapses an unknown server_liveness convention to the honest tri-state', async () => {
+  it('collapses a foreign server_liveness convention to the honest tri-state', async () => {
     mockGet.mockResolvedValueOnce({
       data: { incoming: [{ ...incomingRow, server_liveness: 'claiming' }] },
     });

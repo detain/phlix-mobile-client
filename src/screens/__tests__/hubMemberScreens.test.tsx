@@ -278,9 +278,12 @@ const shareRow = (over: Partial<MockSharesState['shares'][number]> = {}) => ({
   serverName: 'Ada Server',
   libraryName: 'Movies',
   permissionLevel: 'read',
-  itemCount: 42,
+  // The hub's incoming arm hardcodes 0 (LibrarySharingHandler.php:685) and
+  // server_liveness speaks ShareServerLiveness (`reachable`), not the
+  // roster's `online` — the fixture carries the wire truth, not a fiction.
+  itemCount: 0,
   expiresAt: null,
-  serverLiveness: 'online',
+  serverLiveness: 'reachable',
   ...over,
 });
 
@@ -368,6 +371,20 @@ describe('SharedWithMeScreen (S-mobile-once-10)', () => {
     const texts = shareRowTexts();
     expect(texts).toContain('Movies');
     expect(texts.some((t) => t.includes('Ada Server'))).toBe(true);
+  });
+
+  it('renders NO item count — the hub hardcodes library_item_count 0 for the incoming arm', async () => {
+    // phlix-hub LibrarySharingHandler.php:685 passes the literal 0 for every
+    // getSharedWithMe() row, so "0 items" on a real hub would be a fabricated
+    // fact about someone else's library. The estate legislated the same field
+    // in web-ui/src/utils/shareLiveness.ts:46-47 ("NOT displayed"). Pin it
+    // with the wire-truth count (0) AND a foreign non-zero: the screen must
+    // print neither.
+    mockShares.current.shares = [shareRow(), shareRow({ shareId: 'share-2', itemCount: 42 })];
+    await mountShares();
+
+    const texts = shareRowTexts();
+    expect(texts.some((t) => /\d+ items?/.test(t))).toBe(false);
   });
 
   it('the tunnel-033 sentinel renders the wildcard copy, never an empty label', async () => {

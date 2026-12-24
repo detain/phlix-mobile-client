@@ -96,9 +96,12 @@ const SharedWithMeScreen: React.FC = () => {
         </View>
         <View style={styles.rowAside}>
           <Text style={styles.permission}>{item.permissionLevel}</Text>
-          {item.itemCount !== null && (
-            <Text style={styles.meta}>{item.itemCount} items</Text>
-          )}
+          {/* No item count by law: the hub's incoming projection hardcodes
+              library_item_count 0 for every row (phlix-hub
+              src/Hub/LibrarySharingHandler.php:685), so rendering it would
+              state a fabricated fact about someone else's library — the estate
+              legislated the same field in phlix-hub
+              web-ui/src/utils/shareLiveness.ts:46-47 ("NOT displayed"). */}
         </View>
       </View>
     ),

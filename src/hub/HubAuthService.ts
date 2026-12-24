@@ -73,16 +73,38 @@ export interface HubSharedLibrary {
   libraryName: string;
   /** Hub convention string ('read' default); the client renders, never gates. */
   permissionLevel: string;
-  /** null when the hub row carries no count (the UI renders a placeholder). */
+  /**
+   * Wire mirror of `library_item_count` — parsed, and deliberately NEVER
+   * rendered. The hub's incoming projection counts nothing:
+   * phlix-hub/src/Hub/LibrarySharingHandler.php:685 passes the literal
+   * `libraryItemCount: 0` for every row it builds in getSharedWithMe(), so on
+   * real data this field is always 0 and printing it would state a fabricated
+   * fact about someone else's library. The estate already legislated the same
+   * field — phlix-hub/web-ui/src/utils/shareLiveness.ts:46-47: "Hardcoded to 0
+   * by the hub — NOT displayed, rendering it would state a falsehood" — and
+   * SharedWithMeScreen honors it. `null` means the row carried no numeric
+   * count at all (a foreign/absent value), not "zero items".
+   */
   itemCount: number | null;
   /** UNIX seconds; null = never expires. */
   expiresAt: number | null;
   /**
-   * The hub's liveness trio collapsed to a tri-state: only the hub's own
-   * named states pass, anything else reads `unknown` — never a lie about an
-   * unchecked cast (same posture as the two-state server `status` above).
+   * The hub's OWN liveness vocabulary for this field:
+   * `ShareServerLiveness::REACHABLE | UNREACHABLE | UNKNOWN` — the literal
+   * strings `reachable` / `unreachable` / `unknown`
+   * (phlix-hub/src/Hub/ShareServerLiveness.php:58/64/71; the wire contract is
+   * stated at phlix-hub/src/Hub/SharedLibraryDto.php:41-43 and
+   * LibrarySharingHandler.php:670-675 is the only writer). Anything else —
+   * including an absent key from a pre-liveness hub — reads `unknown`, which
+   * the hub defines as neutral: never false-live, never doom
+   * (ShareServerLiveness.php:66-71).
+   *
+   * This is NOT {@link HubServer.status}: `online` is the servers-roster
+   * vocabulary and is a foreign word HERE, where it must floor to `unknown`.
+   * Accepting it was the MW-022 conflation this file's own header convicts
+   * (:38-42) — see src/__tests__/hub/hubMemberSurfaces.test.ts for the pin.
    */
-  serverLiveness: 'online' | 'offline' | 'unknown';
+  serverLiveness: 'reachable' | 'unreachable' | 'unknown';
 }
 
 /**
@@ -250,8 +272,12 @@ function parseSharedLibrary(row: unknown): HubSharedLibrary {
     permissionLevel: degradeLabelString(record.permission_level, 'read'),
     itemCount: nullableWireInt(record.library_item_count),
     expiresAt: nullableWireInt(record.expires_at),
+    // The hub's words for THIS field are reachable/unreachable/unknown
+    // (ShareServerLiveness.php:58/64/71). 'online'/'offline' belong to the
+    // servers-roster `status` vocabulary and are FOREIGN here: they floor to
+    // 'unknown' like any other unrecognized value, never false-live.
     serverLiveness:
-      livenessRaw === 'online' || livenessRaw === 'offline' ? livenessRaw : 'unknown',
+      livenessRaw === 'reachable' || livenessRaw === 'unreachable' ? livenessRaw : 'unknown',
   };
 }
 
@@ -515,8 +541,13 @@ export class HubAuthService {
   // media-request queue (`/api/v1/admin/requests`, whose approve/deny arms
   // are admin-gated hub-side). They are deliberately NOT media-server
   // routes: src/api/test/routeManifest.gate.test.ts excludes this file as
-  // hub-addressed and re-proves every literal here is absent from the
-  // vendored SERVER manifest.
+  // hub-addressed. Honest scope note (review S-monce-010 r1, info): that
+  // gate's triple-check scans this file with WRAPPER_RE/ABS_RE only, and
+  // neither regex matches the shape used here (`this.client.<verb>(`${base
+  // + path}/…`)`), so the gate is SILENT on these literals, not protective
+  // of them. Their hub-only status was verified against phlix-hub
+  // src/Application.php by hand; the vendored server manifest carries zero
+  // shares/invite/requests tuples as of this commit.
   //
   // Boundary law (MW-022, the parseHubServer shape): identity fields fail
   // loud, label fields degrade PER ROW — one cosmetic anomaly must never
