@@ -24,6 +24,7 @@ import { LoadingSpinner, ErrorView, EmptyState } from '../../components/ui';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import type { AuthProvider, AuthProviderConfigSchema } from '../../types/admin';
+import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 /**
@@ -173,7 +174,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Auth Providers</Text>
         <Text style={styles.headerSubtitle}>
-          {providers.length} provider{providers.length === 1 ? '' : 's'}
+          {pluralize(providers.length, 'provider')}
         </Text>
       </View>
 

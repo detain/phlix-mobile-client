@@ -25,6 +25,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import type { Backup } from '../../types/admin';
 import { formatBackupSize, validateScheduleInput } from './adminScreenHelpers';
+import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 
 const AdminBackupScreen: React.FC = () => {
@@ -257,7 +258,7 @@ const AdminBackupScreen: React.FC = () => {
             <View style={styles.header}>
               <Text style={styles.headerTitle}>Backups</Text>
               <Text style={styles.headerSubtitle}>
-                {backups.length} backup{backups.length === 1 ? '' : 's'}
+                {pluralize(backups.length, 'backup')}
               </Text>
             </View>
 

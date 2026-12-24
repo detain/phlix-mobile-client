@@ -213,5 +213,27 @@ describe('formatters', () => {
       expect(pluralize(1.5, 'minute')).toBe('1.5 minutes');
       expect(pluralize(1.0, 'minute')).toBe('1 minute');
     });
+
+    it('covers the phrases the migrated hand-rolled sites render', () => {
+      // S-mui-013 (phlix-mobile-ui-014): CastScreen, the four admin screens
+      // and the SyncPlay modal/overlay used to stitch these with a local
+      // `n === 1 ? '' : 's'` ternary; the helper output is byte-identical,
+      // so these pins are what the screens now depend on.
+      expect(pluralize(1, 'device')).toBe('1 device');
+      expect(pluralize(2, 'device')).toBe('2 devices');
+      expect(pluralize(1, 'backup')).toBe('1 backup');
+      expect(pluralize(4, 'backup')).toBe('4 backups');
+      expect(pluralize(1, 'file')).toBe('1 file');
+      expect(pluralize(9, 'file')).toBe('9 files');
+      expect(pluralize(1, 'provider')).toBe('1 provider');
+      expect(pluralize(3, 'provider')).toBe('3 providers');
+      expect(pluralize(1, 'setting')).toBe('1 setting');
+      expect(pluralize(12, 'setting')).toBe('12 settings');
+      expect(pluralize(1, 'member')).toBe('1 member');
+      expect(pluralize(2, 'member')).toBe('2 members');
+      expect(pluralize(0, 'member')).toBe('0 members');
+      expect(pluralize(1, 'other')).toBe('1 other');
+      expect(pluralize(2, 'other')).toBe('2 others');
+    });
   });
 });

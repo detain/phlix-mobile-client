@@ -11,6 +11,7 @@ import { Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'reac
 import { useSyncplayStore } from '../../store/syncplayStore';
 import { syncPlayService } from '../../syncplay/SyncPlayService';
 import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../../utils/textScalePolicy';
+import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 
 interface SyncPlayOverlayProps {
   onPress: () => void;
@@ -50,7 +51,7 @@ function typingLineFor(typingIds: string[], members: { id: string; name: string 
   }
 
   const rest = present.length - 1;
-  return `${firstName} and ${rest} other${rest !== 1 ? 's' : ''} typing…`;
+  return `${firstName} and ${pluralize(rest, 'other')} typing…`;
 }
 
 /**
@@ -96,7 +97,7 @@ const SyncPlayOverlay: React.FC<SyncPlayOverlayProps> = ({ onPress, notice = nul
     notice ?? (offline ? (isConnecting ? 'Reconnecting…' : 'Disconnected') : null) ??
     (typingLine !== '' ? typingLine : null);
   const memberCount = currentGroup.members.length;
-  const countLine = `${memberCount} member${memberCount !== 1 ? 's' : ''}`;
+  const countLine = pluralize(memberCount, 'member');
 
   // --- composer handlers (fresh state via getState: the selector reads above
   //     are for RENDER; these run later, and must see the current draft) ---

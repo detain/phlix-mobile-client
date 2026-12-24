@@ -29,6 +29,7 @@ import {
   type SettingFieldKind,
 } from './adminScreenHelpers';
 import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 
 /** A row of the editable settings form, derived from the server payload. */
 interface SettingRow {
@@ -188,7 +189,7 @@ const AdminServerSettingsScreen: React.FC = () => {
         <View style={styles.header}>
           <Text style={styles.headerTitle}>Server Settings</Text>
           <Text style={styles.headerSubtitle}>
-            {rows.length} setting{rows.length === 1 ? '' : 's'}
+            {pluralize(rows.length, 'setting')}
           </Text>
         </View>
 

@@ -32,7 +32,7 @@ import {
 } from '../types/cast';
 import { apiErrorMessage } from '../api/client';
 import type { RootStackParamList } from '../types/navigation';
-import { formatTime, transportLabels } from '../utils/formatters';
+import { formatTime, pluralize, transportLabels } from '../utils/formatters';
 import { useAppActiveInterval } from '../utils/useAppActiveInterval';
 
 const POLL_INTERVAL_MS = 2500;
@@ -364,7 +364,7 @@ const CastScreen: React.FC = () => {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Cast to a device</Text>
         <Text style={styles.headerSubtitle}>
-          {devices.length} device{devices.length === 1 ? '' : 's'} found
+          {pluralize(devices.length, 'device')} found
         </Text>
       </View>
 

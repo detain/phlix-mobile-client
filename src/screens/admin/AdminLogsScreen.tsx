@@ -22,6 +22,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { useAdminStore } from '../../stores/useAdminStore';
 import type { LogFile } from '../../types/admin';
 import { formatBackupSize, LOG_LINE_OPTIONS, clampLogLines } from './adminScreenHelpers';
+import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 
 // A sentinel "file" identifying the merged tail-all view in the picker.
 const ALL_LOGS = '__all__';
@@ -224,7 +225,7 @@ const AdminLogsScreen: React.FC = () => {
             <View style={styles.header}>
               <Text style={styles.headerTitle}>Logs</Text>
               <Text style={styles.headerSubtitle}>
-                {logFiles.length} file{logFiles.length === 1 ? '' : 's'}
+                {pluralize(logFiles.length, 'file')}
               </Text>
             </View>
             <TouchableOpacity

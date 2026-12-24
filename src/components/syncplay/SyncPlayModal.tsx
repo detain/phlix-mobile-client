@@ -26,6 +26,7 @@ import { syncPlayService } from '../../syncplay/SyncPlayService';
 import { hashGroupPassword } from '../../syncplay/sha256';
 import { describeSyncPlayRestError } from '../../syncplay/syncplayErrors';
 import { fireHaptic } from '../../utils/haptics';
+import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 // MW-123: the StyleSheet in this file reads the token family (see
 // src/theme/tokens.ts for the law; the ESLint overrides in .eslintrc.js pin
 // this file converted — raw hex here is now an error, not a census entry).
@@ -373,7 +374,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                       <View style={styles.roomInfo}>
                         <Text style={styles.roomName}>{room.name}</Text>
                         <Text style={styles.roomMeta}>
-                          {room.memberCount} member{room.memberCount !== 1 ? 's' : ''} • Host: {room.hostName}
+                          {pluralize(room.memberCount, 'member')} • Host: {room.hostName}
                         </Text>
                       </View>
                       <Text style={styles.joinIcon}>▶</Text>
