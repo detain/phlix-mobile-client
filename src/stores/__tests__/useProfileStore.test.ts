@@ -130,6 +130,43 @@ describe('useProfileStore', () => {
     expect(useProfileStore.getState().activeProfile?.id).toBe('p2');
   });
 
+  it('S-mdata-025: server is_active outranks a stale in-memory pick — a re-entrant loadProfiles adopts an external switch without a reset', async () => {
+    // This device selected p1 (memory holds it); another device then switched
+    // the account to p2, so is_active moved server-side. The next loadProfiles
+    // must follow the server, not the stale memory — same :103-105 law that
+    // keeps the disk pin behind server truth.
+    const p1 = makeProfile({ id: 'p1' });
+    useProfileStore.setState({ profiles: [p1], activeProfile: p1, activeProfileId: 'p1' });
+    await AsyncStorage.setItem('phlix_active_profile_id', 'p1');
+    const profiles = [
+      makeProfile({ id: 'p1', is_active: false }),
+      makeProfile({ id: 'p2', name: 'Kids', is_active: true }),
+    ];
+    mockedManager.listProfiles.mockResolvedValue(profiles);
+
+    await useProfileStore.getState().loadProfiles();
+
+    const state = useProfileStore.getState();
+    expect(state.activeProfile?.id).toBe('p2');
+    expect(state.activeProfileId).toBe('p2');
+  });
+
+  it('S-mdata-025: with no server-active row the in-memory pick is kept (memory fallback sits behind the server, not below the pin)', async () => {
+    // The demotion is only vs. is_active: when nothing is active server-side,
+    // the current selection still survives a reload.
+    const p1 = makeProfile({ id: 'p1' });
+    useProfileStore.setState({ profiles: [p1], activeProfile: p1, activeProfileId: 'p1' });
+    const profiles = [
+      makeProfile({ id: 'p1', is_active: false }),
+      makeProfile({ id: 'p2', name: 'Kids', is_active: false }),
+    ];
+    mockedManager.listProfiles.mockResolvedValue(profiles);
+
+    await useProfileStore.getState().loadProfiles();
+
+    expect(useProfileStore.getState().activeProfile?.id).toBe('p1');
+  });
+
   it('selectProfile switches server-side and persists the id', async () => {
     const profile = makeProfile({ id: 'p3' });
     mockedManager.switchProfile.mockResolvedValue(makeScoped('p3'));

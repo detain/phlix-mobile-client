@@ -105,9 +105,14 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       // way). The pin must therefore never out-vote the server truth.
       const persistedId = get().activeProfileId ?? (await AsyncStorage.getItem(ACTIVE_PROFILE_KEY));
       const serverActive = profiles.find((p) => p.is_active) ?? null;
+      // S-mdata-025 (mobile-data-029): the same law that keeps the disk pin
+      // behind server truth also demotes STALE MEMORY — when another device
+      // switches profiles, `is_active` moves server-side and a re-entrant
+      // loadProfiles must adopt the new server-active profile without a full
+      // reset, so the in-memory pick can never out-vote `is_active` either.
       const activeProfile =
-        get().activeProfile ??
         serverActive ??
+        get().activeProfile ??
         (persistedId ? profiles.find((p) => p.id === persistedId) ?? null : null);
 
       set({
