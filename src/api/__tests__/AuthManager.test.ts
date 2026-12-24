@@ -399,6 +399,85 @@ describe('AuthManager', () => {
 
       expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
       expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+      // The name promises more than the on-disk sweep: the read AFTER the
+      // wipe must answer null. The one-shot latch caches the FACT of the
+      // look, never the migrated value, so nothing survives the logout in
+      // memory either.
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+    });
+
+    it('a legacy-boot latch cannot resurrect the session after logout', async () => {
+      // The resurrection sequence the fact-latch closes: a legacy boot
+      // primes the one-shot read (migrates + sweeps the bare key), logout
+      // wipes both names, and the next read must answer the S-data-11
+      // absent arm — never the pre-logout User from a value-cached latch.
+      await secureStorage.storeTokens('acc', 'ref', 'https://login.example/api/v1');
+      await AsyncStorage.setItem(LEGACY_AUTH_USER_KEY, JSON.stringify(tokenEnvelope.user));
+
+      await expect(authManager.getCurrentUser()).resolves.toEqual(tokenEnvelope.user);
+
+      await authManager.logout();
+
+      await expect(authManager.getCurrentUser()).resolves.toBeNull();
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
+      expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+    });
+
+    it('a login landing mid-migration outranks the stale legacy write (epoch guard)', async () => {
+      // migrateSlot's write-leg race (review phlix-mobile-native-023): the
+      // pre-write check is only honest at the instant it reads. Park the
+      // migration at its namespaced read — issued while nothing is resident,
+      // RESOLVING after a fresh login's marker write has landed — and the
+      // stale move must abort its write, not bury the new session.
+      await AsyncStorage.setItem(
+        LEGACY_AUTH_USER_KEY,
+        JSON.stringify({ id: 'old', username: 'oldbie' })
+      );
+
+      // The AsyncStorage jest mock's getItem is itself a jest.fn, and
+      // jest.spyOn on an already-mocked property reuses that same function —
+      // so the pass-through calls the implementation captured BEFORE the
+      // override, never the (overridden) property reference.
+      const getItemMock = AsyncStorage.getItem as unknown as jest.Mock;
+      const originalImpl = getItemMock.getMockImplementation();
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      let atCheck!: () => void;
+      const reachedCheck = new Promise<void>((resolve) => {
+        atCheck = resolve;
+      });
+      let parked = false;
+      getItemMock.mockImplementation(async (key: string): Promise<string | null> => {
+        if (key === AUTH_USER_KEY && !parked) {
+          parked = true;
+          atCheck();
+          await gate;
+          return null; // the stale answer: read issued before the login landed
+        }
+        return (originalImpl as (k: string) => Promise<string | null>)(key);
+      });
+
+      const boot = authManager.getCurrentUser();
+      try {
+        await reachedCheck;
+
+        mockedClient.post.mockResolvedValue(tokenEnvelope);
+        await authManager.login('https://srv', 'bob', 'pw');
+
+        releaseGate();
+        await expect(boot).resolves.toEqual(tokenEnvelope.user);
+      } finally {
+        releaseGate();
+        getItemMock.mockImplementation(originalImpl as (...args: unknown[]) => unknown);
+      }
+
+      // The fresh session's marker stands; the bare key is swept either way.
+      expect(
+        JSON.parse((await AsyncStorage.getItem(AUTH_USER_KEY)) as string)
+      ).toEqual(tokenEnvelope.user);
+      expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
     });
   });
 

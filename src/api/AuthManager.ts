@@ -106,6 +106,16 @@ export const AUTH_USER_KEY = 'phlix_auth_user';
 export const LEGACY_AUTH_USER_KEY = 'user';
 
 /**
+ * Commit-marker epoch (migrateSlot's guard, SecureStorage.ts): bumped by
+ * every marker commit point — `saveCredentials`' write and `logout`'s wipe —
+ * as the op is issued. A legacy migration captures the epoch at its read; if
+ * it has moved by the time the migration's write leg runs, the bumping op
+ * owns the marker under both names (each sweeps the bare key itself), and
+ * landing the stale move would only stomp a fresher session.
+ */
+let markerCommitEpoch = 0;
+
+/**
  * One-shot legacy-marker read (downloadStore's v1→v2 sweep is the exemplar,
  * SecureStorage's migrateSlot the latch shape). On a hit the namespaced write
  * LANDS FIRST and the bare delete follows: a crash between the two leaves the
@@ -114,23 +124,36 @@ export const LEGACY_AUTH_USER_KEY = 'user';
  * overwrites a marker already resident under the new name (migrateSlot's
  * pre-write check): a value at the bare key AFTER a namespaced write is a
  * foreign squat, not a legacy session, and it must not bury the real marker.
+ * The check spans awaits, so it carries migrateSlot's epoch guard too: a
+ * login or logout that commits between our read and our write ABORTS the
+ * stale move rather than burying the fresh state it raced.
  *
- * A miss latches to null too, which is the point: after that one look a
- * foreign write to bare `'user'` is inert bytes, unreadable by this client.
- * A rejection un-latches so the next read retries the still-outstanding move
- * and propagates to the caller, the same honest answer SecureStorage gives
- * rather than reporting a live session as absent.
+ * The latch caches the FACT of the look, never the value — migratedOnce's
+ * shape, which is why it is a `Promise<void>`: after that one look a foreign
+ * write to bare `'user'` is inert bytes, AND every marker read goes back to
+ * storage, so a logout's wipe can never be answered from a cached
+ * pre-logout blob. A rejection un-latches so the next read retries the
+ * still-outstanding move and propagates to the caller, the same honest
+ * answer SecureStorage gives rather than reporting a live session as absent.
  */
-let legacyMarkerRead: Promise<string | null> | null = null;
+let legacyMarkerRead: Promise<void> | null = null;
 
-function migrateLegacyUserMarker(): Promise<string | null> {
+function migrateLegacyUserMarker(): Promise<void> {
   if (!legacyMarkerRead) {
     legacyMarkerRead = (async () => {
+      const epochAtRead = markerCommitEpoch;
       const legacy = await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY);
       if (legacy === null) {
-        return null;
+        return;
       }
       const current = await AsyncStorage.getItem(AUTH_USER_KEY);
+      if (epochAtRead !== markerCommitEpoch) {
+        // Stale snapshot: a commit point landed while we were reading. It
+        // owns the marker under the namespaced key and swept (or is about
+        // to sweep) the bare one itself — writing, or even removing, here
+        // would only stomp it.
+        return;
+      }
       if (current === null) {
         await AsyncStorage.setItem(AUTH_USER_KEY, legacy);
       }
@@ -140,9 +163,8 @@ function migrateLegacyUserMarker(): Promise<string | null> {
       console.warn(
         `[AuthManager] Swept legacy '${LEGACY_AUTH_USER_KEY}' marker; the auth marker now lives at '${AUTH_USER_KEY}'.`
       );
-      return current ?? legacy;
     })().then(
-      (value) => value,
+      () => undefined,
       (error: unknown) => {
         legacyMarkerRead = null; // allow a retry on the next read
         throw error;
@@ -352,7 +374,11 @@ class AuthManager {
     // S-mdata-015 (finding mobile-data-039): the marker rides the namespaced
     // key, and the write ALSO sweeps the bare one — SecureStorage.storeTokens'
     // legacy-sweep law: a stale plaintext copy can never resurrect over a
-    // fresh login, and every commit point closes the legacy door.
+    // fresh login, and every commit point closes the legacy door. The epoch
+    // bump is issued with the write, so a legacy migration still mid-read
+    // sees a moved epoch and aborts its stale move instead of burying this
+    // fresh marker (migrateSlot's guard).
+    markerCommitEpoch += 1;
     await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
     await AsyncStorage.removeItem(LEGACY_AUTH_USER_KEY);
   }
@@ -402,7 +428,12 @@ class AuthManager {
     // credentials), never the orphan pair the marker-less state used to hide.
     // S-mdata-015: the sweep covers the pre-namespace bare key too, so a
     // logout can never leave a ghost marker for the one-shot legacy read to
-    // migrate back over the fresh signed-out state.
+    // migrate back over the fresh signed-out state. The epoch bump disarms a
+    // migration already in flight, and the one-shot latch caches the FACT of
+    // the look — never the value — so nothing survives this wipe in memory
+    // either: the next getCurrentUser reads the absent marker and runs the
+    // S-data-11 vault sweep.
+    markerCommitEpoch += 1;
     await AsyncStorage.multiRemove([AUTH_USER_KEY, LEGACY_AUTH_USER_KEY]);
   }
 
@@ -437,10 +468,12 @@ class AuthManager {
     // pre-namespace bare key runs on EVERY first read of the process (the
     // downloadStore v1→v2 sweep is the exemplar), not only the miss arm — so
     // a bare-key squat is swept even where a namespaced marker is already
-    // resident. The latch makes every later call a microtask, and after that
-    // one look a foreign 'user' write is inert bytes this client cannot read.
-    const legacy = await migrateLegacyUserMarker();
-    const userData = (await AsyncStorage.getItem(AUTH_USER_KEY)) ?? legacy;
+    // resident. The latch caches the FACT of that look, never the value: the
+    // marker read below always goes back to storage, so a post-look foreign
+    // 'user' write is inert bytes AND a logout's wipe can never resurrect a
+    // signed-out session from memory.
+    await migrateLegacyUserMarker();
+    const userData = await AsyncStorage.getItem(AUTH_USER_KEY);
     if (userData === null) {
       // S-data-11 (finding phlix-mobile-data-024, server lane): the profile
       // blob is the commit marker for the vault pair (saveCredentials writes
