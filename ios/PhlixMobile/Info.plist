@@ -25,7 +25,21 @@
 	<!-- M-MOBILE-17 (review mobile__gameux M-F): external entry. Registers the
 	     SAME phlix:// scheme the windows client already owns, so
 	     phlix://media/{id} / phlix://play/{id} open this app. Route mapping
-	     lives in src/navigation/linking.ts (existing routes only). -->
+	     lives in src/navigation/linking.ts (existing routes only).
+
+	     S-mnative-021 (review finding mobile-native-023): CFBundleURLTypes
+	     registers a scheme WHOLESALE — the platform offers no host/path key to
+	     pin, so iOS cannot restrict hosts in the plist the way Android's
+	     intent-filters now do (android:host + android:pathPattern per route,
+	     one filter per row of the PHLIX_DEEP_LINK_INTENTS mirror table in
+	     src/navigation/linking.ts). On this platform the mirrored table is
+	     enforced in JS at the intake seam instead: src/navigation/deepLinkGate.ts
+	     refuses any phlix:// URL whose (host, path) is not a row of the table
+	     — it is never parked and never handed to the container, so a foreign
+	     route (e.g. phlix://whatever) launches no surface. The plist stays
+	     scheme-only by platform design, and the gate test
+	     src/__tests__/navigation/deepLinkIntents.gate.test.ts pins that the
+	     scheme declared here equals the scheme every intent row carries. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

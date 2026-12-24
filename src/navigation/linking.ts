@@ -180,3 +180,177 @@ export function resolvePhlixUrl(
   }
   return getStateFromPath(path, PHLIX_LINKING_CONFIG);
 }
+
+// ---------------------------------------------------------------------------
+// S-mnative-021 (review finding mobile-native-023): the OS INTENT MIRROR
+// TABLE. Until now the scheme was registered scheme-wide on both platforms —
+// Android had one `<data>` element naming only the scheme, iOS registers
+// CFBundleURLSchemes per scheme — so ANY installed app (or any web page on
+// iOS) could fire ANY `phlix://…` URL and launch the activity, with the JS
+// drop as the only line of defense. Cure: every route's OS registration pins
+// its host (plus the path shape where the route carries a param), derived
+// from THIS route set; the iOS intake — where the platform offers no host
+// grammar at all — enforces the same table in JS
+// (src/navigation/deepLinkGate.ts).
+//
+// Android URI parsing for a custom scheme: the FIRST segment after
+// `phlix://` IS the URI host and the remainder is the path —
+// `phlix://media/42` is host=media path=/42, while `phlix://favorites` is
+// host=favorites with an EMPTY path (Uri.parse does not normalize it to
+// `/`). A <data> pathPattern is anchored, so NO pattern can match that empty
+// path — a param-free route therefore pins android:host with NO pathPattern
+// (pinning `/` would stop `phlix://favorites` cold: a functional regression
+// the finding does not ask for; extra segments under a known host still
+// resolve to nothing and are dropped by THE LAW). A route with a param slot
+// pins the documented `+` wildcard (one or more of ANY character).
+//
+// Within ONE <intent-filter> the <data> attributes merge into independent
+// per-attribute sets (a URI passes if its host is in the host set AND its
+// path in the path set), so hosts and paths CANNOT be paired inside a single
+// filter — each row of the table below needs its own <intent-filter>. The
+// manifest carries exactly one VIEW filter per row, held equal by
+// src/__tests__/navigation/deepLinkIntents.gate.test.ts.
+// ---------------------------------------------------------------------------
+
+/** One OS-registered deep-link intent: the route it serves, its linking
+ *  path, and the (host, pathPattern) pair both platforms pin against.
+ *  pathPattern null = host-only registration (param-free route; see the
+ *  empty-path law above). */
+export type PhlixDeepLinkIntent = {
+  route: string;
+  path: string;
+  host: string;
+  pathPattern: string | null;
+};
+
+type LinkingConfigNode = {
+  initialRouteName?: string;
+  path?: string;
+  screens?: Record<string, string | LinkingConfigNode>;
+};
+
+/** Depth-first flatten of the nested route set into leaf (route, path)
+ *  pairs in config order — intermediate nodes carry no own path today, but
+ *  `path` is honored so the flatten cannot silently mis-join if one ever
+ *  does. */
+function flattenLinkingRoutes(
+  node: LinkingConfigNode,
+  parentPath: string
+): Array<{ route: string; path: string }> {
+  const leaves: Array<{ route: string; path: string }> = [];
+  for (const [route, child] of Object.entries(node.screens ?? {})) {
+    const own = typeof child === 'string' ? child : child.path ?? '';
+    const full = [parentPath, own].filter((s) => s.length > 0).join('/');
+    if (typeof child === 'string') {
+      leaves.push({ route, path: full });
+    } else {
+      leaves.push(...flattenLinkingRoutes(child, full));
+    }
+  }
+  return leaves;
+}
+
+/** Map one linking path to its Android intent pair (see the block comment
+ *  above for the parse law). Throws on a `:param` in the FIRST segment:
+ *  such a route has no static host to pin and must stay out of the OS
+ *  registration rather than smuggle a wildcard host in. */
+export function androidIntentForPath(linkPath: string): {
+  host: string;
+  pathPattern: string | null;
+} {
+  const segments = linkPath.split('/');
+  const host = segments[0];
+  if (host.startsWith(':')) {
+    throw new Error(
+      `deep-link route '${linkPath}' has a param host — no static ` +
+        'android:host can pin it; keep the route in-app (JS) only'
+    );
+  }
+  const tail = segments
+    .slice(1)
+    .map((seg) => (seg.startsWith(':') ? '+' : seg))
+    .join('/');
+  return { host, pathPattern: tail.length === 0 ? null : `/${tail}` };
+}
+
+/**
+ * The mirror table: derived from PHLIX_LINKING_CONFIG, so a route added to
+ * the linking set appears here in the same commit, and the AndroidManifest
+ * intent-filters plus the iOS JS intake are both pinned against it.
+ */
+export const PHLIX_DEEP_LINK_INTENTS: readonly PhlixDeepLinkIntent[] =
+  flattenLinkingRoutes(
+    PHLIX_LINKING_CONFIG as unknown as LinkingConfigNode,
+    ''
+  ).map(({ route, path }) => ({ route, path, ...androidIntentForPath(path) }));
+
+/** Compile an Android pathPattern with the documented grammar: `+` matches
+ *  one or more of ANY character (including `/`), `*` zero or more, every
+ *  other character (including `.`) is literal; the match is anchored to the
+ *  whole path and the platform matcher folds case, so this does too. */
+function pathPatternToRegExp(pattern: string): RegExp {
+  let source = '';
+  for (const c of pattern) {
+    if (c === '+') {
+      source += '.+';
+    } else if (c === '*') {
+      source += '.*';
+    } else {
+      source += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp(`^${source}$`, 'i');
+}
+
+/** Match a URI path against an Android pathPattern. An EMPTY path (the
+ *  bare-host spelling `phlix://favorites`) matches no pattern — exactly the
+ *  anchored behavior the platform has, which is why param-free rows carry
+ *  pathPattern null instead. */
+export function matchesAndroidPathPattern(
+  pattern: string,
+  uriPath: string
+): boolean {
+  return pathPatternToRegExp(pattern).test(uriPath);
+}
+
+/** Split a `phlix://…` URL the way Android's Uri does: first segment is the
+ *  host, the remainder (possibly empty) is the path. */
+function splitPhlixUrl(url: string): { host: string; path: string } | undefined {
+  const rest = extractPhlixPath(url);
+  if (rest === undefined) {
+    return undefined;
+  }
+  const slash = rest.indexOf('/');
+  return slash === -1
+    ? { host: rest, path: '' }
+    : { host: rest.slice(0, slash), path: rest.slice(slash) };
+}
+
+/**
+ * The intake law (finding mobile-native-023). iOS cannot restrict hosts in
+ * CFBundleURLSchemes — platform design — so the JS gate IS the iOS
+ * restriction, and it doubles as a second line of defense on Android. True
+ * iff the URL is a `phlix://` link whose (host, path) hits the mirror table.
+ * The JS law is STRICTER than Android's coarsest registration: a host-only
+ * row (pathPattern null) accepts the BARE host only — `phlix://livetv/other`
+ * is rejected here even though the platform's host-only filter would let the
+ * activity launch on it — because the extra-segment surface is exactly the
+ * UI-phishing residue the finding names, and on iOS nothing else stands
+ * between a fired URL and this app. Foreign hosts (`phlix://whatever`) and
+ * param-less spellings of param routes (`phlix://media`) are rejected too,
+ * before anything is parked or handed to the container.
+ */
+export function isRegisteredPhlixDeepLink(url: string): boolean {
+  const parts = splitPhlixUrl(url);
+  if (parts === undefined) {
+    return false;
+  }
+  const host = parts.host.toLowerCase();
+  return PHLIX_DEEP_LINK_INTENTS.some(
+    (intent) =>
+      intent.host.toLowerCase() === host &&
+      (intent.pathPattern === null
+        ? parts.path.length === 0
+        : matchesAndroidPathPattern(intent.pathPattern, parts.path))
+  );
+}

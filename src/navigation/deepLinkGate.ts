@@ -38,7 +38,11 @@ import {
   type LinkingOptions,
   type NavigationState,
 } from '@react-navigation/native';
-import { extractPhlixPath, PHLIX_LINKING } from './linking';
+import {
+  extractPhlixPath,
+  isRegisteredPhlixDeepLink,
+  PHLIX_LINKING,
+} from './linking';
 import type { RootStackParamList } from '../types/navigation';
 
 /** The raw-URL intake, injectable for tests. */
@@ -111,7 +115,19 @@ export function createGatedLinking(
     ...PHLIX_LINKING,
     getInitialURL: async () => {
       const url = await source.getInitialURL();
-      if (url !== null && url !== undefined && !isReady()) {
+      if (url === null || url === undefined) {
+        return url;
+      }
+      // S-mnative-021 (finding mobile-native-023): a `phlix://` URL whose
+      // (host, path) is outside the OS intent mirror table never launches a
+      // surface — it is neither handed to the container nor parked. iOS
+      // cannot restrict hosts in CFBundleURLSchemes, so this seam IS the
+      // iOS host restriction; on Android it is the second line of defense
+      // behind the pinned intent-filters.
+      if (!isRegisteredPhlixDeepLink(url)) {
+        return null;
+      }
+      if (!isReady()) {
         parkPendingDeepLink(url);
         return null;
       }
@@ -119,6 +135,9 @@ export function createGatedLinking(
     },
     subscribe: (listener) =>
       source.addURLListener((url) => {
+        if (!isRegisteredPhlixDeepLink(url)) {
+          return; // foreign phlix:// host — dropped before park AND forward
+        }
         if (!isReady()) {
           parkPendingDeepLink(url);
           return;
@@ -154,6 +173,9 @@ export function replayDeepLinkUrl(
   const path = extractPhlixPath(url);
   if (path === undefined) {
     return false; // foreign scheme — nothing to park, nothing to replay
+  }
+  if (!isRegisteredPhlixDeepLink(url)) {
+    return false; // S-mnative-021: foreign host — the mirror table owns the drop
   }
   const state = resolve(path);
   if (!state) {

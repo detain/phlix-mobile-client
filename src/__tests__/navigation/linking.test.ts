@@ -218,7 +218,17 @@ describe('OS manifests register the scheme (no config theater)', () => {
     );
     expect(xml).toContain('<action android:name="android.intent.action.VIEW" />');
     expect(xml).toContain('<category android:name="android.intent.category.BROWSABLE" />');
-    expect(xml).toContain('<data android:scheme="phlix" />');
+    // S-mnative-021 (finding mobile-native-023): the registration is no
+    // longer scheme-wide — every filter pins android:host, plus a
+    // android:pathPattern where the route carries a param slot, derived from
+    // the route set. Row-for-row equality against the mirror table is owned
+    // by deepLinkIntents.gate.test.ts; this pin only proves the scheme is
+    // still carried by a host-pinned VIEW filter (no config theater) and
+    // that no bare scheme-only <data> element survives. Comment-stripped for
+    // the negative leg: the manifest note NAMES the retired shape.
+    const elements = xml.replace(/<!--[\s\S]*?-->/g, '');
+    expect(/<data android:scheme="phlix" android:host="[^"]+" android:pathPattern="\/[^"]*"\s*\/>/.test(elements)).toBe(true);
+    expect(elements).not.toMatch(/<data android:scheme="phlix"\s*\/>/);
   });
 
   it('iOS declares CFBundleURLTypes with the phlix scheme', () => {
