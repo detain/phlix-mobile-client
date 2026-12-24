@@ -539,6 +539,47 @@ describe('SearchScreen results grid — memo law (M-MOBILE-69 / MOB-S3)', () => 
   });
 });
 
+// ── S-mui-008 (mobile-ui-009) ───────────────────────────────────────────────
+// The SearchBar autofocuses, so the keyboard is up when the user first
+// presses a result card. Without keyboardShouldPersistTaps the results
+// FlatList treats that press as a keyboard-dismiss and SWALLOWS it — the
+// tap only lands on the second try. The cure is the sibling idiom
+// (LoginScreen:245 / AdminPluginsScreen:569): "handled". This block pins
+// the prop on the results list, and pins the keyExtractor at module scope
+// (the S-ui-33 pattern): the old inline arrow re-minted a fresh closure on
+// every keystroke render, so the cross-render identity probe below reddens
+// the moment it drifts back inline.
+describe('SearchScreen results list — keyboardShouldPersistTaps + module-scope keyExtractor (mobile-ui-009 / S-mui-008)', () => {
+  const resultsList = (tree: unknown): TreeEl => {
+    const list = findEl(tree, (el) => el.type === FlatList);
+    expect(list).not.toBeNull();
+    return list!;
+  };
+
+  it('pins keyboardShouldPersistTaps="handled" on the results FlatList', async () => {
+    const h = await bootBrowseWithResults();
+    expect(resultsList(h.host.tree).props.keyboardShouldPersistTaps).toBe(
+      'handled'
+    );
+  });
+
+  it('uses the module-scope keyExtractor — identity-stable across re-renders, keyed by item.id', async () => {
+    const h = await bootBrowseWithResults();
+    const first = resultsList(h.host.tree).props.keyExtractor;
+    expect(typeof first).toBe('function');
+    h.rerender();
+    h.rerender();
+    // An inline arrow re-mints per render and reddens exactly here.
+    expect(resultsList(h.host.tree).props.keyExtractor).toBe(first);
+    expect(
+      (first as (item: MediaItem, index: number) => string)(
+        makeMediaItem({ id: 'm7' }),
+        0
+      )
+    ).toBe('m7');
+  });
+});
+
 // ── S-ui-43 (phlix-mobile-ui-074) ─────────────────────────────────────────
 // Two laws pinned here:
 //   1. LATE MOUNT: while the filter modal is CLOSED its children are null —

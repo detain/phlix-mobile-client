@@ -54,6 +54,12 @@ type SearchNavigationProp = NativeStackNavigationProp<any>;
 // identical to the r1-shipped geometry (44x44pt); only the conduit changed.
 const RAIL_LETTER_TOUCH = railLetterTouchRect();
 
+// mobile-ui-009 (S-mui-008): module scope — a stable keyExtractor keeps
+// FlatList's per-cell prop bookkeeping free of fresh closures on every
+// parent render (the S-ui-33 pattern; the inline arrow re-minted one per
+// keystroke).
+const keyExtractor = (item: MediaItem) => item.id;
+
 const SearchScreen: React.FC = () => {
   const navigation = useNavigation<SearchNavigationProp>();
   // M-MOBILE-39 (review mobile__gameux m5): column count follows the LIVE
@@ -269,7 +275,12 @@ const SearchScreen: React.FC = () => {
           style={styles.flex}
           data={results}
           renderItem={renderItem}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractor}
+          // mobile-ui-009: without this the FIRST tap on a result only
+          // dismissed the keyboard — the press was swallowed. "handled"
+          // (the LoginScreen/AdminPluginsScreen idiom) lets the tap land
+          // while the keyboard is going down.
+          keyboardShouldPersistTaps="handled"
           numColumns={searchGridColumns(windowWidth)}
           contentContainerStyle={styles.listContent}
           columnWrapperStyle={styles.columnWrapper}

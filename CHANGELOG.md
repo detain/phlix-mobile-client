@@ -32,6 +32,10 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fixed — first tap on search results is no longer swallowed; results FlatList persists keyboard taps (mobile-ui-009) (phlix-mobile-client__ui::S-mui-008) — 2026-12-24
+
+- `SearchScreen` autofocuses the `SearchBar`, so the keyboard is up when the user first presses a result card; with no `keyboardShouldPersistTaps` the results `FlatList` treated that press as a keyboard-dismiss and dropped it — the card only opened on the second tap. The list now carries `keyboardShouldPersistTaps="handled"`, the sibling idiom (`LoginScreen`, `AdminPluginsScreen`), so the first tap dismisses the keyboard *and* lands on the card. The inline `keyExtractor={(item) => item.id}` moved to the module-scope S-ui-33 pattern (one stable function instead of a fresh closure per keystroke render). `src/screens/__tests__/SearchScreen.test.tsx` pins the prop on the results list and the keyExtractor's cross-render identity.
+
 ### Changed — gitignore the CI-mirrored iOS build outputs; wire the orphan icon generator as a documented npm script (mobile-once-058) (phlix-mobile-client__once::S-monce-041) — 2026-12-24
 
 - The iOS Release recipe in `.github/workflows/build-ios.yml` emits two artifacts the root `.gitignore` never covered: the device-slice build dir (`-derivedDataPath ios/build-device`) and Metro's standalone bundle (`npx metro build … --out ios/main.jsbundle.js`). `ios/build/` (the simulator slice) was ignored, but `ios/build-device/` and `ios/main.jsbundle.js` were not, so a local run of the documented Release steps left `git status` dirty on files that are pure build output. Both are now in the iOS block; the three paths (`ios/build/`, `ios/build-device/`, `ios/main.jsbundle.js`) mirror the exact derivedDataPath/out the Release job declares.
