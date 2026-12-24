@@ -1796,6 +1796,45 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
     expect(typeof groupButton!.props.onPress).toBe('function');
     expect(flat(groupButton!.props.style).flexShrink).toBe(0);
   });
+
+  // S-mui-026 (finding mobile-ui-034): the skip cluster parked at the FIXED
+  // `insets.top + 60` — a one-row bar assumption the M-MOBILE-14 wrap law
+  // breaks: once the right cluster wraps, the bar grows downward and the pills
+  // land ON the chrome. The bar now reports its height via onLayout and the
+  // cluster rides measured-bottom + 8. Insets are zero in this harness
+  // (jest.setup.js), so the numbers below are the pure geometry.
+  it('S-mui-026: skip offset rides the MEASURED top bar — a two-row wrap pushes it clear, a one-row bar reproduces the old 60', async () => {
+    const h = await bootDirectPlay();
+    const skipTop = (): number =>
+      flat(findEl(h.host.tree, (el) => el.props.testID === 'skipButtonsLayer')!.props.style)
+        .top as number;
+
+    // Pre-layout fallback: single-row geometry stands (0 + 60).
+    expect(skipTop()).toBe(60);
+
+    // Feed a TWO-ROW WRAP measurement: crown 8 + 44 + 44 = 96 (the bar's
+    // onLayout height already carries its own paddingTop, and insets are 0).
+    const bar = findEl(h.host.tree, (el) => el.props.testID === 'playerTopBar');
+    expect(bar).not.toBeNull();
+    const layout = (height: number) => {
+      (bar!.props.onLayout as (e: unknown) => void)({
+        nativeEvent: { layout: { x: 0, y: 0, width: 390, height } },
+      });
+      h.rerender();
+    };
+    layout(96);
+
+    // NON-OVERLAP: the cluster starts BELOW the measured bar bottom (96 + 8
+    // gap = 104). The old fixed 60 sat under 96 — the pills on the chrome.
+    expect(skipTop()).toBe(104);
+    expect(skipTop()).toBeGreaterThan(96);
+
+    // The offset follows the bar back UP too: rotate to a landscape one-row
+    // bar (crown 8 + 44 = 52) and the geometry equals the old assumption
+    // (52 + 8 = 60) — single-row renders are pixel-identical to before.
+    layout(52);
+    expect(skipTop()).toBe(60);
+  });
 });
 
 // ── M-MOBILE-15 (review mobile__gameux): the "Auto-play next episode"

@@ -98,8 +98,15 @@ describe('skip-pill layer geometry rides the live insets (MOB-29)', () => {
   it('crown and trailing edge come from insets.top / insets.right', () => {
     const siteAt = source.indexOf('testID="skipButtonsLayer"');
     expect(siteAt).toBeGreaterThan(-1);
-    const window = source.slice(siteAt, siteAt + 300);
-    expect(window).toContain('{ top: insets.top + 60, right: insets.right + 20 }');
+    const window = source.slice(siteAt, siteAt + 400);
+    // S-mui-026 (finding mobile-ui-034): the crown is now the MEASURED
+    // top-bar height + 8 (onLayout), with the old `insets.top + 60`
+    // single-row geometry kept as the pre-layout fallback. The trailing
+    // edge law (right inset + 20) is untouched.
+    expect(window).toContain(
+      'top: topBarHeight !== null ? topBarHeight + 8 : insets.top + 60,'
+    );
+    expect(window).toContain('right: insets.right + 20,');
   });
 });
 

@@ -643,6 +643,22 @@ const PlayerScreen: React.FC = () => {
   const [introMarker, setIntroMarker] = useState<Marker | null>(null);
   const [outroMarker, setOutroMarker] = useState<Marker | null>(null);
 
+  // ── S-mui-026 (finding mobile-ui-034): measured top-bar height ───────────
+  // The skip cluster used to park at `insets.top + 60` — a FIXED assumption
+  // that the bar is exactly one 44pt row (8 crown + 44 + 8 gap). The
+  // M-MOBILE-14 degradation law lets the right cluster WRAP, and the bar
+  // grows downward a second row (the ✕ top-aligns); the pills then landed
+  // ON the chrome. The bar reports its height via onLayout and the cluster
+  // rides below the measured bottom edge. The reported height already
+  // carries the bar's own crown padding (insets.top + 8), so
+  // `measured + 8` reproduces the old 60 geometry for a single-row bar and
+  // follows the wrap for a taller one.
+  const [topBarHeight, setTopBarHeight] = useState<number | null>(null);
+  const handleTopBarLayout = useCallback((event: LayoutChangeEvent) => {
+    const h = event.nativeEvent.layout.height;
+    setTopBarHeight((prev) => (prev === h ? prev : h));
+  }, []);
+
   // ── G3: quality selection (ABR ladder) ───────────────────────────────────
   // Variants become available once a transcode job resolves (server A7). Auto =
   // native ABR on the multi-variant master; a pinned rung plays that rung's own
@@ -2089,13 +2105,22 @@ const PlayerScreen: React.FC = () => {
           so an absolute box parked at top 60 under a 47-59pt cutout got
           ~0 top padding and the pills landed on the top-bar row; in
           landscape the trailing cutout was only honoured by accident.
-          Crown = top inset + 8 + 44pt bar row + 8 gap; trailing edge =
-          right inset + 20, matching the top bar's own side padding. */}
+          S-mui-026 (finding mobile-ui-034): the crown is the MEASURED
+          top-bar height + 8 gap — the bar reports its onLayout height
+          (which already carries the top inset + 8 crown padding), so a
+          wrapped two-row bar pushes the pills clear of the chrome instead
+          of landing under the old fixed `insets.top + 60` single-row
+          assumption. Until the first layout pass the single-row geometry
+          stands as the fallback. Trailing edge = right inset + 20,
+          matching the top bar's own side padding. */}
       <View
         testID="skipButtonsLayer"
         style={[
           styles.skipButtonsContainer,
-          { top: insets.top + 60, right: insets.right + 20 },
+          {
+            top: topBarHeight !== null ? topBarHeight + 8 : insets.top + 60,
+            right: insets.right + 20,
+          },
         ]}
         pointerEvents="box-none"
       >
@@ -2134,6 +2159,8 @@ const PlayerScreen: React.FC = () => {
           accessibilityElementsHidden={!showControls}
         >
           <View
+            testID="playerTopBar"
+            onLayout={handleTopBarLayout}
             style={[
               styles.topBar,
               {
@@ -2797,7 +2824,8 @@ const styles = StyleSheet.create({
     height: 70,
   },
   // MOB-29: top/right are FALLBACKS only — the live insets override inline
-  // (top = insets.top + 60, right = insets.right + 20).
+  // (S-mui-026: top = measured top-bar height + 8 once onLayout reports,
+  // pre-layout insets.top + 60; right = insets.right + 20).
   skipButtonsContainer: {
     position: 'absolute',
     top: 60,
