@@ -79,6 +79,17 @@
 	     server addresses are silently denied on modern iOS. -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Phlix connects to your Phlix media server on your local network.</string>
+	<!-- mobile-native-004 (review phlix-mobile-client__native S-mnative-004):
+	     the keychain vault's biometric marker slot is written under
+	     ACCESS_CONTROL.BIOMETRY_ANY (src/services/SecureStorage.ts
+	     enableBiometric), and Local Authentication refuses to run for a Face
+	     ID / Touch ID prompt in an app that never declared WHY it needs
+	     biometry — without this key the protected read fails on EVERY device
+	     (and iOS 17+ aborts the process outright), so the biometric switch
+	     could never arm and the gate was inert decor. The purpose string is
+	     what the OS shows in that prompt. -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>Phlix uses Face ID to confirm it is you before unlocking the sign-in stored in this device's keychain.</string>
 	<!-- M-MOBILE-17 (review mobile__crossfe): NSLocationWhenInUseUsageDescription
 	     (empty string) and UIRequiredDeviceCapabilities armv7 were RN template
 	     residue — CoreLocation is never linked (grep of pbxproj/podspec empty)

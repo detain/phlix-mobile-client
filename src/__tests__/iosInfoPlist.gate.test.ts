@@ -61,6 +61,23 @@ describe('ios/PhlixMobile/Info.plist local-network privacy (review mobile__casua
   });
 });
 
+describe('ios/PhlixMobile/Info.plist biometric privacy (review mobile-native-004 / S-mnative-004)', () => {
+  it('declares NSFaceIDUsageDescription with a real purpose string (Face ID gate can arm)', () => {
+    // The keychain vault's biometric marker slot is written under
+    // ACCESS_CONTROL.BIOMETRY_ANY (SecureStorage.enableBiometric). iOS
+    // refuses the Local Authentication read for a bundle that never
+    // declared why it needs biometry, so without this key the biometric
+    // switch could never arm on any device. Blank is worse than absent
+    // (ships a prompt with no purpose text) — the sweep above covers
+    // blankness; this pin is the existence half.
+    const match = plist.match(
+      /<key>NSFaceIDUsageDescription<\/key>\s*<string>([^<]*)<\/string>/
+    );
+    expect(match).not.toBeNull();
+    expect((match as RegExpMatchArray)[1].trim()).not.toBe('');
+  });
+});
+
 describe('ios/PhlixMobile/Info.plist ATS posture (MOB-9)', () => {
   const atsMatch = plist.match(
     /<key>NSAppTransportSecurity<\/key>\s*<dict>([\s\S]*?)<\/dict>/

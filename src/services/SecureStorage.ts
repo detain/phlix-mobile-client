@@ -455,8 +455,16 @@ class SecureStorage {
   /**
    * Arm the OS-enforced biometric gate by writing the marker slot under
    * `BIOMETRY_ANY` + `WHEN_PASSCODE_SET_THIS_DEVICE_ONLY` access control.
-   * Devices without enrolled biometrics/passcode fail the secure write →
-   * `false`, so the UI can say so instead of persisting theater.
+   *
+   * Working posture (review mobile-native-004): iOS only lets a
+   * `BIOMETRY_ANY`-protected item be read by an app bundle that declares
+   * `NSFaceIDUsageDescription` — that purpose string now lives in
+   * `ios/PhlixMobile/Info.plist`, so on a device with a passcode set and
+   * biometrics enrolled the secure write succeeds and this returns `true`.
+   * A `false` is now a genuine refusal — no enrolled biometrics/passcode
+   * fails the write — so the UI can say so instead of persisting theater.
+   * (Before the plist key existed, `false` was the ONLY outcome on every
+   * iOS device: the gate was inert decor, never armable.)
    */
   async enableBiometric(): Promise<boolean> {
     try {
