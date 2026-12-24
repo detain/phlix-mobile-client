@@ -18,6 +18,8 @@
  */
 
 import { SyncPlayService } from '../../syncplay/SyncPlayService';
+import { SyncPlayTransport } from '../../syncplay/SyncPlayTransport';
+import { hashGroupPassword } from '../../syncplay/sha256';
 import { useSyncplayStore } from '../../store/syncplayStore';
 import { useHubStore } from '../../store/hubStore';
 import { __resetRelayTokenProvidersForTests } from '../../syncplay/wsEndpoint';
@@ -538,5 +540,100 @@ describe('SyncPlayTransport — two-socket delegated protocol (S-mobile-once-34)
       timestamp: Date.now(),
     });
     expect(memberEvents.memberLeft).toHaveBeenCalledWith('b', 'Ben');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// phlix-mobile-data-022 (S-mdata-030): the malformed-gate fail-loud rail,
+// proven at the transport directly — junk hash → ZERO library dispatch +
+// onError received. The retired arm warned and created the room gate-less
+// (a silently OPEN password room) / joined without the gate (a confusing
+// invalid_password refusal).
+// ---------------------------------------------------------------------------
+
+describe('SyncPlayTransport — malformed password hash is a hard refusal (phlix-mobile-data-022)', () => {
+  const VALID_DIGEST = hashGroupPassword('movie-night');
+
+  function makeTransport(): { transport: SyncPlayTransport; socket: FakeSocket; errors: jest.Mock } {
+    const socket = new FakeSocket('wss://example.test/syncplay');
+    socket.markOpen();
+    const errors = jest.fn();
+    const transport = new SyncPlayTransport(
+      'a',
+      'Ann',
+      { getSocket: () => socket as unknown as WebSocket, onSendResult: () => {} },
+      { onError: errors },
+    );
+    return { transport, socket, errors };
+  }
+
+  beforeAll(() => {
+    FakeSocket.instances = [];
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    FakeSocket.instances = [];
+  });
+
+  it('createGroup with a junk hash: no frame on the wire, onError fired', () => {
+    const { transport, socket, errors } = makeTransport();
+
+    transport.createGroup('Party', 'not-a-digest');
+
+    expect(socket.sent).toHaveLength(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const [code, sentence] = errors.mock.calls[0] as [string, string];
+    expect(code).toBe('INVALID_PASSWORD_HASH');
+    expect(sentence).toContain('createGroup');
+    // The gate-less create must not have adopted a group either.
+    expect(transport.getLibrary().getGroup()).toBeNull();
+    transport.destroy();
+  });
+
+  it('joinGroup with a junk hash: no frame on the wire, onError fired', () => {
+    const { transport, socket, errors } = makeTransport();
+
+    transport.joinGroup('sp_abc123', 'ZZZ upper and short');
+
+    expect(socket.sent).toHaveLength(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const [code, sentence] = errors.mock.calls[0] as [string, string];
+    expect(code).toBe('INVALID_PASSWORD_HASH');
+    expect(sentence).toContain('joinGroup');
+    transport.destroy();
+  });
+
+  it('a 63-hex digest is still junk (anchored regex, not a loose match)', () => {
+    const { transport, socket, errors } = makeTransport();
+
+    transport.createGroup('Party', VALID_DIGEST.slice(0, 63));
+
+    expect(socket.sent).toHaveLength(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+    transport.destroy();
+  });
+
+  it('a valid digest still dispatches, gate on the wire', () => {
+    const { transport, socket } = makeTransport();
+
+    transport.createGroup('Party', VALID_DIGEST);
+
+    const frame = socket.lastFrame('syncplay_group_create');
+    expect(frame).toBeDefined();
+    expect(frame).toMatchObject({ group_name: 'Party', password_hash: VALID_DIGEST });
+    transport.destroy();
+  });
+
+  it('undefined hash still means "omit the gate" — bare dispatch, no refusal', () => {
+    const { transport, socket, errors } = makeTransport();
+
+    transport.joinGroup('sp_abc123', undefined);
+
+    expect(errors).not.toHaveBeenCalled();
+    const frame = socket.lastFrame('syncplay_group_join');
+    expect(frame).toBeDefined();
+    expect('password_hash' in (frame as object)).toBe(false);
+    transport.destroy();
   });
 });

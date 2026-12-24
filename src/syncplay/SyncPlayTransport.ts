@@ -83,10 +83,13 @@ export type SyncPlayBridgeOptions = Omit<
 export class SyncPlayTransport {
   private readonly client: SyncPlayClient;
   private readonly hooks: SyncPlayTransportHooks;
+  /** The service's callback bag (kept for the onError rail on refusal arms). */
+  private readonly bridge: SyncPlayBridgeOptions;
   private lastSinkOk = false;
 
   constructor(memberId: string, memberName: string, hooks: SyncPlayTransportHooks, callbacks: SyncPlayBridgeOptions) {
     this.hooks = hooks;
+    this.bridge = callbacks;
     this.client = new SyncPlayClient({
       memberId,
       memberName,
@@ -167,10 +170,26 @@ export class SyncPlayTransport {
 
   // --- outbound actions (each ensures the group cache before delegating) ---
 
+  /**
+   * Fail-loud law (phlix-mobile-data-022): a DEFINED `passwordHash` that is
+   * not a 64-hex digest cannot have come from `hashGroupPassword` — it is a
+   * caller bug. The retired arm console.warned and dispatched to the library
+   * WITHOUT the gate, which silently opened a password room on create and
+   * produced a confusing invalid_password refusal on join. Now the gate that
+   * could not be applied stops the dispatch entirely (zero frames leave) and
+   * the refusal rides the bridge's own onError rail — the SEND_FAILED
+   * precedent for client-local codes (never on the wire, sentence at the site).
+   */
+  private refuseMalformedGate(verb: string): void {
+    this.bridge.onError?.(
+      'INVALID_PASSWORD_HASH',
+      `SyncPlay: ${verb} refused — the group password gate could not be applied (not a 64-hex digest)`,
+    );
+  }
+
   createGroup(groupName: string, passwordHash: string | undefined): void {
     if (passwordHash !== undefined && !PASSWORD_HASH_RE.test(passwordHash)) {
-      console.warn('SyncPlay: password hash is not a 64-hex digest — creating group without a password');
-      this.client.createGroup(groupName);
+      this.refuseMalformedGate('createGroup');
       return;
     }
     this.client.createGroup(groupName, passwordHash);
@@ -178,8 +197,7 @@ export class SyncPlayTransport {
 
   joinGroup(groupId: string, passwordHash: string | undefined): void {
     if (passwordHash !== undefined && !PASSWORD_HASH_RE.test(passwordHash)) {
-      console.warn('SyncPlay: password hash is not a 64-hex digest — joining without a password');
-      this.client.joinGroup(groupId);
+      this.refuseMalformedGate('joinGroup');
       return;
     }
     this.client.joinGroup(groupId, passwordHash);
