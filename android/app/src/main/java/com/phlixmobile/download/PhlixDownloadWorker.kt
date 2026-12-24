@@ -19,6 +19,17 @@
 // (phlix-mobile-native-031). The JS surface in
 // src/services/DownloadService.ts is byte-identical across this change.
 //
+// S-mnative-013 (finding mobile-native-013): the progress throttle grows a
+// second watermark leg. The 512KiB byte gate alone lets a 20MB/s stream
+// cross the bridge ~38 times per second per task; EVENT_PROGRESS now fires
+// only when BOTH >=512KiB AND >=250ms have passed since the last emit,
+// measured on SystemClock.elapsedRealtime() (monotonic since boot — a
+// wall-clock jump can never freeze or flood the bridge). A fresh segment
+// seeds the time watermark at 0, so the FIRST emit rides the byte leg
+// alone — the same open-leg law as iOS's `?? 0` seed (PhlixDownloader.swift
+// didWriteData). The forced final EVENT_PROGRESS at settle stays
+// unconditional.
+//
 // S-native-13 fix1 (review r1 MAJOR-1/MAJOR-2/MINOR-1): the foreground
 // contract is COMPLETED here — getForegroundInfo() is overridden so the
 // SystemForegroundService restore path re-presents the same promotion the
@@ -36,6 +47,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.ForegroundInfo
@@ -72,6 +84,11 @@ class PhlixDownloadWorker(
 
         // S-native-08 sizes carried unchanged.
         private const val PROGRESS_THROTTLE_BYTES = 512 * 1024L
+
+        // S-mnative-013: dual watermark, time leg — a PROGRESS frame needs
+        // >=512KiB (above) AND >=250ms (here) since the last emit. Caps a
+        // 20MB/s stream near 4 events/s per task.
+        private const val PROGRESS_THROTTLE_MS = 250L
 
         // phlix-mobile-native-003: the single-range response form
         // "bytes <start>-<end>/<total>" (total may be *). Parsed only to
@@ -335,6 +352,11 @@ class PhlixDownloadWorker(
                 var written = offset
                 control.downloadedBytes = written
                 var lastEmitted = written
+                // S-mnative-013: time watermark, fresh-segment open leg —
+                // 0 means "no emit yet", so the first PROGRESS rides the
+                // byte leg alone (elapsedRealtime is ms since boot; a device
+                // up for less than 250ms just waits, harmlessly).
+                var lastEmitAtMs = 0L
 
                 RandomAccessFile(part, "rw").use { raf ->
                     // Discard any bytes past the (validated) resume point
@@ -363,8 +385,13 @@ class PhlixDownloadWorker(
                             raf.write(buffer, 0, read)
                             written += read
                             control.downloadedBytes = written
-                            if (written - lastEmitted >= PROGRESS_THROTTLE_BYTES) {
+                            // S-mnative-013 dual watermark: bytes AND time.
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (written - lastEmitted >= PROGRESS_THROTTLE_BYTES &&
+                                nowMs - lastEmitAtMs >= PROGRESS_THROTTLE_MS
+                            ) {
                                 lastEmitted = written
+                                lastEmitAtMs = nowMs
                                 PhlixDownloadRegistry.emit(
                                     PhlixDownloadRegistry.EVENT_PROGRESS,
                                     progressMap(taskId, written, totalBytes)

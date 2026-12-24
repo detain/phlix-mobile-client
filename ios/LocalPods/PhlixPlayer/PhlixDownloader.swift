@@ -34,6 +34,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // re-render, and the two platforms' JS event loads stay incomparable.
     private static let progressThrottleBytes: Int64 = 512 * 1024
 
+    // S-mnative-013: the TIME leg of the dual watermark, Android twin of
+    // PROGRESS_THROTTLE_MS (PhlixDownloadWorker.kt). A PROGRESS frame needs
+    // >=512KiB (above) AND >=250ms since the last emit — measured on
+    // ProcessInfo.processInfo.systemUptime, monotonic since boot, so a
+    // wall-clock jump can never freeze or flood the bridge. A 20MB/s stream
+    // crosses the bridge near 4 events/s per task instead of ~38.
+    private static let progressThrottleMs: Int64 = 250
+
     // r1 INFO-2 (disclosed, zero behavior change): the RN observation flag.
     // startObserving/stopObserving write it on the RN module queue while
     // emit() reads it on `sessionQueue`. The race is benign by React
@@ -43,7 +51,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // observe-toggle (RN's listener bookkeeping absorbs the latter).
     // Hopping these two one-line overrides onto sessionQueue would serialize
     // event plumbing behind multi-second download operations for no
-    // correctness gain. The five task dictionaries — the real crash surface
+    // correctness gain. The six task dictionaries — the real crash surface
     // (phlix-mobile-native-005) — remain confined to sessionQueue above.
     // Revisit only when this class moves behind an actor wrapper.
     private var hasListeners = false
@@ -94,6 +102,11 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // taskId -> totalBytesWritten carried by the last emitted PROGRESS event;
     // fresh/absent entry means "next emit may fire from 0". (sessionQueue-owned)
     private var lastProgressBytes: [String: Int64] = [:]
+    // taskId -> systemUptime-ms stamp of the last emitted PROGRESS event;
+    // fresh/absent entry means the time leg is OPEN (seed 0 — the first
+    // emit after a (re)start rides the byte leg alone, the same open-leg
+    // law as lastProgressBytes). (sessionQueue-owned, S-mnative-013)
+    private var lastProgressAtMs: [String: Int64] = [:]
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(
@@ -254,6 +267,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                     // fires once totalBytesWritten (per-task cumulative) clears
                     // 512KiB — the same anchor startDownloadOnQueue mints.
                     self.lastProgressBytes[taskId] = nil
+                    self.lastProgressAtMs[taskId] = nil
                 }
             }
         }
@@ -450,6 +464,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // `resumeOffset` now has its native consumer — the token-consistency
         // audit above (closing the E4-native TODO phlix-mobile-native-007).
         lastProgressBytes[taskId] = nil
+        lastProgressAtMs[taskId] = nil
         task.resume()
     }
 
@@ -481,6 +496,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                     // pause path.
                     self.identifierToTaskId[task.taskIdentifier] = nil
                     self.lastProgressBytes[taskId] = nil
+                    self.lastProgressAtMs[taskId] = nil
                 }
                 guard let data = data else {
                     // phlix-mobile-native-007: no token — the server does not
@@ -545,6 +561,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // phlix-mobile-native-017: same fresh-task watermark seed law as
             // startDownloadOnQueue above.
             self.lastProgressBytes[taskId] = nil
+            self.lastProgressAtMs[taskId] = nil
             task.resume()
         }
     }
@@ -561,6 +578,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             self.resumeTokens[taskId] = nil
             self.destinations[taskId] = nil
             self.lastProgressBytes[taskId] = nil
+            self.lastProgressAtMs[taskId] = nil
             // phlix-mobile-native-006: rewrite the persisted destinations
             // ledger without this entry — a cancelled task must never
             // resurrect from the ledger on a later relaunch and have its
@@ -625,7 +643,19 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // post-loop final EVENT_PROGRESS).
         let watermark = lastProgressBytes[taskId] ?? 0
         guard totalBytesWritten - watermark >= PhlixDownloader.progressThrottleBytes else { return }
+        // S-mnative-013: the TIME leg of the dual watermark. A byte delta
+        // that clears 512KiB but lands <250ms after the previous emit
+        // WAITS: neither watermark moves, so the next callback re-offers
+        // the (larger) delta against both legs and no progress is lost —
+        // only its bridge crossing deferred. systemUptime is monotonic
+        // since boot, so a wall-clock jump can never freeze or flood the
+        // lane. Fresh/absent stamp seeds 0: the first emit after a
+        // (re)start rides the byte leg alone — same open-leg law as the
+        // byte watermark above (phlix-mobile-native-017).
+        let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+        guard nowMs - (lastProgressAtMs[taskId] ?? 0) >= PhlixDownloader.progressThrottleMs else { return }
         lastProgressBytes[taskId] = totalBytesWritten
+        lastProgressAtMs[taskId] = nowMs
         emit(PhlixDownloader.kProgress, [
             "taskId": taskId,
             "downloadedBytes": totalBytesWritten,
@@ -840,6 +870,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         destinations[taskId] = nil
         identifierToTaskId[identifier] = nil
         lastProgressBytes[taskId] = nil
+        lastProgressAtMs[taskId] = nil
         // phlix-mobile-native-006: the ledger mirrors the map — a settled
         // (completed or rejected) task must leave BOTH, or a relaunch would
         // re-adopt a destination for a task that no longer exists.
