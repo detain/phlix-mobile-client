@@ -54,16 +54,25 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
+// mobile-ui-019 (S-mui-017): ONE module-stable navigate/goBack spy pair per
+// test file — the factory result is cached for the file, so every
+// useNavigation() call shares the same fns and a test can observe a screen's
+// press→navigate with no local module override. The pair is reset between
+// tests by the afterEach below. Screens that need call-ORDER introspection
+// may still jest.mock the module locally (PlayerScreen.test.tsx precedent) —
+// a local override wins over this one.
 jest.mock('@react-navigation/native', () => ({
   ...jest.requireActual('@react-navigation/native'),
-  useNavigation: () => ({
-    navigate: jest.fn(),
-    goBack: jest.fn(),
-  }),
+  useNavigation: () =>
+    require('./src/__tests__/harness/navigationSpy').navigationSpy,
   useRoute: () => ({
     params: {},
   }),
 }));
+
+afterEach(() => {
+  require('./src/__tests__/harness/navigationSpy').resetNavigationSpies();
+});
 
 // Mock AsyncStorage
 jest.mock('@react-native-async-storage/async-storage', () =>

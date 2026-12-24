@@ -33,5 +33,7 @@ module.exports = {
   // `src/__tests__/fixtures/` holds shared typed factories/helpers (S-ui-44);
   // jest's default testMatch collects every *.ts under any __tests__ dir, so
   // without this the fixtures would run as (failing) empty suites.
-  testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/', '/__tests__/fixtures/'],
+  // `src/__tests__/harness/` (S-mui-017) is the same family: shared test
+  // plumbing (the stable nav spy), not a suite — same exclusion, same reason.
+  testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/', '/__tests__/fixtures/', '/__tests__/harness/'],
 };
