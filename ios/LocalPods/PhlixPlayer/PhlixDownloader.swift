@@ -97,6 +97,13 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         let data: Data
         let urlPath: String
         let capturedBytes: Int64
+        // S-mnative-003 (finding mobile-native-003): whether the minting
+        // request was an http(s) one (the scheme lowercasing lives in
+        // isHTTPURL). resumeData embeds the ORIGINAL request, so honoring a
+        // token means honoring that request — a token not minted by http(s)
+        // is refused by BOTH consumers: the startDownloadOnQueue audit and
+        // the direct resumeDownload arm.
+        let isHTTP: Bool
     }
     private var resumeTokens: [String: ResumeToken] = [:]
     // Reverse lookup: URLSessionTask.taskIdentifier -> our taskId. (sessionQueue-owned)
@@ -262,6 +269,16 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                     guard let taskId = task.taskDescription, !taskId.isEmpty else { continue }
                     guard self.destinations[taskId] != nil else { continue }
                     guard let downloadTask = task as? URLSessionDownloadTask else { continue }
+                    // S-mnative-003: adopted tasks are re-audited, not
+                    // trusted. A ledger row persisted by a pre-gate build
+                    // can anchor a file:// (or any non-http(s)) request, and
+                    // re-publishing such a task hands Foundation's relaunch
+                    // stream a write into documents root. The ORIGINAL
+                    // request's scheme and the stored destination's
+                    // containment must both pass before the maps move.
+                    guard self.isHTTPURL(downloadTask.originalRequest?.url) else { continue }
+                    guard let dest = self.destinations[taskId],
+                          self.containedDestination(dest) != nil else { continue }
                     self.tasks[taskId] = downloadTask
                     self.identifierToTaskId[task.taskIdentifier] = taskId
                     // Fresh-task watermark law (phlix-mobile-native-017): the
@@ -356,6 +373,18 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         return candidate.hasPrefix(root + "/") ? candidate : nil
     }
 
+    /// S-mnative-003 (finding mobile-native-003): the http(s) scheme gate,
+    /// mirroring Android's `toHttpUrlOrNull` double-gate (PhlixDownloaderModule.kt:
+    /// an unparsable URL or a non-http(s) scheme is refused BEFORE any work is
+    /// scheduled). Foundation would happily fetch file:// and other custom
+    /// schemes, and the body would then be moved onto a contained documents
+    /// path — so every URL that reaches a task-creation or token-honoring
+    /// site must pass through here first.
+    private func isHTTPURL(_ url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
     private func emit(_ name: String, _ body: [String: Any]) {
         guard hasListeners else { return }
         sendEvent(withName: name, body: body)
@@ -410,16 +439,22 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         destinations[taskId] = localPath
         persistDestinations()
 
-        guard let parsed = URL(string: url) else {
-            // The fresh URL is now load-bearing (token audit below), so an
-            // unparseable one is a hard error EVEN when a token exists —
-            // replaying an embedded stale request is exactly what
-            // phlix-mobile-native-007 condemns. Roll the just-made
-            // registration back so no orphan destination lingers in map or
-            // ledger.
+        guard let parsed = URL(string: url), isHTTPURL(parsed) else {
+            // S-mnative-003 (finding mobile-native-003): the http(s) scheme
+            // gate joins the parse guard, mirroring Android's
+            // toHttpUrlOrNull double-gate — a file:// (or any non-http(s))
+            // URL is refused BEFORE any task is created. The fresh URL is
+            // now load-bearing (token audit below), so an unparseable one is
+            // a hard error EVEN when a token exists — replaying an embedded
+            // stale request is exactly what phlix-mobile-native-007
+            // condemns. Roll the just-made registration back so no orphan
+            // destination lingers in map or ledger.
             destinations[taskId] = nil
             persistDestinations()
-            emit(PhlixDownloader.kError, ["taskId": taskId, "error": "Invalid URL"])
+            emit(PhlixDownloader.kError, [
+                "taskId": taskId,
+                "error": "Download rejected: not a valid http(s) URL",
+            ])
             return
         }
 
@@ -437,7 +472,11 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // instead of pretending earlier bytes carried over.
         if let token = resumeTokens[taskId] {
             resumeTokens[taskId] = nil
-            if token.urlPath == parsed.path, resumeOffset.int64Value <= token.capturedBytes {
+            // S-mnative-003: token.isHTTP is the third audit leg — a token
+            // that was not minted by an http(s) request is discarded with
+            // the rest, and the fresh (already scheme-gated) URL streams
+            // from zero.
+            if token.urlPath == parsed.path, resumeOffset.int64Value <= token.capturedBytes, token.isHTTP {
                 task = session.downloadTask(withResumeData: token.data)
             } else {
                 task = session.downloadTask(with: parsed)
@@ -480,6 +519,10 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // startDownloadOnQueue audits a later resume against exactly
             // these two facts.
             let urlPath = task.originalRequest?.url?.path ?? ""
+            // S-mnative-003: WHICH scheme minted the request is part of the
+            // token's provenance — the two token consumers (start audit and
+            // direct resume) refuse a token that was never an http(s) leg.
+            let tokenIsHTTP = isHTTPURL(task.originalRequest?.url)
             let capturedBytes = task.countOfBytesReceived
             // Foundation delivers this completion handler on the session's
             // delegate queue — `self`'s sessionQueue — before the matching
@@ -531,7 +574,8 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                 self.resumeTokens[taskId] = ResumeToken(
                     data: data,
                     urlPath: urlPath,
-                    capturedBytes: capturedBytes
+                    capturedBytes: capturedBytes,
+                    isHTTP: tokenIsHTTP
                 )
                 teardown()
                 self.emit(PhlixDownloader.kPaused, [
@@ -548,11 +592,27 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             guard let self = self else { return }
             // Resume reuses the captured resume token; the JS layer re-issues
             // startDownload, but support a direct resume too. This arm has no
-            // URL to audit (unlike the startDownloadOnQueue token-consistency
-            // path — phlix-mobile-native-007): the caller asked to continue
-            // exactly what paused, so the token is honored as-is.
+            // fresh URL to audit (unlike the startDownloadOnQueue
+            // token-consistency path — phlix-mobile-native-007), but the
+            // token's own provenance is still auditable: S-mnative-003
+            // refuses a token that was not minted by an http(s) request
+            // before honoring it.
             guard let token = self.resumeTokens[taskId] else { return }
             self.resumeTokens[taskId] = nil
+            guard token.isHTTP else {
+                // Not a resumable continuation. Settle the row honestly, the
+                // same law as the pause no-token arm (S-native-10b): drop the
+                // destination from map AND ledger BEFORE the kError, so
+                // Foundation's follow-up callback can never double-emit over
+                // it and a relaunch can never re-adopt the refused anchor.
+                self.destinations[taskId] = nil
+                self.persistDestinations()
+                self.emit(PhlixDownloader.kError, [
+                    "taskId": taskId,
+                    "error": "Resume rejected: the stored request is not an http(s) download",
+                ])
+                return
+            }
             let task = self.session.downloadTask(withResumeData: token.data)
             // phlix-mobile-native-006: same taskDescription stamp law as
             // startDownloadOnQueue — relaunch resolution must work for
