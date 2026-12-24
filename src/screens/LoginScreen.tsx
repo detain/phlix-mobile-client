@@ -284,7 +284,14 @@ const LoginScreen: React.FC = () => {
 
             {notice && (
               <View style={styles.noticeContainer}>
-                <Text style={styles.noticeText}>{notice}</Text>
+                {/* S-mui-042 (finding mobile-ui-059): the pending-approval /
+                    pairing notice appeared in silence — the error banner above
+                    was already a live region (S-ui-16), this one was not, so a
+                    screen-reader user who signed up never heard that the
+                    account is awaiting approval. Same polite announcement. */}
+                <Text style={styles.noticeText} accessibilityLiveRegion="polite">
+                  {notice}
+                </Text>
               </View>
             )}
 
@@ -334,6 +341,16 @@ const LoginScreen: React.FC = () => {
                 placeholder="Enter your username"
                 placeholderTextColor={colors.placeholderText}
                 accessibilityLabel="Username"
+                // S-mui-042 (finding mobile-ui-057): the day-1 credential form
+                // was invisible to every autofill surface — zero
+                // textContentType/autoComplete in the file, so iOS Keychain
+                // offered nothing and Android's Autofill service had no hint to
+                // fill (or to advance one step ahead) with. Declare the
+                // credential role on each field; the autoComplete token is the
+                // HTML hint Android maps to its autofill type, and
+                // textContentType is the iOS counterpart.
+                textContentType="username"
+                autoComplete="username"
                 autoCapitalize="none"
                 autoCorrect={false}
                 ref={usernameRef}
@@ -353,6 +370,11 @@ const LoginScreen: React.FC = () => {
                   placeholder="you@example.com"
                   placeholderTextColor={colors.placeholderText}
                   accessibilityLabel="Email"
+                  // S-mui-042 (finding mobile-ui-057): signup's email field
+                  // gets the address hint (iOS offers the stored address,
+                  // Android fills it and steps to the password).
+                  textContentType="emailAddress"
+                  autoComplete="email"
                   autoCapitalize="none"
                   autoCorrect={false}
                   keyboardType="email-address"
@@ -373,6 +395,13 @@ const LoginScreen: React.FC = () => {
                 placeholder="Enter your password"
                 placeholderTextColor={colors.placeholderText}
                 accessibilityLabel="Password"
+                // S-mui-042 (finding mobile-ui-057): the credential half of the
+                // pair, MODE-AWARE like the focus chain above — sign-in must
+                // offer the STORED password ('password' / 'current-password'),
+                // signup must never suggest it and instead offers to save the
+                // new one ('newPassword' / 'new-password').
+                textContentType={mode === 'signup' ? 'newPassword' : 'password'}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 secureTextEntry
                 ref={passwordRef}
                 returnKeyType="go"
@@ -384,6 +413,13 @@ const LoginScreen: React.FC = () => {
               style={[styles.loginButton, isLoading && styles.loginButtonDisabled]}
               onPress={mode === 'signup' ? handleSignup : handleLogin}
               disabled={isLoading}
+              // S-mui-042 (finding mobile-ui-059): Android does not reliably
+              // announce a disabled RN control without an explicit state, and
+              // the spinner swap replaced the label entirely — so the submit
+              // window was silent. `busy` says "work in flight", `disabled`
+              // says "do not activate", both driven by the same isLoading rail
+              // that gates the handlers (ui-027).
+              accessibilityState={{ disabled: isLoading, busy: isLoading }}
             >
               {isLoading ? (
                 <ActivityIndicator color="#fff" />

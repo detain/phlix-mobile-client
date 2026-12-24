@@ -102,3 +102,51 @@ describe('LoginScreen submit gating (phlix-mobile-ui-027)', () => {
     );
   });
 });
+
+// S-mui-042 (findings mobile-ui-057, mobile-ui-059): the day-1 credential form
+// was invisible to every autofill surface — zero textContentType/autoComplete
+// in the file, so iOS Keychain offered nothing and Android's Autofill service
+// had no hint to fill or step ahead with. Separately, the signup pending notice
+// appeared in silence (the error banner was a live region, the notice was not)
+// and the submit button's busy window carried no accessibilityState, so
+// TalkBack never announced the disabled/busy period. The cure is prop-only,
+// no layout change; these source-read pins (gate precedent above) hold it.
+// LoginScreen has no 2FA input, so the oneTimeCode arm of the finding is
+// vacuous here — the count law below would catch it rotting if one lands.
+describe('LoginScreen autofill + busy/notice announcement (phlix-mobile-client__ui::S-mui-042)', () => {
+  it('username field declares its credential role on both platforms', () => {
+    expect(loginScreen).toMatch(/textContentType="username"/);
+    expect(loginScreen).toMatch(/autoComplete="username"/);
+  });
+
+  it("signup's email field declares the address hint", () => {
+    expect(loginScreen).toMatch(/textContentType="emailAddress"/);
+    expect(loginScreen).toMatch(/autoComplete="email"/);
+  });
+
+  it('password is mode-aware: stored password on sign-in, new-password on signup', () => {
+    expect(loginScreen).toMatch(
+      /textContentType=\{mode === 'signup' \? 'newPassword' : 'password'\}/
+    );
+    expect(loginScreen).toMatch(
+      /autoComplete=\{mode === 'signup' \? 'new-password' : 'current-password'\}/
+    );
+  });
+
+  it('the autofill census is exactly the three credential fields (anti-rot)', () => {
+    expect(loginScreen.match(/textContentType=/g) ?? []).toHaveLength(3);
+    expect(loginScreen.match(/autoComplete=/g) ?? []).toHaveLength(3);
+  });
+
+  it('the pending/pairing notice is announced like the error banner', () => {
+    expect(loginScreen).toMatch(
+      /<Text style=\{styles\.noticeText\} accessibilityLiveRegion="polite">/
+    );
+  });
+
+  it('the primary submit button carries disabled+busy state during submit', () => {
+    expect(loginScreen).toMatch(
+      /accessibilityState=\{\{ disabled: isLoading, busy: isLoading \}\}/
+    );
+  });
+});
