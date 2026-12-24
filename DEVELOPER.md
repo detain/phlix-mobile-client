@@ -13,13 +13,15 @@ src/
 ├── api/           # API communication layer (typed managers + axios client)
 ├── components/    # Reusable UI components (domain-grouped subfolders)
 ├── hub/           # Hub auth service + relay token provider (federation lane)
+├── i18n/          # Keyed display copy: t() resolver + lang/ catalog + pinned-file list
 ├── native/        # Native module TypeScript interfaces + guarded wrappers
 ├── navigation/    # Navigation configuration (root navigator, deep links)
 ├── screens/       # Screen-level components (root + admin/ + feature subfolders)
 ├── services/      # Business logic services (storage, downloads, progress)
 ├── store/         # Zustand modules WITHOUT the use* convention (see trap below)
 ├── stores/        # Zustand hooks (use*Store.ts) — the main state layer
-├── syncplay/      # SyncPlay wire client (service, relay, endpoints, catalog)
+├── syncplay/      # SyncPlay wire client (service, transport, relay, endpoints, catalog)
+├── theme/         # Design tokens + server-theme resolution and consumer hooks
 ├── types/         # TypeScript type definitions
 ├── utils/         # Utility functions
 └── App.tsx        # Root component (boot registration lives in the root-level index.js)
@@ -38,12 +40,14 @@ src/
 | `api/` | HTTP client, authentication, API endpoint managers |
 | `components/` | Reusable UI components (media cards, player controls, cast) |
 | `hub/` | Hub sign-in/session (`HubAuthService`) + WS relay bearer (`RelayTokenProvider`) |
+| `i18n/` | Keyed display copy: `t()` over `lang/<locale>.json`, grow-only pinned-file ratchet |
 | `navigation/` | React Navigation setup, root navigator, deep-link routing |
 | `screens/` | Full-screen views, screen-specific logic |
 | `services/` | Secure vault, downloads, notifications, playback progress |
 | `store/` | Non-hook Zustand modules (hub session, syncplay, downloads, server scope) |
 | `stores/` | Hook-style application state (`use*Store.ts`) |
 | `syncplay/` | SyncPlay protocol client: direct WS + hub relay, error catalog |
+| `theme/` | Design-token single source (`tokens.ts`), server-theme layering (`serverTheme.ts`), consumer hooks (`useTheme.ts`) |
 | `types/` | TypeScript interfaces and types |
 | `utils/` | Formatting, storage helpers, endpoint parsing |
 
@@ -66,7 +70,12 @@ notification can arrive while the app is closed.
 
 ### Screen Components
 
-Screens live in `src/screens/` (27 root screens plus grouped subfolders, including 6 `admin/` screens: 33 in all).
+Screens live in `src/screens/`: **29** non-admin root `*Screen.tsx` plus **9** in
+`admin/` — 38 on that split — plus the **3** root-level admin screens
+(`AdminDashboardScreen`, `AdminUsersScreen`, `AdminLibrariesScreen`) that predate
+the folder: **41** `*Screen.tsx` files in all. Every one of the 41 is registered
+in `src/navigation/RootNavigator.tsx`, which is the authoritative list; re-count
+with `find src/screens -name '*Screen.tsx'`.
 Root screens: **HomeScreen** (dashboard), **LibraryScreen** (browse by
 library), **MediaDetailScreen** (movie/series/music detail), **PlayerScreen**
 (full-screen playback + SyncPlay surface), **SearchScreen** (global search),
@@ -77,12 +86,17 @@ content), **LoginScreen** (server sign-in + passkey), **ProfileSelectScreen**
 **MusicScreen** + **MusicAlbumScreen**, **PhotosScreen** + **PhotoAlbumScreen** +
 **PhotoViewerScreen**, **LiveTvScreen** + **LiveTvRecordingsScreen**,
 **ParentalControlsScreen**, **PasskeysScreen** (WebAuthn enrollment),
-**CastScreen** (device picker/session), and **AdminDashboardScreen** +
+**CastScreen** (device picker/session), **AboutScreen** (version + doc links),
+**AcceptInviteScreen** (the `phlix://accept-invite/{token}` landing),
+**QuickConnectScreen** (the Quick-Connect approver leg), **RequestsScreen**
+(the hub media-request queue) and **SharedWithMeScreen** (the incoming hub
+shares roster), plus the root-level **AdminDashboardScreen** +
 **AdminUsersScreen** + **AdminLibrariesScreen**.
 
-`screens/admin/` groups the remaining admin surfaces (**AdminAuthProviders**,
-**AdminBackup**, **AdminFsBrowse**, **AdminLogs**, **AdminPlugins**,
-**AdminServerSettings**) with `adminScreenHelpers.ts`; feature subfolders
+`screens/admin/` groups the remaining 9 admin surfaces (**AdminAuthProviders**,
+**AdminBackup**, **AdminFsBrowse**, **AdminHealth**, **AdminLogs**,
+**AdminPlugins**, **AdminServerSettings**, **AdminStreams**, **AdminTasks**) with
+`adminScreenHelpers.ts`; feature subfolders
 `collections/`, `favorites/`, `music/`, `photos/`, `search/`, `webauthn/` hold
 each domain's shared helpers.
 
@@ -548,9 +562,11 @@ null), never as a plaintext fallback.
 
 ### API Managers
 
-`src/api/` holds seventeen manager modules (MW-003: this table used to list
-four of them). Every one is a static-method class over `client.ts`; the
-row's methods are the actual exported surface:
+`src/api/` holds eighteen manager modules — `ls src/api/*Manager.ts` re-counts
+them (MW-003: this table used to list four of them). Every one is a class of
+async methods over `client.ts`, exported as a singleton instance
+(`export const xManager = new XManager()`); the row's methods are the actual
+exported surface:
 
 | Manager | Purpose |
 |---------|---------|
@@ -568,6 +584,7 @@ row's methods are the actual exported surface:
 | `PlaybackManager` | Playback sessions: create/report-progress/complete/end + signed stream URL (`getStreamUrl`) |
 | `ProfileManager` | User profiles: list/create/update/delete + per-profile PIN set/clear |
 | `SyncPlayManager` | SyncPlay rooms over the `/syncplay/groups` REST rails (create/join/public list/WebSocket URL) + `mapPlaybackState` wire decode |
+| `ThemeManager` | Server-theme door: `listThemes` (the `GET /themes` gallery), `getEffectiveThemeId`/`persistTheme` (the whitelisted `theme` key through `UserManager` settings) and `applyEffectiveTheme()` onto `useSettingsStore`; a hub 404 or a failed read degrades silently to the boot palette |
 | `TranscodeManager` | Start/poll on-demand transcode jobs (`startTranscode`/`getStatus`/`prepare`); surfaces the ABR quality ladder (`variants[]`) the in-player `QualityMenu` picks from |
 | `UserManager` | Account settings + watch history: continue-watching/recently-watched rails, history clear/delete |
 | `WebAuthnManager` | Passkey ceremony payloads: register/login options, credential list/delete |
@@ -654,7 +671,7 @@ phlix-mobile/
 │   │   ├── client.ts         # Axios client with interceptors
 │   │   ├── hubAwareClient.ts # Scoped client factory (hub-relay lane)
 │   │   ├── deviceIdentity.ts # Stable CSPRNG device id
-│   │   ├── <Name>Manager.ts  # The 17 API managers (see "API Managers" table)
+│   │   ├── <Name>Manager.ts  # The 18 API managers (ls src/api/*Manager.ts; see "API Managers" table)
 │   │   └── index.ts          # Re-exports
 │   ├── components/
 │   │   ├── cast/            # CastButton, CastSessionPill, castPillHelpers
@@ -673,8 +690,8 @@ phlix-mobile/
 │   ├── native/
 │   │   └── types.ts         # Native module interfaces
 │   ├── screens/
-│   │   ├── HomeScreen.tsx … PlayerScreen.tsx (27 root screens)
-│   │   ├── admin/           # Admin* screens + adminScreenHelpers.ts
+│   │   ├── HomeScreen.tsx … PlayerScreen.tsx (29 root screens + 3 root-level Admin*)
+│   │   ├── admin/           # 9 Admin* screens + adminScreenHelpers.ts
 │   │   └── collections|favorites|music|photos|search|webauthn/  # helpers
 │   ├── services/
 │   │   ├── SecureStorage.ts # Auth token vault (OS keychain)
@@ -688,9 +705,12 @@ phlix-mobile/
 │   │   ├── useLibraryStore.ts
 │   │   ├── useSettingsStore.ts
 │   │   └── … (16 use*Store.ts modules total)
-│   ├── syncplay/            # Wire client: SyncPlayService, hubRelay,
-│   │                        # wsEndpoint, sha256, syncplayErrors catalog
+│   ├── syncplay/            # Wire client: SyncPlayService, SyncPlayTransport,
+│   │                        # HubRelayConsumer, hubRelay, wsEndpoint, sha256,
+│   │                        # frameLimits, wireUnits, syncplayErrors catalog
 │   ├── hub/                 # HubAuthService, RelayTokenProvider
+│   ├── i18n/                # t() resolver, lang/en.json catalog, pinned-files list
+│   ├── theme/               # tokens.ts, serverTheme.ts, useTheme.ts
 │   ├── types/
 │   │   ├── media.ts         # Media item types
 │   │   ├── navigation.ts    # Navigation types
