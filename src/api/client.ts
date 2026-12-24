@@ -129,8 +129,11 @@ export const absolutizeApiPath = (pathOrUrl: string): string => {
 /**
  * S-data-23: await the effective-root join so a relay-mode signed path
  * (subtitles, playlist manifests) lands on the hub-proxy host that actually
- * served it — the sync door above stays for callers that must not await,
- * and it already follows the same relay arm through `getServerRoot`.
+ * served it. The sync door above is LOGIN-PURE (review r1 MAJOR): re-homing
+ * lives ONLY in the awaited doors — `getServerRoot` never follows the relay
+ * arm. `absolutizeApiPathAsync` is therefore the only correct helper for
+ * callers holding a server-signed wire URL; the sync `absolutizeApiPath`
+ * stays for callers that structurally cannot await.
  */
 export const absolutizeApiPathAsync = async (pathOrUrl: string): Promise<string> => {
   if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
