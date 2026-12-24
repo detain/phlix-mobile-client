@@ -618,14 +618,19 @@ describe('SearchScreen filter modal + memoized rail — late-mount law (S-ui-43 
     return btn!;
   };
 
-  // Rating chips carry no a11y role; the rail letters DO (isRailLetter), so
-  // the role check keeps a single-glyph letter like 'G' from shadowing 'PG'.
+  // S-mui-021 (phlix-mobile-ui-024): rating chips now carry
+  // accessibilityRole="button" + accessibilityState.selected. The rail
+  // letters also carry role="button" but their state is {disabled}, never
+  // {selected}, so the selected-state key keeps a single-glyph letter like
+  // 'G' from shadowing the 'PG' chip while matching the cured chips.
   const ratingChip = (tree: unknown, label: string): TreeEl => {
     const chip = findEl(
       tree,
       (el) =>
         el.type === TouchableOpacity &&
-        el.props.accessibilityRole === undefined &&
+        el.props.accessibilityRole === 'button' &&
+        !!el.props.accessibilityState &&
+        'selected' in (el.props.accessibilityState as object) &&
         findEls(el.props.children, (c) => c.props.children === label).length > 0
     );
     expect(chip).not.toBeNull();

@@ -46,6 +46,7 @@ import {
   type SortOption,
   type SortOrder,
 } from './searchScreenHelpers';
+import { CHIP_TOUCH_LAYOUT } from '../../utils/touchTargets'; // S-mui-021 (phlix-mobile-ui-024)
 
 export interface MediaFilterControls {
   filtersOpen: boolean;
@@ -216,7 +217,16 @@ export function renderMediaFilterSheet(
           <KeyboardAvoidingView behavior="padding" style={filterStyles.modalSheet}>
             <View style={filterStyles.modalHeader}>
               <Text style={filterStyles.modalTitle}>Filters</Text>
-              <TouchableOpacity onPress={controls.clearDraft}>
+              {/* S-mui-021 (phlix-mobile-ui-024): this control was BARE TEXT —
+                  no style at all, so its touch target was the 15pt glyph. It
+                  now takes the shared 44pt floor and is announced as a named
+                  button (destructive action: it wipes the whole draft). */}
+              <TouchableOpacity
+                style={filterStyles.clearButton}
+                onPress={controls.clearDraft}
+                accessibilityRole="button"
+                accessibilityLabel="Clear all filters"
+              >
                 <Text style={filterStyles.modalClear}>Clear</Text>
               </TouchableOpacity>
             </View>
@@ -239,11 +249,17 @@ export function renderMediaFilterSheet(
               <View style={filterStyles.chipRow}>
                 {RATING_OPTIONS.map((rating) => {
                   const active = (controls.draft.ratings ?? []).includes(rating);
+                  // S-mui-021 (phlix-mobile-ui-024): selected rode only the
+                  // #0066cc fill — the chip now speaks button + selected,
+                  // with the state folded into the single spoken label.
                   return (
                     <TouchableOpacity
                       key={rating}
                       style={[filterStyles.chip, active && filterStyles.chipActive]}
                       onPress={() => controls.toggleRating(rating)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={active ? `${rating}, selected` : rating}
                     >
                       <Text
                         style={[filterStyles.chipText, active && filterStyles.chipTextActive]}
@@ -279,11 +295,16 @@ export function renderMediaFilterSheet(
               <View style={filterStyles.chipRow}>
                 {SORT_OPTIONS.map((sort) => {
                   const active = controls.draft.sort === sort;
+                  // S-mui-021 (phlix-mobile-ui-024): same chip law as the
+                  // ratings above — role, spoken selected state.
                   return (
                     <TouchableOpacity
                       key={sort}
                       style={[filterStyles.chip, active && filterStyles.chipActive]}
                       onPress={() => controls.pickSort(sort)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={active ? `${sort}, selected` : sort}
                     >
                       <Text
                         style={[filterStyles.chipText, active && filterStyles.chipTextActive]}
@@ -296,7 +317,19 @@ export function renderMediaFilterSheet(
               </View>
 
               <Text style={filterStyles.fieldLabel}>Order</Text>
-              <TouchableOpacity style={filterStyles.orderToggle} onPress={controls.toggleOrder}>
+              {/* S-mui-021 (phlix-mobile-ui-024): the ink leads with a ↓/↑
+                  arrow VoiceOver reads as noise; the spoken label states the
+                  order in words. */}
+              <TouchableOpacity
+                style={filterStyles.orderToggle}
+                onPress={controls.toggleOrder}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  controls.draft.order === 'desc'
+                    ? 'Sort order: Descending'
+                    : 'Sort order: Ascending'
+                }
+              >
                 <Text style={filterStyles.orderToggleText}>
                   {controls.draft.order === 'desc' ? '↓ Descending' : '↑ Ascending'}
                 </Text>
@@ -393,6 +426,9 @@ const filterStyles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   chip: {
+    // S-mui-021 (phlix-mobile-ui-024): 44pt floor from the shared pure
+    // layout — the chip was a ~29pt pill (paddingVertical 8 on 13pt ink).
+    ...CHIP_TOUCH_LAYOUT,
     backgroundColor: '#2d2d44',
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -419,7 +455,14 @@ const filterStyles = StyleSheet.create({
     flex: 1,
     marginRight: 8,
   },
+  // S-mui-021 (phlix-mobile-ui-024): the Clear control was bare text (no
+  // style at all) — it now carries the shared 44pt floor.
+  clearButton: {
+    ...CHIP_TOUCH_LAYOUT,
+  },
   orderToggle: {
+    // S-mui-021: 44pt floor (was a 39pt pill: paddingVertical 12 on 15pt ink).
+    ...CHIP_TOUCH_LAYOUT,
     backgroundColor: '#2d2d44',
     paddingHorizontal: 16,
     paddingVertical: 12,

@@ -25,6 +25,7 @@ import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useProfileStore } from '../stores/useProfileStore';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { CHIP_TOUCH_LAYOUT } from '../utils/touchTargets'; // S-mui-021 (phlix-mobile-ui-024): 44pt chip floor
 import {
   Profile,
   ratingToLabel,
@@ -341,25 +342,30 @@ const ProfileSelectScreen: React.FC = () => {
 
             <Text style={styles.fieldLabel}>Max content rating</Text>
             <View style={styles.ratingRow}>
-              {RATING_OPTIONS.map((label) => (
-                <TouchableOpacity
-                  key={label}
-                  style={[
-                    styles.ratingChip,
-                    draftRating === label && styles.ratingChipActive,
-                  ]}
-                  onPress={() => setDraftRating(label)}
-                >
-                  <Text
-                    style={[
-                      styles.ratingChipText,
-                      draftRating === label && styles.ratingChipTextActive,
-                    ]}
+              {RATING_OPTIONS.map((label) => {
+                // S-mui-021 (phlix-mobile-ui-024): the selected rating rode
+                // only the #0066cc fill — a screen reader heard a bare
+                // glyph with no state. Same law as the profile card above
+                // (S-mui-044): button role, accessibilityState.selected, and
+                // the state folded into the single spoken label.
+                const active = draftRating === label;
+                return (
+                  <TouchableOpacity
+                    key={label}
+                    style={[styles.ratingChip, active && styles.ratingChipActive]}
+                    onPress={() => setDraftRating(label)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={active ? `${label}, selected` : label}
                   >
-                    {label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+                    <Text
+                      style={[styles.ratingChipText, active && styles.ratingChipTextActive]}
+                    >
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
             <TouchableOpacity
@@ -544,6 +550,9 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   ratingChip: {
+    // S-mui-021 (phlix-mobile-ui-024): 44pt floor from the shared pure
+    // layout — the chip was a ~25pt pill (paddingVertical 6 on 13pt ink).
+    ...CHIP_TOUCH_LAYOUT,
     backgroundColor: '#2d2d44',
     borderRadius: 16,
     paddingHorizontal: 12,

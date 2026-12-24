@@ -231,11 +231,15 @@ const filterButton = (): El => {
 };
 const modal = (): El | undefined =>
   findEls(host.tree, (el) => el.type === Modal)[0];
-/** A chip (TouchableOpacity) whose sole child is the given Text label. */
+/** A chip (TouchableOpacity) carrying the cured selected-state and the
+ *  given Text label (S-mui-021: chips now wear accessibilityRole="button" +
+ *  accessibilityState.selected, so role-undefined no longer identifies them). */
 const chip = (label: string): El => {
   const c = findEls(host.tree, (el) =>
     el.type === TouchableOpacity &&
-    el.props.accessibilityRole === undefined &&
+    el.props.accessibilityRole === 'button' &&
+    !!el.props.accessibilityState &&
+    'selected' in (el.props.accessibilityState as object) &&
     typeof (el.props.children as El | undefined)?.props?.children === 'string' &&
     (el.props.children as El).props.children === label
   )[0];
