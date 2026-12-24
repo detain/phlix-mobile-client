@@ -176,7 +176,11 @@ function migrateLegacyUserMarker(): Promise<void> {
 
 /**
  * Storage-boundary gate for the cached profile blob (S-data-26, finding
- * phlix-mobile-data-031). The AsyncStorage marker value is UNTRUSTED bytes:
+ * phlix-mobile-data-031), and since S-mdata-016 (finding mobile-data-045)
+ * the WRITE-boundary gate too: the same narrowing runs BEFORE the blob is
+ * persisted (see {@link requireUser}), so a junk envelope never reaches disk
+ * and the read side can only ever meet what this gate itself wrote. The
+ * AsyncStorage marker value is UNTRUSTED bytes:
  * hand-edited on a rooted device, half-written when the process died inside
  * setItem, or written by an older build with a different shape. Whatever
  * parses must narrow to the declared `User` — or become null. Off-contract
@@ -204,6 +208,41 @@ function userSnapshot(value: unknown): User | null {
   }
   if (typeof raw.is_admin === 'boolean') {
     user.is_admin = raw.is_admin;
+  }
+  return user;
+}
+
+/**
+ * S-mdata-016 (finding mobile-data-045): typed client-side refusal for a
+ * server envelope whose user blob cannot survive {@link userSnapshot}. Same
+ * refusal shape as QuickConnectCodeError — UI + logs name the law that
+ * fired instead of guessing from prose.
+ */
+export class AuthEnvelopeError extends Error {
+  readonly refusalCode: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'AuthEnvelopeError';
+    this.refusalCode = code;
+  }
+}
+
+/**
+ * S-mdata-016: the write-side arm of the snapshot gate. Every user blob
+ * this client persists or hands back from getMe() passes through here —
+ * the read side has narrowed since S-data-26, but the write side stored
+ * `JSON.stringify(res.user)` raw, so undefined/'undefined'/'junk-with-keys'
+ * envelopes reached disk (and 'undefined' even parses back as a throw the
+ * read gate swallows into null). Narrow first; refuse loudly otherwise.
+ */
+function requireUser(value: unknown): User {
+  const user = userSnapshot(value);
+  if (user === null) {
+    throw new AuthEnvelopeError(
+      'invalid_user_envelope',
+      'The server returned a user profile this client cannot read; nothing was saved.'
+    );
   }
   return user;
 }
@@ -296,8 +335,14 @@ class AuthManager {
   // Current user → GET /api/v1/auth/me → { user }
   async getMe(): Promise<User> {
     const res = await apiClient.get<{ user: User }>('/auth/me');
-    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
-    return res.user;
+    // S-mdata-016 (finding mobile-data-045): narrow BEFORE persisting — the
+    // old body stringified res.user raw, so a junk envelope became the on-disk
+    // marker and every cold-boot reader answered off it. requireUser throws
+    // the typed refusal and NOTHING is written; refreshMe's catch keeps the
+    // cached user, so the refusal is honest at the seam.
+    const user = requireUser(res.user);
+    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+    return user;
   }
 
   /**
@@ -355,6 +400,14 @@ class AuthManager {
   }
 
   private async saveCredentials(data: LoginResponse): Promise<void> {
+    // S-mdata-016 (finding mobile-data-045): the user blob is narrowed BEFORE
+    // anything persists. The old body ran `JSON.stringify(data.user)` raw, so
+    // a server (or a middlebox) answering without a readable `user` wrote
+    // undefined/'undefined'/'junk-with-keys' to disk as the commit marker.
+    // requireUser throws the typed refusal at the TOP of this method: no
+    // vault pair, no marker, no epoch bump — a junk envelope can never leave
+    // the app half-signed-in on a blob it cannot read back.
+    const user = requireUser(data.user);
     // Tokens go to the vault (keychain); only the non-secret user profile
     // stays in AsyncStorage. (audit M1 — the old code wrote both JWTs as
     // plaintext AsyncStorage keys.) The pair is pinned to the base URL every
@@ -379,7 +432,7 @@ class AuthManager {
     // sees a moved epoch and aborts its stale move instead of burying this
     // fresh marker (migrateSlot's guard).
     markerCommitEpoch += 1;
-    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+    await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
     await AsyncStorage.removeItem(LEGACY_AUTH_USER_KEY);
   }
 

@@ -224,6 +224,25 @@ export const LEGACY_PLAINTEXT_PASSWORD_EXIT = {
   criterionMet: false,
 } as const;
 
+/**
+ * S-mdata-016 (finding mobile-data-045): typed client-side refusal for a
+ * 2xx create whose envelope carries no usable group id. Same refusal shape
+ * as AuthManager's QuickConnectCodeError/AuthEnvelopeError — the caller (and
+ * the log) names the law that fired instead of guessing from prose. The old
+ * body returned `roomId: ''` on this envelope and the modal had to re-detect
+ * it downstream; refusing HERE means no caller can ever proceed to join a
+ * nameless group.
+ */
+export class SyncPlayCreateError extends Error {
+  readonly refusalCode: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'SyncPlayCreateError';
+    this.refusalCode = code;
+  }
+}
+
 class SyncPlayManager {
   /**
    * S-data-19 — REST legacy-plaintext compat flag (SPEC §4 wire debt).
@@ -303,6 +322,13 @@ class SyncPlayManager {
    * the legacy plaintext `password` only behind
    * {@link sendLegacyPlaintextPassword} (the current REST controller reads
    * only that arm; see the flag's docblock).
+   *
+   * S-mdata-016 (finding mobile-data-045): a 2xx create whose envelope
+   * carries no group id is a contract violation, not a room. The old body
+   * returned `roomId: ''` and every caller had to re-detect it (the modal's
+   * MW-026 gate) before it could dial a nameless group; now createRoom
+   * fail-louds with the typed {@link SyncPlayCreateError} and the empty
+   * string never leaves this method.
    */
   async createRoom(params: CreateRoomParams): Promise<CreateRoomResponse> {
     const response = await apiClient.post<SyncPlayGroupResponse>('/syncplay/groups', {
@@ -311,7 +337,13 @@ class SyncPlayManager {
       ...this.gateArms(params.password),
     });
     const group = response.group ?? {};
-    const roomId = group.group_id ?? group.id ?? '';
+    const roomId = group.group_id ?? group.id;
+    if (typeof roomId !== 'string' || roomId === '') {
+      throw new SyncPlayCreateError(
+        'missing_group_id',
+        "We couldn't open your room. Please try again."
+      );
+    }
     return { roomId, sessionId: roomId, serverUrl: '' };
   }
 

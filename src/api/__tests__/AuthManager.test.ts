@@ -9,6 +9,7 @@
 import {
   authManager,
   QuickConnectCodeError,
+  AuthEnvelopeError,
   AUTH_USER_KEY,
   LEGACY_AUTH_USER_KEY,
 } from '../AuthManager';
@@ -478,6 +479,105 @@ describe('AuthManager', () => {
         JSON.parse((await AsyncStorage.getItem(AUTH_USER_KEY)) as string)
       ).toEqual(tokenEnvelope.user);
       expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+    });
+  });
+
+  // S-mdata-016 (finding mobile-data-045): the WRITE side of the snapshot
+  // gate. login/register/refresh/getMe used to run JSON.stringify(res.user)
+  // raw, so an envelope with a missing or junk `user` persisted undefined /
+  // 'undefined' / '{"foo":"bar"}' as the commit marker — and the S-data-11
+  // crash-residue law then read that junk back as a live session. Every
+  // write leg now narrows through userSnapshot FIRST and refuses with the
+  // typed AuthEnvelopeError: no vault pair, no marker, no epoch bump.
+  describe('write-side envelope gate (S-mdata-016)', () => {
+    const junkUsers: Array<[string, unknown]> = [
+      ['missing (undefined)', undefined],
+      ['the string "undefined"', 'undefined'],
+      ['null', null],
+      ['a number', 42],
+      ['junk with keys', { foo: 'bar' }],
+      ['a wrong-typed id', { id: 42, username: 'bob' }],
+    ];
+
+    it.each(junkUsers)(
+      'login refuses an envelope whose user is %s and writes NOTHING',
+      async (_label, junk) => {
+        mockedClient.post.mockResolvedValue({ ...tokenEnvelope, user: junk });
+
+        await expect(
+          authManager.login('https://srv', 'bob', 'pw')
+        ).rejects.toBeInstanceOf(AuthEnvelopeError);
+
+        // No marker under either name...
+        expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
+        expect(await AsyncStorage.getItem(LEGACY_AUTH_USER_KEY)).toBeNull();
+        // ...and the refusal lands BEFORE the vault leg: the gate is the
+        // first statement of saveCredentials, so a junk envelope can never
+        // leave the app half-signed-in on a blob it cannot read back.
+        expect(await secureStorage.getAccessToken()).toBeNull();
+        expect(await secureStorage.getRefreshToken()).toBeNull();
+      }
+    );
+
+    it('the refusal carries the stable machine code', async () => {
+      mockedClient.post.mockResolvedValue({ ...tokenEnvelope, user: 'undefined' });
+
+      const err = await authManager
+        .login('https://srv', 'bob', 'pw')
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(AuthEnvelopeError);
+      expect((err as AuthEnvelopeError).refusalCode).toBe('invalid_user_envelope');
+    });
+
+    it('register refuses a token envelope with a junk user; the pending arm never reaches the gate', async () => {
+      mockedClient.post.mockResolvedValue({ ...tokenEnvelope, user: 'undefined' });
+
+      await expect(
+        authManager.register('https://srv', 'bob', 'b@x.com', 'pw')
+      ).rejects.toBeInstanceOf(AuthEnvelopeError);
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
+      expect(await secureStorage.getAccessToken()).toBeNull();
+
+      // `{ status: 'pending' }` has no user at all — by design: no session
+      // exists yet, nothing persists, and the typed gate must not fire.
+      mockedClient.post.mockResolvedValue({ status: 'pending', message: 'awaiting approval' });
+
+      await expect(
+        authManager.register('https://srv', 'bob', 'b@x.com', 'pw')
+      ).resolves.toEqual({ status: 'pending', message: 'awaiting approval' });
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBeNull();
+    });
+
+    it('getMe refuses a junk user and cannot overwrite the resident marker', async () => {
+      mockedClient.post.mockResolvedValue(tokenEnvelope);
+      await authManager.login('https://srv', 'bob', 'pw');
+      const markerBefore = await AsyncStorage.getItem(AUTH_USER_KEY);
+
+      mockedClient.get.mockResolvedValue({ user: { foo: 'bar' } });
+
+      const err = await authManager.getMe().catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(AuthEnvelopeError);
+      expect((err as AuthEnvelopeError).refusalCode).toBe('invalid_user_envelope');
+      // The honest login marker stands: refreshMe's catch keeps the cached
+      // user, and the junk answer never touched disk.
+      expect(await AsyncStorage.getItem(AUTH_USER_KEY)).toBe(markerBefore);
+    });
+
+    it('an honest envelope persists the NARROWED blob — off-contract keys never reach disk', async () => {
+      mockedClient.post.mockResolvedValue({
+        ...tokenEnvelope,
+        user: { id: 'u1', username: 'bob', created_at: '2026-01-01', is_admin: 'yes' },
+      });
+
+      await authManager.login('https://srv', 'bob', 'pw');
+
+      // The write side stores exactly what the read side would accept —
+      // narrowing happens before stringify, not after parse.
+      expect(
+        JSON.parse((await AsyncStorage.getItem(AUTH_USER_KEY)) as string)
+      ).toEqual({ id: 'u1', username: 'bob' });
     });
   });
 

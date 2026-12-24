@@ -29,7 +29,7 @@
 // `time()` — so the out-of-range conviction suite drives joinRoom here.
 
 import apiClient from '../../api/client';
-import { syncPlayManager } from '../../api/SyncPlayManager';
+import { syncPlayManager, SyncPlayCreateError } from '../../api/SyncPlayManager';
 import { hashGroupPassword } from '../../syncplay/sha256';
 
 jest.mock('../../api/client', () => ({
@@ -215,5 +215,66 @@ describe('SyncPlayManager.createRoom — S-data-19 gate arms (SPEC §4 password_
     const body = createBody();
     expect('password_hash' in body).toBe(false);
     expect('password' in body).toBe(false);
+  });
+});
+
+// S-mdata-016 (finding mobile-data-045): the write-side of the create leg —
+// the envelope this method RETURNS flows straight into the WS dial. The old
+// body answered a group id-less 2xx with `roomId: ''`, so the only thing
+// standing between a contract-violating server and a socket join of a
+// nameless group was each caller remembering to re-check. createRoom now
+// fail-louds with the typed SyncPlayCreateError; the empty string can never
+// leave the method.
+describe('SyncPlayManager.createRoom — fail-loud on a missing/empty group id (S-mdata-016)', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  const createArgs = { name: 'Movie night', isPublic: true } as const;
+
+  it.each([
+    ['no group at all', {}],
+    ['group present, no id keys', { group: { playback_state: 'playing' } }],
+    ['group_id undefined', { group: { group_id: undefined, id: undefined } }],
+    ['group_id empty string', { group: { group_id: '' } }],
+    ['group_id empty, id absent', { group: { group_id: '', id: undefined } }],
+    ['id empty string', { group: { id: '' } }],
+    ['group_id a non-string (junk)', { group: { group_id: 12345 } }],
+  ])('refuses a 2xx create whose envelope carries %s', async (_label, response) => {
+    mockPost.mockResolvedValueOnce(response);
+
+    const err = await syncPlayManager
+      .createRoom(createArgs)
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(SyncPlayCreateError);
+    expect((err as SyncPlayCreateError).refusalCode).toBe('missing_group_id');
+  });
+
+  it('a refused create POSTs the group exactly once and hands back no room', async () => {
+    mockPost.mockResolvedValueOnce({ success: true, group: {} });
+
+    await expect(syncPlayManager.createRoom(createArgs)).rejects.toBeInstanceOf(
+      SyncPlayCreateError
+    );
+
+    // The refusal is downstream of the request (the server answered 2xx with
+    // junk) — one POST left, and no second attempt is built on the bad id.
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('an honest create still returns the group id as roomId AND sessionId', async () => {
+    mockPost.mockResolvedValueOnce(envelope({ 'm-1': HONEST_MEMBER }));
+
+    const room = await syncPlayManager.createRoom(createArgs);
+
+    expect(room.roomId).toBe('g1');
+    expect(room.sessionId).toBe('g1');
+  });
+
+  it('the short id spelling still satisfies the gate (list-shape row on create)', async () => {
+    mockPost.mockResolvedValueOnce({ success: true, group: { id: 'g-short' } });
+
+    await expect(syncPlayManager.createRoom(createArgs)).resolves.toMatchObject({
+      roomId: 'g-short',
+    });
   });
 });
