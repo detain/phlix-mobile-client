@@ -591,6 +591,13 @@ The root `package.json` `"version"` is **the single source of truth**<!-- review
   are literal — and `src/__tests__/versionSync.test.ts` fails the test suite
   the moment they drift from the derived pair. Update those four pbxproj
   settings (both targets) in the same commit as the version bump.
+- **Release tag**: every version bump is closed by an annotated semver tag
+  `v<version>` cut on the bump commit and pushed once, never moved — that
+  tag is the ref the release checklist diffs against (the rolling `latest`
+  tag is a CI build pointer, not a release ref). Bump with
+  `npm version <patch|minor|major> --no-git-tag-version` so the tag lands on
+  the complete commit; the full ritual is
+  [docs/signing.md](docs/signing.md) §Release Tag Procedure.<!-- S-monce-038 -->
 
 ## Testing
 

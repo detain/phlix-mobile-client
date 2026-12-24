@@ -39,9 +39,15 @@ fresh one.
 ## Version duty
 
 The root `package.json` `"version"` is the single source of truth. Bump it
-with `npm version <patch|minor|major>`; Android follows automatically (its
-build reads `package.json`), but iOS needs the four literal
+with `npm version <patch|minor|major> --no-git-tag-version`; Android follows
+automatically (its build reads `package.json`), but iOS needs the four literal
 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` settings in
 `ios/PhlixMobile.xcodeproj/project.pbxproj` (both targets) updated in the
 same commit — `src/__tests__/versionSync.test.ts` fails the suite the moment
 they drift. See README §Versioning.
+
+Then cut the release tag on that commit: `git tag -a v<version>` (annotated,
+named exactly `v` + the package.json version) and `git push origin v<version>`
+once — never move a pushed `v*` tag. That tag is the ref the release
+checklist's "since last release" diffs resolve against; see
+docs/signing.md §Release Tag Procedure.<!-- S-monce-038 -->
