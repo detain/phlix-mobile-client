@@ -312,6 +312,14 @@ class PhlixPlayerViewWrapper: UIView {
         playerLayer?.videoGravity = Self.avVideoGravity(for: mode)
     }
 
+    // S-mnative-010 (finding mobile-native-010): the pre-override system
+    // brightness. Captured by the FIRST setBrightness this view makes and
+    // consumed (nilled) by restoreBrightness() on teardown — the nil-after-
+    // restore law is what makes the drop-hook-then-deinit double call
+    // (teardown is idempotent by construction, see below) restore exactly
+    // once, and lets a later override on a recycled view snapshot afresh.
+    private var brightnessSnapshot: CGFloat?
+
     /// S-mobile-once-55b: the brightness arm — a SCREEN-level override, which
     /// is what the edge-swipe gesture means to a viewer (not an audio-volume
     /// re-channel). UIScreen.main.brightness changes device brightness
@@ -319,9 +327,29 @@ class PhlixPlayerViewWrapper: UIView {
     /// LayoutParams.screenBrightness) — that scope divergence is platform-
     /// inherent (Android has no unprivileged system-wide lever) and is
     /// disclosed, not papered over. Clamped 0..1 view-side before applying.
+    /// S-mnative-010: the first override snapshots the CURRENT value before
+    /// writing, so teardown() can put it back — a swipe must never leave the
+    /// device stuck at the player's level after the player is gone.
     func setBrightness(_ value: Double) {
         #if os(iOS)
+        if brightnessSnapshot == nil {
+            brightnessSnapshot = UIScreen.main.brightness
+        }
         UIScreen.main.brightness = CGFloat(max(0, min(1, value)))
+        #endif
+    }
+
+    /// S-mnative-010: put back the brightness the first override displaced,
+    /// exactly once. No snapshot means this view never overrode anything —
+    /// the user's own level is left untouched. iOS restores a captured value
+    /// because UIScreen.main.brightness is system-wide and has no "inherit"
+    /// sentinel; Android's window-scoped arm clears to
+    /// BRIGHTNESS_OVERRIDE_NONE instead (disclosed divergence, same cure).
+    private func restoreBrightness() {
+        #if os(iOS)
+        guard let snapshot = brightnessSnapshot else { return }
+        brightnessSnapshot = nil
+        UIScreen.main.brightness = snapshot
         #endif
     }
 
@@ -694,6 +722,10 @@ class PhlixPlayerViewWrapper: UIView {
         // wrapper (finding 027's registry-pinned case) must not keep the whole
         // pipeline alive through the layer alone.
         playerLayer?.player = nil
+        // S-mnative-010: unwind the brightness override the same way every
+        // other app-global leg is unwound here — snapshot restored exactly
+        // once (the nil-out makes the drop-then-deinit double call safe).
+        restoreBrightness()
         deactivateAudioSession()
     }
 

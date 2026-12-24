@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.util.Rational
 import android.view.LayoutInflater
+import android.view.WindowManager
 import android.widget.FrameLayout
 // M-MOBILE-14 (review mobile__crossfe): migrated from the ARCHIVED
 // `com.google.android.exoplayer` v2 coordinates (2.19.1 — last release ever,
@@ -88,6 +89,15 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     // RESIZE_MODE_FIT == PlayerView's own default == the implicit behavior
     // both players had before this arm existed.
     private var currentAspectRatioMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
+
+    // S-mnative-010 (finding mobile-native-010): whether THIS view has an
+    // active window screen-brightness override. Android's arm is window-
+    // scoped, so the honest undo is not a captured value (iOS's law) but the
+    // inherit sentinel — BRIGHTNESS_OVERRIDE_NONE (-1). The flag keeps
+    // releasePlayer() from clearing an override it never set: a pre-existing
+    // window attribute (e.g. one the Activity itself wrote) survives, and a
+    // second release is a no-op.
+    private var brightnessOverrideActive = false
 
     // Event callbacks — declared here and WIRED IN init{} BELOW to the RN
     // bridge (S-native-05 r1 CRITICAL: they were invoked by emitProgress and
@@ -569,11 +579,37 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
      * platform); iOS's arm writes UIScreen.main.brightness system-wide. The
      * scope divergence is platform-inherent and disclosed, not papered over.
      * Fail-soft: no current activity (headless/teardown) is a no-op.
+     * S-mnative-010: a write that lands marks the override active so the
+     * terminal release paths can clear it back to inherit.
      */
     fun setBrightness(value: Double) {
         val window = (context as? ReactContext)?.currentActivity?.window ?: return
         val params = window.attributes
         params.screenBrightness = value.toFloat().coerceIn(0f, 1f)
+        window.attributes = params
+        brightnessOverrideActive = true
+    }
+
+    /**
+     * S-mnative-010 (finding mobile-native-010): clear a screen-brightness
+     * override this view set, back to BRIGHTNESS_OVERRIDE_NONE (-1 = inherit
+     * the system level). Android's arm is window-scoped, so the honest undo
+     * is the inherit sentinel, not a captured value — that is the mirror of
+     * iOS restoring its first-override snapshot (PhlixPlayerView.swift), and
+     * the scope divergence is the same disclosed one. Called from the
+     * TERMINAL release edges only (onDropViewInstance /
+     * onDetachedFromWindow) — the iOS law that teardown() is terminal while
+     * cleanup() is per-load, so a mid-session src swap (releasePlayer via
+     * setSrc) keeps the viewer's gesture. No-op when nothing was overridden
+     * here, so the detach-then-drop double call is safe and a window
+     * attribute this view never wrote is never cleared.
+     */
+    private fun restoreBrightness() {
+        if (!brightnessOverrideActive) return
+        brightnessOverrideActive = false
+        val window = (context as? ReactContext)?.currentActivity?.window ?: return
+        val params = window.attributes
+        params.screenBrightness = WindowManager.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = params
     }
 
@@ -701,6 +737,9 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         // releasePlayer — the drop path already ran it after releasePlayer();
         // the detach path now runs it too.
         releasePlayer()
+        // S-mnative-010: terminal edge — clear any window brightness override
+        // this view wrote (see restoreBrightness for the law).
+        restoreBrightness()
     }
 
     override fun onDetachedFromWindow() {
@@ -709,5 +748,7 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         // it on detach or the ReactContext outlives every discarded player.
         (context as? ReactContext)?.removeLifecycleEventListener(lifecycleListener)
         releasePlayer()
+        // S-mnative-010: the detach-side twin of the drop hook above.
+        restoreBrightness()
     }
 }
