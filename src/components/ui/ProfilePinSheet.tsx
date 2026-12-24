@@ -16,6 +16,7 @@ import {
   TextInput,
 } from 'react-native';
 import ModalSheet from './ModalSheet'; // MW-116 bottom-sheet chrome, same as the profile editor
+import { useSequencedLoader } from '../../utils/useSequencedLoader'; // S-mui-036 generation guard (S-ui-20 seam)
 
 /**
  * PIN entry sheet for a PIN-protected profile (S-mobile-once-09, phlix-mobile-once-009).
@@ -58,32 +59,46 @@ const ProfilePinSheet: React.FC<ProfilePinSheetProps> = ({
   const [pinValue, setPinValue] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // S-mui-036 (mobile-ui-046): stale onSubmit resolutions must never land on
+  // a sheet that has been dismissed and re-opened (or dismissed mid-request).
+  // The generation ref is bumped on every visible-transition; a verification
+  // whose token went stale mid-flight drops its failure/clear writes.
+  const submitLoader = useSequencedLoader();
 
   // Fresh slate on every open AND on close — never persist typed PIN digits.
+  // Bumping the generation here is what makes the reset also a stale-drop:
+  // any in-flight onSubmit belongs to the run that just ended.
   useEffect(() => {
+    submitLoader.nextGeneration();
     setPinValue('');
     setVerifying(false);
     setError(null);
-  }, [visible]);
+  }, [visible, submitLoader]);
 
   const handleSubmit = useCallback(async () => {
     if (!isValidPin(pinValue)) {
       setError('Enter a 4- or 6-digit numeric PIN.');
       return;
     }
+    const generation = submitLoader.currentGeneration();
     setVerifying(true);
     setError(null);
     try {
       const failure = await onSubmit(pinValue);
+      if (!submitLoader.isCurrent(generation)) {
+        return; // sheet dismissed/re-opened mid-request: this run is stale.
+      }
       if (failure) {
         setError(failure);
       } else {
         setPinValue('');
       }
     } finally {
-      setVerifying(false);
+      if (submitLoader.isCurrent(generation)) {
+        setVerifying(false);
+      }
     }
-  }, [onSubmit, pinValue]);
+  }, [onSubmit, pinValue, submitLoader]);
 
   return (
     <Modal
@@ -116,8 +131,20 @@ const ProfilePinSheet: React.FC<ProfilePinSheetProps> = ({
               maxLength={6}
               editable={!verifying}
               testID="profile-pin-input"
+              // S-mui-036 (mobile-ui-060): a secure entry field announces
+              // only "secure text field" without a label — name it.
+              accessibilityLabel="Enter profile PIN"
             />
-            {error !== null && <Text style={styles.errorText}>{error}</Text>}
+            {error !== null && (
+              // LoginScreen:258 precedent — the inline error is announced,
+              // not just painted.
+              <Text
+                style={styles.errorText}
+                accessibilityLiveRegion="polite"
+              >
+                {error}
+              </Text>
+            )}
             <TouchableOpacity
               style={[styles.submitButton, verifying && styles.submitButtonDisabled]}
               onPress={handleSubmit}
