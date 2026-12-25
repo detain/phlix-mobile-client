@@ -105,7 +105,15 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // the captured byte count are what startDownloadOnQueue audits against
     // what JS supplies fresh — the check that closes the "replay the embedded,
     // possibly expired signed URL → 403" vector. (sessionQueue-owned)
-    private struct ResumeToken {
+    // S-mnative-006 (finding mobile-native-006): the token is no longer
+    // process-memory only. Codable conformance gives it the persisted shape
+    // (JSONEncoder encodes `data` as a base64 string — resumeData on disk is
+    // base64 by construction), mirrored beside the destinations ledger by
+    // persistResumeTokens and pulled back at relaunch by
+    // mergePersistedResumeTokens. Conformant ≠ trusted: every merge passes
+    // the cold-URL audit (isHTTP + provenance + contained ledger anchor),
+    // the same gates a fresh URL faces before a task is ever created.
+    private struct ResumeToken: Codable {
         let data: Data
         let urlPath: String
         let capturedBytes: Int64
@@ -293,6 +301,12 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // ride the same adoption — merged now, replayed when JS attaches
             // (startObserving) or immediately if it already has.
             self.mergePersistedTerminals()
+            // S-mnative-006: paused rows ride the same adoption. The resume
+            // ledger merges AFTER the destinations ledger (the cold-URL
+            // audit needs the anchor present) and BEFORE the session
+            // materializes, so a JS boot-pump startDownload already sees the
+            // audited token instead of silently re-streaming from zero.
+            self.mergePersistedResumeTokens()
             if self.hasListeners {
                 self.replayPendingTerminals()
             }
@@ -677,6 +691,11 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // instead of pretending earlier bytes carried over.
         if let token = resumeTokens[taskId] {
             resumeTokens[taskId] = nil
+            // S-mnative-006: the token is single-use — mirror the map drop
+            // immediately so a later relaunch can never re-honor a token
+            // this generation already spent (honored OR discarded, both
+            // consume it).
+            persistResumeTokens()
             // S-mnative-003: token.isHTTP is the third audit leg — a token
             // that was not minted by an http(s) request is discarded with
             // the rest, and the fresh (already scheme-gated) URL streams
@@ -782,6 +801,10 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                     capturedBytes: capturedBytes,
                     isHTTP: tokenIsHTTP
                 )
+                // S-mnative-006: the pause is only real if the token outlives
+                // the process — mirror it to disk beside the ledger NOW,
+                // before the kPaused echo tells JS the row is resumable.
+                self.persistResumeTokens()
                 teardown()
                 self.emit(PhlixDownloader.kPaused, [
                     "taskId": taskId,
@@ -804,6 +827,10 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // before honoring it.
             guard let token = self.resumeTokens[taskId] else { return }
             self.resumeTokens[taskId] = nil
+            // S-mnative-006: single-use law — the direct arm consumes the
+            // token too (even where the isHTTP refusal below discards it),
+            // so the disk mirror drops it before anything else can run.
+            self.persistResumeTokens()
             guard token.isHTTP else {
                 // Not a resumable continuation. Settle the row honestly, the
                 // same law as the pause no-token arm (S-native-10b): drop the
@@ -850,8 +877,10 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // ledger without this entry — a cancelled task must never
             // resurrect from the ledger on a later relaunch and have its
             // (never-arriving) completion write onto a path JS believes is
-            // free.
+            // free. S-mnative-006: the resume ledger dies with it — a
+            // cancelled row's token must never survive to a relaunch either.
             self.persistDestinations()
+            self.persistResumeTokens()
         }
     }
 
@@ -1176,6 +1205,93 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         }
         for (taskId, path) in persisted where destinations[taskId] == nil {
             destinations[taskId] = path
+        }
+    }
+
+    // MARK: - S-mnative-006 persisted resume-token ledger (finding mobile-native-006)
+    //
+    // resumeTokens was process-memory only: the same background relaunch that
+    // native-006 fixed for completions silently destroyed every paused row's
+    // token, while JS durably stored 'paused' + resumeOffset and handed it
+    // back on resume — iOS then either mis-sliced a from-zero fetch or the
+    // row errored. The map now mirrors to a JSON file beside the destinations
+    // ledger (the S-mnative-005 terminals precedent: beside, never inside —
+    // the destinations file is pinned to the taskId→path [String: String]
+    // shape and the two prune laws stay independent). JSONEncoder serializes
+    // Data as a base64 string, so resumeData lands on disk base64 by
+    // construction.
+    //
+    // A persisted token is NEVER trusted because it came off disk: at merge
+    // it passes a cold-URL audit — the same gates a fresh URL faces before a
+    // task is ever created (the S-mnative-003 scheme law, intact provenance,
+    // and the destinations anchor still resolving under documents root via
+    // containedDestination). A row whose token fails or is missing is NOT
+    // kError-ed and its ledger anchor is NOT pruned — the row is dropped back
+    // to a plain from-zero start: JS's resume path already moves 'paused' →
+    // 'queued' and re-issues startDownload, whose no-token arm streams the
+    // FRESH URL from offset 0. That is the acceptance's "rows without a
+    // persistable token force to 'queued' + offset 0 rather than kError +
+    // prune", enforced natively by refusing the token, never the row.
+
+    /// Ledger file for resume tokens — beside (never inside) the
+    /// destinations ledger, same directory, same no-backup law.
+    private func resumeLedgerURL() -> URL? {
+        return FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("PhlixPlayer", isDirectory: true)
+            .appendingPathComponent("downloader-resume.json")
+    }
+
+    /// Mirror the in-memory token map to disk. Best-effort by the same law
+    /// as persistDestinations: a write failure costs relaunch resume for
+    /// this one token (the next start honestly re-streams from zero), never
+    /// a live download. Call sites run exclusively on `sessionQueue`.
+    private func persistResumeTokens() {
+        guard let url = resumeLedgerURL() else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let data = try JSONEncoder().encode(resumeTokens)
+            try data.write(to: url, options: .atomic)
+            // Same no-backup law as the downloads, the destinations ledger
+            // and the terminals ledger (phlix-mobile-native-034).
+            var resourceValues = URLResourceValues()
+            resourceValues.isExcludedFromBackupKey = true
+            try? url.setResourceValues(resourceValues)
+        } catch {
+            return
+        }
+    }
+
+    /// Merge persisted tokens into the map (gap-only — live entries win),
+    /// auditing EVERY candidate like a cold URL before it is honored. Runs
+    /// from session adoption AFTER mergePersistedDestinations, so the anchor
+    /// leg sees the merged ledger, not just process-memory state.
+    private func mergePersistedResumeTokens() {
+        guard let url = resumeLedgerURL(),
+              let data = try? Data(contentsOf: url),
+              let persisted = try? JSONDecoder().decode([String: ResumeToken].self, from: data) else {
+            return
+        }
+        for (taskId, token) in persisted where resumeTokens[taskId] == nil {
+            // Cold-URL audit leg 1: the S-mnative-003 scheme gate — a token
+            // not minted by http(s) is refused exactly like a file:// URL
+            // handed to startDownload fresh.
+            guard token.isHTTP else { continue }
+            // Cold-URL audit leg 2: intact provenance. A token without the
+            // path that minted it, or with a nonsense byte count, can never
+            // pass the start-time consistency audit anyway — drop it here
+            // rather than carrying corrupt state into the map.
+            guard !token.urlPath.isEmpty, token.capturedBytes >= 0 else { continue }
+            // Cold-URL audit leg 3: the same containment the destinations
+            // ledger gets — the token only survives while its row still
+            // anchors a contained path. A cancelled/settled row pruned its
+            // anchor before the death, so it can never resurrect a token.
+            guard let dest = destinations[taskId], containedDestination(dest) != nil else { continue }
+            resumeTokens[taskId] = token
         }
     }
 
