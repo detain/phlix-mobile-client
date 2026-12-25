@@ -360,13 +360,15 @@ class PhlixPlayerViewWrapper: UIView {
     }
 
     // S-native-02 (finding mobile-native-010): the live re-application arm of
-    // the autoPlay prop. Media3 parity note: Android flips playWhenReady via
-    // Player.play()/pause() (events ride onIsPlayingChanged); AVPlayer has no
-    // such flag, so this mirrors the explicit play()/pause() commands' shape —
-    // including the S-native-02 grammar law that a deliberate start/stop edge
-    // announces itself as 'play'/'pause'. timeControlStatus guards make it
+    // the autoPlay prop. S-mnative-001 (finding mobile-native-001): this arm
+    // changes PLAYER STATE only — the 'play'/'pause' announcements now ride
+    // the timeControlStatus KVO handler in observeValue, the mirror of
+    // Android's onIsPlayingChanged gate. A settle that starts or stops the
+    // player therefore announces itself honestly, the moment playback really
+    // rolls or actually stops. The timeControlStatus guards keep the arm
     // idempotent: a true-settle while already playing/waiting does nothing, a
-    // false-settle while paused does not fire a duplicate 'pause'.
+    // false-settle while paused flips no state and so cannot fire a duplicate
+    // 'pause'.
     private func applyAutoPlayState() {
         guard let player else { return }
         if autoPlay {
@@ -377,11 +379,9 @@ class PhlixPlayerViewWrapper: UIView {
                 if playbackRate != 1.0 {
                     player.rate = playbackRate
                 }
-                onPlaybackEvent?(["event": "play"])
             }
         } else if player.timeControlStatus != .paused {
             player.pause()
-            onPlaybackEvent?(["event": "pause"])
         }
     }
 
@@ -468,6 +468,12 @@ class PhlixPlayerViewWrapper: UIView {
         // MOB-10: buffering feedback (Android parity: 'buffering' → 'ready').
         playerItem?.addObserver(self, forKeyPath: "isPlaybackBufferEmpty", options: [.new], context: nil)
         playerItem?.addObserver(self, forKeyPath: "isPlaybackLikelyToKeepUp", options: [.new], context: nil)
+        // S-mnative-001 (finding mobile-native-001): the play/pause edge
+        // source. AVPlayer.timeControlStatus is KVO-observable, so 'play'/
+        // 'pause' frames ride its .playing/.paused transitions and are minted
+        // nowhere else. Armed per player, like the item observers above —
+        // cleanup() strips it on every src switch and on teardown.
+        player?.addObserver(self, forKeyPath: "timeControlStatus", options: [.new], context: nil)
 
         // Add time observer
         let interval = CMTime(seconds: 1.0, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
@@ -493,15 +499,19 @@ class PhlixPlayerViewWrapper: UIView {
             if playbackRate != 1.0 {
                 player?.rate = playbackRate
             }
-            // S-native-02 (finding mobile-native-026): ONE cross-platform
-            // event grammar. A deliberate start IS a 'play' edge: Android
-            // announces autoplay through onIsPlayingChanged when playback
-            // rolls, while AVPlayer has no KVO edge for play() — so the src
-            // arm announces it here, exactly like the explicit play()
-            // command does. Without it, a manual-pause-then-play UI state
-            // could never observe the autoplay start (JS isPlaying/store/
-            // notification/server-report all key off this event).
-            onPlaybackEvent?(["event": "play"])
+            // S-mnative-001 (finding mobile-native-001) supersedes the
+            // S-native-02 docblock that lived at the foot of this arm. Its
+            // premise — that AVPlayer exposes no observable play edge — was
+            // false: timeControlStatus IS KVO-observable, and the optimistic
+            // emission lied on every failed load. JS latched isPlaying=true
+            // from a start that never happened and the progress reporter kept
+            // posting paused:false against a dead player. The autoplay start
+            // now announces itself from the timeControlStatus handler when
+            // playback actually rolls — the same moment Android's
+            // onIsPlayingChanged fires it, so the one-grammar law holds even
+            // more tightly than the superseded docblock claimed. JS
+            // isPlaying/store/notification/server-report all key off that
+            // honest edge.
         }
 
         // Observe playback end
@@ -557,6 +567,33 @@ class PhlixPlayerViewWrapper: UIView {
                 // string crosses the bridge to the JS console lane.
                 let raw = playerItem?.error?.localizedDescription ?? "Unknown error"
                 onError?(["error": Self.scrubbedForLog(raw)])
+                // S-mnative-001 (finding mobile-native-001): the corrective
+                // paused:true edge. Whatever JS believes about this player,
+                // a dead one is stopped: the 'pause' frame resets the JS
+                // isPlaying mirror and force-reports paused:true to the
+                // server, so the progress reporter stops posting paused:false
+                // against a load that can never play. Emitted unconditionally
+                // — whether timeControlStatus also transitions around a
+                // failure is not contractual, and a missing stop edge is the
+                // defect this step convicts. JS handles a repeat 'pause'
+                // idempotently (setIsPlaying(false) twice is the same stop).
+                onPlaybackEvent?(["event": "pause"])
+            }
+        } else if keyPath == "timeControlStatus" {
+            // S-mnative-001 (finding mobile-native-001): the SOLE emitter of
+            // the deliberate start/stop edges — the iOS mirror of Android's
+            // onIsPlayingChanged gate. .playing is the honest 'play', .paused
+            // the honest 'pause'; .waiting is a stall, not a stop, and stays
+            // silent — stall feedback rides isPlaybackBufferEmpty below
+            // ('buffering'), the same pass-through Android's playWhenReady
+            // guard implements (S-native-02 grammar law).
+            switch player?.timeControlStatus {
+            case .playing:
+                onPlaybackEvent?(["event": "play"])
+            case .paused:
+                onPlaybackEvent?(["event": "pause"])
+            default:
+                break
             }
         } else if keyPath == "isPlaybackBufferEmpty" {
             if playerItem?.isPlaybackBufferEmpty == true {
@@ -577,9 +614,10 @@ class PhlixPlayerViewWrapper: UIView {
     // S-native-04 (finding mobile-native-028). Interruption .began (call, Siri,
     // another app taking focus): AVPlayer stops consuming the route, but its
     // timeControlStatus can linger non-paused while the interruption settles,
-    // so the began edge is treated as a stop — pause() then emits the honest
-    // 'pause' exactly once, and only when something was actually running
-    // (same event grammar law as the autoPlay arm: no fabricated pauses).
+    // so the began edge is treated as a stop — pause() then drives the honest
+    // 'pause' exactly once through the timeControlStatus handler (S-mnative-
+    // 001), and only when something was actually running (same event grammar
+    // law as the autoPlay arm: no fabricated pauses).
     // .ended: stay paused. Auto-resuming would fire a 'play' the JS side never
     // asked for and would race the user's intent; the host screen decides.
     @objc private func handleAudioSessionInterruption(_ notification: Notification) {
@@ -657,6 +695,12 @@ class PhlixPlayerViewWrapper: UIView {
     }
 
     // React Native methods
+    // S-mnative-001 (finding mobile-native-001): neither command announces
+    // itself any more. play()/pause() flip timeControlStatus, and the KVO
+    // handler in observeValue is the sole 'play'/'pause' emitter — a play()
+    // against a dead or stalling player used to mint a 'play' frame JS
+    // believed, which is exactly how the reporter ended up posting
+    // paused:false against a failed load.
     @objc func play() {
         ensureAudioSession()
         player?.play()
@@ -665,12 +709,10 @@ class PhlixPlayerViewWrapper: UIView {
         if playbackRate != 1.0 {
             player?.rate = playbackRate
         }
-        onPlaybackEvent?(["event": "play"])
     }
 
     @objc func pause() {
         player?.pause()
-        onPlaybackEvent?(["event": "pause"])
     }
 
     @objc func seekTo(_ position: Double) {
@@ -754,6 +796,15 @@ class PhlixPlayerViewWrapper: UIView {
             playerItem?.removeObserver(self, forKeyPath: "status")
             playerItem?.removeObserver(self, forKeyPath: "isPlaybackBufferEmpty")
             playerItem?.removeObserver(self, forKeyPath: "isPlaybackLikelyToKeepUp")
+        }
+        // S-mnative-001: strip the edge observer loadVideo armed. cleanup()
+        // runs BOTH at the head of loadVideo (src switch) and inside
+        // teardown() (terminal release), so the outgoing player is never
+        // deallocated with a registered observer, and the release-pause below
+        // fires no 'pause' edge for a player this view is deliberately
+        // walking away from — the next load announces its own honest edges.
+        if player != nil {
+            player?.removeObserver(self, forKeyPath: "timeControlStatus")
         }
         NotificationCenter.default.removeObserver(self)
         player?.pause()

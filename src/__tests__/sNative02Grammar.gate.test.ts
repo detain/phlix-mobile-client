@@ -33,11 +33,12 @@
 //       seeks a live player on positive settles; the pre-fix plain stored
 //       props (`@objc var autoPlay: Bool = true` with no brace) cannot
 //       satisfy the anchors and convict RED;
-//   (4) iOS loadVideo — the autoplay src arm emits 'play'
-//       (`onPlaybackEvent?(["event": "play"])`) INSIDE the `if autoPlay {`
-//       gate, after player?.play() — one deliberate-start grammar across
-//       platforms. codeLines() strips comments first so prose can never
-//       satisfy a pin.
+//   (4) iOS loadVideo — S-mnative-001 RE-ANCHORED this leg (see the note
+//       below): the autoplay src arm starts the player WITHOUT minting an
+//       optimistic 'play'; the deliberate-edge emissions ride the
+//       timeControlStatus KVO handler armed in loadVideo (full battery:
+//       sMnative001PlayEdgeGrammar.gate.test.ts). codeLines() strips
+//       comments first so prose can never satisfy a pin.
 //
 // Device-QA note (disclosed INFO-2 of the same verdict): an Android
 // autoPlay=false settling DURING a buffering stall emits no 'pause' edge
@@ -54,6 +55,12 @@
 // Mutation self-proof: checking out the parent PhlixPlayerView.kt at the
 // tip (reverting legs 1+2 source shapes only) reddens exactly tests (1)
 // and (2) with (3)+(4) green; restoring goes green.
+//
+// S-mnative-001 (finding mobile-native-001) later re-anchored leg (4): the
+// timeControlStatus KVO handler, not the src arm, now owns the 'play' edge
+// — the AVPlayer "has no KVO edge" premise the original leg pinned was
+// false. The measured figures above describe the original S-native-02
+// landing.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -187,20 +194,34 @@ describe('PhlixPlayerView.swift — live prop re-application + autoplay \'play\'
     expect(apply).toMatch(/player\.pause\(\)/);
   });
 
-  it('(4) the loadVideo autoplay src arm emits the \'play\' edge after player?.play()', () => {
+  it('(4) the loadVideo src arm starts autoplay WITHOUT minting the edge; the KVO handler carries it (S-mnative-001 re-anchor)', () => {
     const body = codeLines(
       slice(src(), 'private func loadVideo()', 'override func observeValue', 'loadVideo'),
     );
-    // The src-settles-last autoplay arm must announce the start (JS
-    // isPlaying/store/notification/server-report all key off this edge).
+    // The src-settles-last autoplay arm still STARTS the player (JS
+    // isPlaying/store/notification/server-report all key off the edge —
+    // they just no longer get it minted before playback exists).
     const gateIdx = body.indexOf('if autoPlay {');
     expect(gateIdx).toBeGreaterThan(-1); // the gate exists...
     const playIdx = body.indexOf('player?.play()', gateIdx);
-    expect(playIdx).toBeGreaterThan(gateIdx); // ...it starts the player...
-    const emitIdx = body.indexOf('onPlaybackEvent?(["event": "play"])', gateIdx);
-    expect(emitIdx).toBeGreaterThan(playIdx); // ...and emits 'play' INSIDE the arm
-    // ...nothing above the arm emits 'play': a false edge when autoplay is
-    // off would break the one-grammar law.
-    expect(body.slice(0, gateIdx)).not.toContain('onPlaybackEvent?(["event": "play"])');
+    expect(playIdx).toBeGreaterThan(gateIdx); // ...and it starts the player...
+    // ...but mints no optimistic 'play': the pre-S-mnative-001 shape this
+    // leg used to pin (the emission inside the arm) is now the convicted
+    // defect — a failed load latched JS isPlaying=true against a dead
+    // player and the reporter posted paused:false forever. The whole
+    // loadVideo body is 'play'-emission-free.
+    expect(body).not.toContain('onPlaybackEvent?(["event": "play"])');
+    // The edge source is armed per load instead.
+    expect(body).toContain('addObserver(self, forKeyPath: "timeControlStatus"');
+    // And the handler that owns the honest edges lives in observeValue
+    // (fully pinned by sMnative001PlayEdgeGrammar.gate.test.ts).
+    const handler = slice(
+      codeLines(src()),
+      'keyPath == "timeControlStatus"',
+      'keyPath == "isPlaybackBufferEmpty"',
+      'timeControlStatus handler',
+    );
+    expect(handler).toContain('onPlaybackEvent?(["event": "play"])');
+    expect(handler).toContain('onPlaybackEvent?(["event": "pause"])');
   });
 });

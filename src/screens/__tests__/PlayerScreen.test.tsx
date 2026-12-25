@@ -373,6 +373,7 @@ const mockPlayerStore = (jest.requireMock('../../stores/usePlayerStore') as any)
   setAudioTracks: jest.Mock;
   isBuffering: boolean;
   setIsBuffering: jest.Mock;
+  setIsPlaying: jest.Mock;
   setCurrentAudioTrackId: jest.Mock;
 };
 const mockPlaybackManager = (jest.requireMock('../../api/PlaybackManager') as any)
@@ -1589,6 +1590,92 @@ describe('PlayerScreen — C17 resume reporting wiring', () => {
     expect(mockReporter.flush).toHaveBeenCalledWith(
       { mediaItemId: 'm-1', positionSeconds: 245, durationSeconds: 600, paused: false },
     );
+  });
+});
+
+// ── S-mnative-001 (finding mobile-native-001): the failed-load corrective edge ─
+// The iOS player used to mint an optimistic 'play' inside the loadVideo
+// autoplay arm, so a load that then FAILED left JS latched isPlaying=true —
+// every progress tick kept force-free posting paused:false against a dead
+// player and the server's resume row said "watching" forever. The cure (in
+// PhlixPlayerView.swift, shape-pinned by
+// src/__tests__/sMnative001PlayEdgeGrammar.gate.test.ts): 'play'/'pause'
+// ride the timeControlStatus KVO handler, and the failed-status arm emits
+// onError PLUS a corrective 'pause' frame. This harness drives exactly that
+// native sequence — play edge, then a failed load (onError + corrective
+// 'pause') — and pins the JS contract the corrective edge exists to serve:
+// the screen flips isPlaying false, force-reports paused:true (the resume
+// point), and NO later tick can post paused:false against the dead player.
+// Breaking the corrective emission on the native side or the 'pause' handler
+// wiring here reddens this suite.
+describe('PlayerScreen — S-mnative-001 failed-load corrective edge', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  const firePlaybackEvent = (h: { host: HookHost }, nativeEvent: Record<string, unknown>) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onPlaybackEvent as (e: unknown) => void)({ nativeEvent });
+  };
+  const fireError = (h: { host: HookHost }, error: string) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onError as (e: unknown) => void)({ nativeEvent: { error } });
+  };
+  const fireProgress = (h: { host: HookHost }, currentTime: number, duration: number) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onProgress as (e: unknown) => void)({
+      nativeEvent: { currentTime, duration },
+    });
+  };
+
+  it('a failed load flips isPlaying and force-reports paused:true — later ticks never post paused:false', async () => {
+    const h = await bootDirectPlay();
+
+    // The honest KVO 'play' edge latches the playing state.
+    firePlaybackEvent(h, { event: 'play', currentTime: 100, duration: 600 });
+    h.rerender(); // commit → isPlaying mirrors + currentPositionRef syncs
+    expect(mockPlayerStore.setIsPlaying).toHaveBeenLastCalledWith(true);
+    fireProgress(h, 120, 600);
+    expect(mockReporter.report).toHaveBeenLastCalledWith({
+      mediaItemId: 'm-1',
+      positionSeconds: 120,
+      durationSeconds: 600,
+      paused: false,
+    });
+
+    // The load dies: onError crosses, and the failed-status arm emits the
+    // corrective 'pause' alongside it (the sequence the Swift handler now
+    // produces).
+    mockReporter.report.mockClear();
+    fireError(h, 'The media could not be played');
+    firePlaybackEvent(h, { event: 'pause', currentTime: 120, duration: 600 });
+    h.rerender();
+
+    // Corrective paused:true force-report (the resume point, immediate).
+    expect(mockReporter.report).toHaveBeenCalledWith(
+      {
+        mediaItemId: 'm-1',
+        positionSeconds: 120,
+        durationSeconds: 600,
+        paused: true,
+      },
+      true,
+    );
+    expect(mockPlayerStore.setIsPlaying).toHaveBeenLastCalledWith(false);
+
+    // And the dead-player flood is what stays cured: any further tick (the
+    // periodic observer can outlive the failure by one beat) reports
+    // paused:true — never paused:false.
+    mockReporter.report.mockClear();
+    fireProgress(h, 121, 600);
+    h.rerender();
+    expect(mockReporter.report).toHaveBeenLastCalledWith({
+      mediaItemId: 'm-1',
+      positionSeconds: 121,
+      durationSeconds: 600,
+      paused: true,
+    });
   });
 });
 
