@@ -122,6 +122,18 @@ export const SYNCPLAY_HOST_UNPINNED_MESSAGE =
   'Phlix cannot tell which server your sign-in token was minted for, so it will not risk sending it anywhere. Sign out and back in, then try SyncPlay again.';
 
 /**
+ * S-mdata-008 (finding mobile-data-023): stable LOCAL code for a cleartext
+ * WS dial the user never confirmed. Same client-local channel as the host-pin
+ * pair above (never a wire value); carried by the typed
+ * `SyncPlayCleartextError` the resolver throws before any ws:// URL is
+ * returned.
+ */
+export const SYNCPLAY_CLEARNTEXT_REFUSED_CODE = 'SYNCPLAY_CLEARNTEXT_REFUSED';
+
+export const SYNCPLAY_CLEARNTEXT_REFUSED_MESSAGE =
+  'This server is only reachable over an unencrypted connection, so Phlix will not send your sign-in token there. Sign in over that connection once to allow it, or use HTTPS.';
+
+/**
  * Resolve the sentence the viewer should see for a `syncplay_error` frame.
  *
  * Precedence (doctrine): catalog hit for the code → server's English message

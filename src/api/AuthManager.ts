@@ -264,6 +264,14 @@ class AuthManager {
    * secret in cleartext. https:// bases pass through untouched. The `/api/v1`
    * prefix is stripped so the prompt names the server root and login,
    * register and refresh over the same server share ONE acceptance.
+   *
+   * S-mdata-008 (finding mobile-data-009) closes the census this docblock
+   * used to overstate: the profile PIN legs (`ProfileManager.setPin` /
+   * `verifyPin`) POST the PIN to the SAME server root and now run the SAME
+   * gate with the SAME root key — an acceptance minted at sign-in covers them
+   * without a second prompt, and a fresh process refuses them exactly like a
+   * fresh login. "Every credential POST rides the gate" is true repo-wide
+   * from this commit.
    */
   private async gateCleartextCredentials(subject: string): Promise<void> {
     const base = getApiBaseUrl();

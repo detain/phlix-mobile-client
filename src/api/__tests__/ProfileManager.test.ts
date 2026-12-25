@@ -13,7 +13,12 @@
 // path). These pins are the law: the exact path + body each leg puts on the
 // wire, and the named envelope key each leg unwraps.
 import { profileManager } from '../ProfileManager';
-import apiClient from '../client';
+import apiClient, { getApiBaseUrl } from '../client';
+import {
+  setCleartextConfirmer,
+  confirmCleartextCredentialTarget,
+  __resetCleartextConfirmForTests,
+} from '../../hub/HubAuthService';
 import type { Profile } from '../../types/profile';
 
 jest.mock('../client');
@@ -188,5 +193,96 @@ describe('ProfileManager (self-service /profiles lane)', () => {
       expect(url).not.toMatch(/^\/admin\//);
       expect(url).not.toMatch(/\/users\//);
     }
+  });
+
+  // ── S-mdata-008 (finding mobile-data-009): the PIN legs are credential
+  // POSTs and run the shared MOB-31 cleartext gate before the dispatch, keyed
+  // by the SAME server root AuthManager uses. These pins are the census
+  // closure: no PIN may ride http:// without the user's recorded acceptance.
+  describe('cleartext PIN gate (S-mdata-008)', () => {
+    beforeEach(() => {
+      __resetCleartextConfirmForTests();
+    });
+    afterEach(() => {
+      __resetCleartextConfirmForTests();
+    });
+
+    it('setPin on an http:// root consults the gate with the server root; a decline throws with ZERO POSTs', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => false);
+      setCleartextConfirmer(confirm);
+
+      await expect(profileManager.setPin('p1', '1234')).rejects.toThrow(/not encrypted/);
+
+      // Root, not the /api/v1 base — the same key the login leg accepts under.
+      expect(confirm).toHaveBeenCalledWith('http://lan.example');
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('verifyPin runs the same gate; a decline throws with ZERO POSTs', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => false);
+      setCleartextConfirmer(confirm);
+
+      await expect(profileManager.verifyPin('p1', '1234')).rejects.toThrow(
+        /Profile PIN cancelled/
+      );
+
+      expect(confirm).toHaveBeenCalledWith('http://lan.example');
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('one acceptance covers both PIN legs to the same root (no second prompt)', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => true);
+      setCleartextConfirmer(confirm);
+      mockedClient.post.mockResolvedValue({ message: 'ok' });
+
+      await profileManager.setPin('p1', '1234');
+      await profileManager.verifyPin('p1', '1234');
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(mockedClient.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('an acceptance recorded by ANY credential leg skips the PIN prompt (shared set)', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      // Simulate the sign-in leg having already cleared this root…
+      setCleartextConfirmer(async () => true);
+      await confirmCleartextCredentialTarget('http://lan.example', 'Sign-in', 'server');
+      // …then remove the prompt entirely: a gate that consults the set and
+      // HITS must still pass, while a miss would fail closed.
+      setCleartextConfirmer(null);
+      mockedClient.post.mockResolvedValue({ message: 'ok' });
+
+      await expect(profileManager.verifyPin('p1', '1234')).resolves.toBe(false);
+      expect(mockedClient.post).toHaveBeenCalledWith('/profiles/p1/pin/verify', {
+        pin: '1234',
+      });
+    });
+
+    it('FAILS CLOSED with no confirmer installed — no prompt, no cleartext PIN', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('http://lan.example/api/v1');
+      setCleartextConfirmer(null);
+
+      await expect(profileManager.setPin('p1', '1234')).rejects.toThrow(
+        /no cleartext confirmation prompt is installed/
+      );
+
+      expect(mockedClient.post).not.toHaveBeenCalled();
+    });
+
+    it('https roots never touch the confirmer (both PIN legs pass through)', async () => {
+      (getApiBaseUrl as jest.Mock).mockReturnValue('https://login.example/api/v1');
+      const confirm = jest.fn(async (_url: string) => false);
+      setCleartextConfirmer(confirm);
+      mockedClient.post.mockResolvedValue({ message: 'ok' });
+
+      await profileManager.setPin('p1', '1234');
+      await profileManager.verifyPin('p1', '1234');
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(mockedClient.post).toHaveBeenCalledTimes(2);
+    });
   });
 });

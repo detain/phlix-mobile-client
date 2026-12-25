@@ -64,7 +64,10 @@ import { createHubRelayTokenProvider } from '../hub/RelayTokenProvider';
 import { secureStorage } from '../services/SecureStorage';
 import { hostOf, isHttpsBase } from '../utils/serverHost';
 import { useConnectionSecurityStore } from '../stores/useConnectionSecurityStore';
+import { hasConfirmedCleartextTarget } from '../hub/HubAuthService';
 import {
+  SYNCPLAY_CLEARNTEXT_REFUSED_CODE,
+  SYNCPLAY_CLEARNTEXT_REFUSED_MESSAGE,
   SYNCPLAY_HOST_MISMATCH_CODE,
   SYNCPLAY_HOST_MISMATCH_MESSAGE,
   SYNCPLAY_HOST_UNPINNED_CODE,
@@ -201,6 +204,27 @@ export class SyncPlayHostPinError extends Error {
 }
 
 /**
+ * S-mdata-008 (finding mobile-data-023): a TYPED refusal of a CLEARNTEXT WS
+ * dial the user never confirmed. The direct/relay arms below used to treat
+ * `ws://` as a visibility-only concern (M-MOBILE-51's reporting seam) while
+ * the offer carried a bearer credential — the same credential class the
+ * MOB-31 POST gate refuses unconfirmed. The socket lane REFUSES rather than
+ * prompts: a reconnect ladder that prompted would spam modals, so it reads
+ * the per-process acceptance set {@link hasConfirmedCleartextTarget} the POST
+ * legs write, and throws this before any ws:// endpoint is returned. Same
+ * typed-throw channel as {@link SyncPlayHostPinError}.
+ */
+export class SyncPlayCleartextError extends Error {
+  readonly refusalCode: string;
+
+  constructor(refusalCode: string, message: string) {
+    super(message);
+    this.name = 'SyncPlayCleartextError';
+    this.refusalCode = refusalCode;
+  }
+}
+
+/**
  * Resolve the SyncPlay WS endpoint for the current connection mode.
  *
  * Returns `null` when the lane is not usable (no server root, no stored
@@ -251,6 +275,19 @@ export async function resolveSyncPlayWsEndpoint(source: SyncPlayWsSource): Promi
     }
     // S237 law: bearer subprotocol carrier, never a query token.
     const relayUrl = buildHubRelayUrl(hubUrl, activeServerId);
+    // S-mdata-008 (finding mobile-data-023): a ws:// relay dial carries the
+    // minted relay token in its bearer offer, so it is a cleartext credential
+    // leg like any other — REFUSED unless this exact hub origin sits in the
+    // per-process acceptance set the MOB-31 POST gate writes (the mint above
+    // runs that gate on every fresh provider; this check also covers a cached
+    // provider whose acceptance was revoked by a process reset). wss:// relay
+    // URLs skip it entirely.
+    if (relayUrl.startsWith('ws://') && !hasConfirmedCleartextTarget(hubUrl)) {
+      throw new SyncPlayCleartextError(
+        SYNCPLAY_CLEARNTEXT_REFUSED_CODE,
+        SYNCPLAY_CLEARNTEXT_REFUSED_MESSAGE
+      );
+    }
     // M-MOBILE-51: the relay branch rides the same cleartext visibility law
     // as the direct return below.
     useConnectionSecurityStore.getState().mark('syncplayWs', relayUrl);
@@ -296,6 +333,23 @@ export async function resolveSyncPlayWsEndpoint(source: SyncPlayWsSource): Promi
   // carrier, never a query token — same offer shape the relay lane above and
   // `hubRelay.ts connectHubRelaySocket()` already ship.
   const url = buildDirectSyncPlayWsUrl(source.effectiveServerUrl);
+  // S-mdata-008 (finding mobile-data-023): the M-MOBILE-51 mark below is a
+  // REPORTING seam, and reporting alone no longer carries a ws:// dial whose
+  // offer holds the vault JWT — that is the same cleartext credential class
+  // the MOB-31 POST gate refuses. Consult the per-process acceptance set
+  // BEFORE returning: an `http://` server root the user already confirmed for
+  // a credential POST (sign-in, PIN leg) dials on; an unconfirmed one throws
+  // a typed refusal here, and the socket is never offered the JWT. wss://
+  // roots skip the check entirely (https paths untouched).
+  if (url.startsWith('ws://')) {
+    const serverRoot = source.effectiveServerUrl.replace(/\/+$/, '');
+    if (!hasConfirmedCleartextTarget(serverRoot)) {
+      throw new SyncPlayCleartextError(
+        SYNCPLAY_CLEARNTEXT_REFUSED_CODE,
+        SYNCPLAY_CLEARNTEXT_REFUSED_MESSAGE
+      );
+    }
+  }
   // M-MOBILE-51 (review mobile__secnet m3): the scheme here is purely
   // baseUrl-derived (m1/m2) — when it lands on plain `ws://`, the bearer JWT
   // is on-path readable, and the user deserves the visible signal. Reporting

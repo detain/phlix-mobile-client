@@ -442,6 +442,20 @@ export function __resetCleartextConfirmForTests(): void {
 }
 
 /**
+ * Read-only peek at the per-process cleartext acceptance set (S-mdata-008,
+ * finding mobile-data-023): true when `target` is a cleartext root the user
+ * confirmed through {@link confirmCleartextCredentialTarget} earlier in this
+ * process. The SyncPlay WS resolver consults this before returning any ws://
+ * URL — the socket lane REFUSES unconfirmed cleartext rather than prompting
+ * (a reconnect ladder must never spam modals), so the set is the only thing
+ * it shares with the POST legs. Exact-key membership, no normalization: the
+ * set stores the string each lane passed to the gate.
+ */
+export function hasConfirmedCleartextTarget(target: string): boolean {
+  return confirmedCleartextTargets.has(target);
+}
+
+/**
  * The shared MOB-31 gate body, one law for both lanes (S-data-25).
  * `target` is the normalized URL the credential leg is about to dial;
  * `subject` names the operation in the error ('Sign-in', 'Token refresh', …)

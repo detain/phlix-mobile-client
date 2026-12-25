@@ -74,6 +74,7 @@ import { wireMsToSeconds, wirePlaybackState } from './wireUnits';
 import {
   resolveSyncPlayWsEndpoint,
   SyncPlayHostPinError,
+  SyncPlayCleartextError,
   type SyncPlayWsEndpoint,
 } from './wsEndpoint';
 import { hashGroupPassword } from './sha256';
@@ -1234,7 +1235,7 @@ export class SyncPlayService {
       useHubStore.getState();
 
     let endpoint: SyncPlayWsEndpoint | null = null;
-    let hostPinError: SyncPlayHostPinError | null = null;
+    let typedRefusal: SyncPlayHostPinError | SyncPlayCleartextError | null = null;
     try {
       endpoint = await resolveSyncPlayWsEndpoint({
         connectionMode,
@@ -1244,21 +1245,26 @@ export class SyncPlayService {
         getHubAccessToken: () => useHubStore.getState().session?.accessToken ?? null,
       });
     } catch (error) {
-      if (error instanceof SyncPlayHostPinError) {
-        hostPinError = error;
+      if (
+        error instanceof SyncPlayHostPinError ||
+        error instanceof SyncPlayCleartextError
+      ) {
+        typedRefusal = error;
       }
       console.error('SyncPlay: endpoint resolution failed', error);
     }
     if (generation !== this.connectionGeneration) {
       return; // superseded by disconnect()/a newer connect()
     }
-    if (hostPinError) {
+    if (typedRefusal) {
       // The minted-host pin blocked a credential ride (review
-      // mobile__exploiter M2). That is not a quiet "nothing to dial" — the
+      // mobile__exploiter M2), or the S-mdata-008 cleartext gate refused to
+      // hand the bearer JWT to an unconfirmed ws:// target (finding
+      // mobile-data-023). Neither is a quiet "nothing to dial" — the
       // viewer is told, through the SAME onError → Alert rail every other
       // SyncPlay failure uses (estate fail-loud law: no silent drops), and
       // the socket is never constructed.
-      this.events.onError?.(hostPinError.refusalCode, hostPinError.message);
+      this.events.onError?.(typedRefusal.refusalCode, typedRefusal.message);
       this.setConnectionState('error');
       return;
     }

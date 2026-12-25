@@ -6,7 +6,8 @@
  */
 
 // src/api/ProfileManager.ts
-import apiClient from './client';
+import apiClient, { getApiBaseUrl } from './client';
+import { confirmCleartextCredentialTarget } from '../hub/HubAuthService';
 import type {
   Profile,
   CreateProfileInput,
@@ -57,6 +58,23 @@ export interface SwitchProfileResponse {
  * on-device courtesy.
  */
 class ProfileManager {
+  /**
+   * S-mdata-008 (finding mobile-data-009): the PIN legs POST a credential —
+   * `setPin` ships a NEW PIN and `verifyPin` ships the live one — and until
+   * now both dialed an `http://` base with zero gate, the residue the
+   * AuthManager census comment named. Run the SAME shared MOB-31 gate the
+   * login/register/refresh legs run, keyed by the SAME server root (the
+   * `/api/v1` prefix stripped exactly as AuthManager.gateCleartextCredentials
+   * strips it) under a 'Profile PIN' subject, so a root the user already
+   * cleared for sign-in is not re-prompted here and a refusal throws with
+   * ZERO POSTs. https:// bases return from the gate untouched.
+   */
+  private async gateCleartextPin(subject: string): Promise<void> {
+    const base = getApiBaseUrl();
+    const root = typeof base === 'string' ? base.replace(/\/api\/v1\/?$/, '') : '';
+    await confirmCleartextCredentialTarget(root, subject, 'server');
+  }
+
   // GET /api/v1/profiles → { profiles } (the caller's own)
   async listProfiles(): Promise<Profile[]> {
     const res = await apiClient.get<{ profiles: Profile[] }>('/profiles');
@@ -91,7 +109,10 @@ class ProfileManager {
   }
 
   // POST /api/v1/profiles/{profileId}/pin → { message } (4/6-digit numeric PIN)
+  // S-mdata-008: the PIN is a credential — gate the cleartext root BEFORE the
+  // POST (a decline/no-confirmer throws with zero POSTs).
   async setPin(id: string, pin: string): Promise<void> {
+    await this.gateCleartextPin('Profile PIN');
     await apiClient.post<{ message: string }>(`/profiles/${encodeURIComponent(id)}/pin`, { pin });
   }
 
@@ -104,7 +125,10 @@ class ProfileManager {
   // (server-side check; the route THROWS on 403 profile.pin_mismatch, 409
   // profile.no_pin and 429 rate-limit — the store surfaces those verbatim via
   // apiErrorMessage). Returns the server's verified flag, never a guess.
+  // S-mdata-008: same cleartext gate as setPin, same 'Profile PIN' subject —
+  // one acceptance covers both legs to the same root.
   async verifyPin(id: string, pin: string): Promise<boolean> {
+    await this.gateCleartextPin('Profile PIN');
     const res = await apiClient.post<{ verified: boolean }>(
       `/profiles/${encodeURIComponent(id)}/pin/verify`,
       { pin }

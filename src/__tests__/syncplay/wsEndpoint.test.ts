@@ -25,6 +25,12 @@
  *   refuses to mint while no identity is bound — sign-out / account switch
  *   evicts every provider, so user B never dials :8804 with A's token
  *   (S-data-12 / phlix-mobile-data-002).
+ * - S-mdata-008 (finding mobile-data-023): a ws:// return on EITHER arm
+ *   carries a bearer credential in its subprotocol offer, so the resolver
+ *   consults the shared MOB-31 per-process acceptance set BEFORE returning —
+ *   an unconfirmed cleartext root throws a typed SyncPlayCleartextError and
+ *   no endpoint (hence no socket, no JWT) is ever handed to the caller. The
+ *   socket lane refuses rather than prompts; wss:// returns are untouched.
  */
 
 import Config from 'react-native-config';
@@ -35,6 +41,7 @@ import {
   wsScheme,
   SYNCPLAY_WS_DEFAULT_PORT,
   SyncPlayHostPinError,
+  SyncPlayCleartextError,
   __resetRelayTokenProvidersForTests,
   setHubRelayIdentity,
   type SyncPlayWsSource,
@@ -42,6 +49,13 @@ import {
 import { secureStorage } from '../../services/SecureStorage';
 import { createHubRelayTokenProvider } from '../../hub/RelayTokenProvider';
 import {
+  confirmCleartextCredentialTarget,
+  setCleartextConfirmer,
+  __resetCleartextConfirmForTests,
+} from '../../hub/HubAuthService';
+import {
+  SYNCPLAY_CLEARNTEXT_REFUSED_CODE,
+  SYNCPLAY_CLEARNTEXT_REFUSED_MESSAGE,
   SYNCPLAY_HOST_MISMATCH_CODE,
   SYNCPLAY_HOST_MISMATCH_MESSAGE,
   SYNCPLAY_HOST_UNPINNED_CODE,
@@ -140,6 +154,7 @@ describe('resolveSyncPlayWsEndpoint', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     __resetRelayTokenProvidersForTests();
+    __resetCleartextConfirmForTests();
     setHubRelayIdentity('user-A');
   });
 
@@ -344,5 +359,123 @@ describe('resolveSyncPlayWsEndpoint', () => {
       protocols: ['bearer', 'relay-token-for-user-B'],
     });
     expect(second!.protocols).not.toContain('relay-token-for-user-A');
+  });
+});
+
+// ── S-mdata-008 (finding mobile-data-023): the ws:// cleartext gate ─────────
+// Both arms return a bearer-subprotocol offer carrying a credential (the
+// vault JWT on direct, the minted relay token on relay). M-MOBILE-51's mark()
+// only made a ws:// dial VISIBLE; this law makes an UNCONFIRMED ws:// dial
+// REFUSED — the resolver consults the shared MOB-31 per-process acceptance set
+// the POST legs write, and throws a typed SyncPlayCleartextError before any
+// endpoint (and therefore any credential) reaches the caller. wss:// returns
+// never consult it; an acceptance-set hit dials without a prompt.
+describe('resolveSyncPlayWsEndpoint — cleartext ws:// gate', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __resetRelayTokenProvidersForTests();
+    __resetCleartextConfirmForTests();
+    setHubRelayIdentity('user-A');
+  });
+  afterEach(() => {
+    __resetCleartextConfirmForTests();
+  });
+
+  it('direct: an UNCONFIRMED http:// root throws before the JWT is returned', async () => {
+    mockSecureStorage.getAccessToken.mockResolvedValue('vault-jwt');
+    // Host pin passes (minted host == dial host) so the ONLY thing that can
+    // stop this dial is the cleartext gate.
+    mockSecureStorage.getIssuedHost.mockResolvedValue('192.168.1.100');
+
+    const attempt = resolveSyncPlayWsEndpoint(
+      directSource({ effectiveServerUrl: 'http://192.168.1.100:32400' })
+    );
+
+    await expect(attempt).rejects.toBeInstanceOf(SyncPlayCleartextError);
+    await expect(
+      resolveSyncPlayWsEndpoint(directSource({ effectiveServerUrl: 'http://192.168.1.100:32400' }))
+    ).rejects.toMatchObject({
+      refusalCode: SYNCPLAY_CLEARNTEXT_REFUSED_CODE,
+      message: SYNCPLAY_CLEARNTEXT_REFUSED_MESSAGE,
+    });
+  });
+
+  it('direct: an acceptance-set hit dials ws:// with NO prompt installed', async () => {
+    mockSecureStorage.getAccessToken.mockResolvedValue('vault-jwt');
+    mockSecureStorage.getIssuedHost.mockResolvedValue('192.168.1.100');
+    // A credential POST earlier in the process cleared this exact root…
+    setCleartextConfirmer(async () => true);
+    await confirmCleartextCredentialTarget('http://192.168.1.100:32400', 'Sign-in', 'server');
+    // …then remove the prompt entirely: the gate reads the set, hits, and
+    // returns without ever touching a confirmer.
+    setCleartextConfirmer(null);
+
+    const endpoint = await resolveSyncPlayWsEndpoint(
+      directSource({ effectiveServerUrl: 'http://192.168.1.100:32400' })
+    );
+
+    expect(endpoint).toEqual({
+      url: 'ws://192.168.1.100:8097/api/v1/syncplay/ws',
+      protocols: ['bearer', 'vault-jwt'],
+    });
+  });
+
+  it('direct: a wss:// root is untouched — no set read, no prompt needed', async () => {
+    mockSecureStorage.getAccessToken.mockResolvedValue('vault-jwt');
+    mockSecureStorage.getIssuedHost.mockResolvedValue('192.168.1.100');
+    // No confirmer, nothing in the set — https must still dial.
+    setCleartextConfirmer(null);
+
+    const endpoint = await resolveSyncPlayWsEndpoint(
+      directSource({ effectiveServerUrl: 'https://192.168.1.100:32400' })
+    );
+
+    expect(endpoint).toEqual({
+      url: 'wss://192.168.1.100:8097/api/v1/syncplay/ws',
+      protocols: ['bearer', 'vault-jwt'],
+    });
+  });
+
+  it('relay: an UNCONFIRMED http:// hub throws before the relay token is returned', async () => {
+    mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
+
+    const attempt = resolveSyncPlayWsEndpoint(
+      relaySource({ hubUrl: 'http://hub.example.com' })
+    );
+
+    await expect(attempt).rejects.toBeInstanceOf(SyncPlayCleartextError);
+    await expect(
+      resolveSyncPlayWsEndpoint(relaySource({ hubUrl: 'http://hub.example.com' }))
+    ).rejects.toMatchObject({ refusalCode: SYNCPLAY_CLEARNTEXT_REFUSED_CODE });
+  });
+
+  it('relay: an acceptance-set hit dials ws:// with NO prompt installed', async () => {
+    mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
+    setCleartextConfirmer(async () => true);
+    await confirmCleartextCredentialTarget('http://hub.example.com', 'Sign-in', 'hub');
+    setCleartextConfirmer(null);
+
+    const endpoint = await resolveSyncPlayWsEndpoint(
+      relaySource({ hubUrl: 'http://hub.example.com' })
+    );
+
+    expect(endpoint).toEqual({
+      url: 'ws://hub.example.com:8804/syncplay/srv-9',
+      protocols: ['bearer', 'relay-token-1'],
+    });
+  });
+
+  it('relay: a wss:// hub is untouched by the gate', async () => {
+    mockCreateProvider.mockImplementation(() => async () => 'relay-token-1');
+    setCleartextConfirmer(null);
+
+    const endpoint = await resolveSyncPlayWsEndpoint(
+      relaySource({ hubUrl: 'https://hub.example.com' })
+    );
+
+    expect(endpoint).toEqual({
+      url: 'wss://hub.example.com:8804/syncplay/srv-9',
+      protocols: ['bearer', 'relay-token-1'],
+    });
   });
 });
