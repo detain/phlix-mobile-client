@@ -59,7 +59,7 @@
  */
 
 import Config from 'react-native-config';
-import { buildHubRelayUrl } from './hubRelay';
+import { buildHubRelayUrl, sweepHubRelayIdentity } from './hubRelay';
 import { createHubRelayTokenProvider } from '../hub/RelayTokenProvider';
 import { secureStorage } from '../services/SecureStorage';
 import { hostOf, isHttpsBase } from '../utils/serverHost';
@@ -192,6 +192,15 @@ let hubUserIdentity: string | null = null;
  * user B signing into the same (hub, server) must never be served user A's
  * unexpired token. Same-value calls are a no-op, so a token rotation inside
  * one session never drops the cache.
+ *
+ * S-mdata-027 (finding mobile-data-015): a CHANGE now sweeps BOTH halves of
+ * the relay identity — the provider cache AND the live pending-command
+ * socket ({@link sweepHubRelayIdentity}). Evicting only the cache left the
+ * already-open socket authenticated with the leaving account's bearer, so a
+ * hub-user swap on the same (hub, server) kept delivering user A's commands
+ * on user B's session until something else happened to close the lane. The
+ * consumer re-opens with the new identity's config on the store write that
+ * follows every identity move.
  */
 export function setHubRelayIdentity(userId: string | null): void {
   if (userId === hubUserIdentity) {
@@ -199,6 +208,7 @@ export function setHubRelayIdentity(userId: string | null): void {
   }
   hubUserIdentity = userId;
   relayTokenProviders.clear();
+  sweepHubRelayIdentity(userId);
 }
 
 /**

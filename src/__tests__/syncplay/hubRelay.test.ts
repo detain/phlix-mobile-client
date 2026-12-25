@@ -24,6 +24,7 @@ import {
   getHubRelaySocket,
   handleHubRelayBackground,
   handleHubRelayForeground,
+  sweepHubRelayIdentity,
   HUB_SYNC_PLAY_PORT,
   hubRelayPort,
   PENDING_COMMAND_MAX_AGE_SECONDS,
@@ -312,6 +313,7 @@ describe('openHubRelayConnection', () => {
   const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
     serverId: 'srv-1',
     hubBaseUrl: 'http://127.0.0.1:8800',
+    hubUserId: 'user-A',
     tokenProvider: () => 'relay-token-1',
     onPendingCommand: jest.fn(),
     ...over,
@@ -657,6 +659,7 @@ describe('closeHubRelayConnection', () => {
     openHubRelayConnection({
       serverId: 'srv-1',
       hubBaseUrl: 'http://127.0.0.1:8800',
+      hubUserId: 'user-A',
       tokenProvider: () => 'relay-token-1',
       onPendingCommand: jest.fn(),
     });
@@ -672,6 +675,7 @@ describe('closeHubRelayConnection', () => {
       openHubRelayConnection({
         serverId: 'srv-1',
         hubBaseUrl: 'http://127.0.0.1:8800',
+        hubUserId: 'user-A',
         tokenProvider: () => 'relay-token-1',
         onPendingCommand: jest.fn(),
       });
@@ -688,6 +692,7 @@ describe('openHubRelayConnection — rebinding identity (review mobile__secnet m
   const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
     serverId: 'srv-1',
     hubBaseUrl: 'http://127.0.0.1:8800',
+    hubUserId: 'user-A',
     tokenProvider: () => 'relay-token-1',
     onPendingCommand: jest.fn(),
     ...over,
@@ -715,6 +720,78 @@ describe('openHubRelayConnection — rebinding identity (review mobile__secnet m
     openHubRelayConnection(config());
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
+
+  // S-mdata-027 (finding mobile-data-015): the guard's third identity leg.
+  // The pair (serverId, hubBaseUrl) cannot see a hub-USER swap, but the
+  // bearer on this socket authenticates exactly one hub account — keeping
+  // the old socket across user A→B delivers the new session's commands on
+  // the previous account's credential.
+  it('the SAME serverId + hubBaseUrl with a changed hubUserId re-dials (old early-return kept A\'s socket for B)', () => {
+    openHubRelayConnection(config());
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    const providerB = jest.fn(() => 'relay-token-B');
+    openHubRelayConnection(config({ hubUserId: 'user-B', tokenProvider: providerB }));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    // The superseded socket was retired, not leaked:
+    expect(FakeWebSocket.instances[0].closed).toBe(true);
+    expect(FakeWebSocket.instances[0].onclose).toBeNull(); // detached before close
+    // The new dial carries the NEW identity's bearer, not A's cached token.
+    expect(FakeWebSocket.instances[1].protocols).toEqual(['bearer', 'relay-token-B']);
+    expect(providerB).toHaveBeenCalledTimes(1);
+  });
+
+  it('same triple including hubUserId on an open socket stays idempotent (rotation must not re-dial)', () => {
+    openHubRelayConnection(config());
+    openHubRelayConnection(config());
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+});
+
+// S-mdata-027 (finding mobile-data-015): the live-socket half of the identity
+// sweep setHubRelayIdentity now performs (cache eviction alone left the old
+// account's socket alive). The boundUserId argument is the identity the lane
+// is MOVING TO — hubStore binds the store first (which re-dials through the
+// consumer), so a lane already carrying the new user must survive the sweep.
+describe('sweepHubRelayIdentity (S-mdata-027)', () => {
+  const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
+    serverId: 'srv-1',
+    hubBaseUrl: 'http://127.0.0.1:8800',
+    hubUserId: 'user-A',
+    tokenProvider: () => 'relay-token-1',
+    onPendingCommand: jest.fn(),
+    ...over,
+  });
+
+  it('retires a lane bound to the leaving identity and cancels its dial intent', () => {
+    openHubRelayConnection(config());
+    const ws = socket();
+    sweepHubRelayIdentity('user-B');
+    expect(ws.closed).toBe(true);
+    expect(getHubRelaySocket()).toBeNull();
+    // Intent cancelled like a sign-out: the retired lane must not re-dial.
+    jest.useFakeTimers();
+    try {
+      jest.advanceTimersByTime(60000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('leaves a lane already re-bound to the incoming identity alone', () => {
+    openHubRelayConnection(config({ hubUserId: 'user-B' }));
+    const ws = socket();
+    sweepHubRelayIdentity('user-B'); // the store write already re-dialed for B
+    expect(ws.closed).toBe(false);
+    expect(getHubRelaySocket()).toBe(ws);
+  });
+
+  it('is a no-op on a dark lane (nothing opened, nothing thrown)', () => {
+    sweepHubRelayIdentity('user-B');
+    expect(getHubRelaySocket()).toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
 });
 
 // ── S-data-16 (phlix-mobile-data-017): full four-handler teardown ─────────────
@@ -730,6 +807,7 @@ describe('S-data-16 — retired sockets mutate nothing', () => {
   const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
     serverId: 'srv-1',
     hubBaseUrl: 'http://127.0.0.1:8800',
+    hubUserId: 'user-A',
     tokenProvider: () => 'relay-token-1',
     onPendingCommand: jest.fn(),
     ...over,
@@ -841,6 +919,7 @@ describe('MW-122 — relay liveness watchdog', () => {
   const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
     serverId: 'srv-1',
     hubBaseUrl: 'http://127.0.0.1:8800',
+    hubUserId: 'user-A',
     tokenProvider: () => 'relay-token-1',
     onPendingCommand: jest.fn(),
     ...over,
@@ -926,6 +1005,7 @@ describe('MW-122 — OS lifecycle on the relay lane', () => {
   const config = (over: Partial<Parameters<typeof openHubRelayConnection>[0]> = {}) => ({
     serverId: 'srv-1',
     hubBaseUrl: 'http://127.0.0.1:8800',
+    hubUserId: 'user-A',
     tokenProvider: () => 'relay-token-1',
     onPendingCommand: jest.fn(),
     ...over,

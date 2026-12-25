@@ -132,6 +132,14 @@ export function startHubRelayConsumer(options: HubRelayConsumerOptions): void {
     openHubRelayConnection({
       serverId: activeServerId,
       hubBaseUrl: hubUrl,
+      // S-mdata-027 (finding mobile-data-015): the hub account this dial is
+      // bound to, alongside the server it is bound to. The relay bearer the
+      // provider above mints authenticates exactly one hub user, so the
+      // rebind guard needs the user to tell a same-(server, hub) account
+      // swap from an idempotent re-bind. A swap re-dials below: the store
+      // write that moves the user also moves `session`, so this subscription
+      // re-runs syncSocket with the new identity's provider.
+      hubUserId: session.userId,
       tokenProvider,
       onPendingCommand: (command) => {
         useSyncplayStore.getState().applyPendingPlayMedia(command);

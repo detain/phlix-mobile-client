@@ -56,6 +56,7 @@ import {
 } from '../../syncplay/wsEndpoint';
 import { secureStorage } from '../../services/SecureStorage';
 import { createHubRelayTokenProvider } from '../../hub/RelayTokenProvider';
+import * as hubRelayModule from '../../syncplay/hubRelay';
 import {
   confirmCleartextCredentialTarget,
   setCleartextConfirmer,
@@ -367,6 +368,34 @@ describe('resolveSyncPlayWsEndpoint', () => {
       protocols: ['bearer', 'relay-token-for-user-B'],
     });
     expect(second!.protocols).not.toContain('relay-token-for-user-A');
+  });
+
+  // S-mdata-027 (finding mobile-data-015): the sweep is BOTH halves now —
+  // evicting only the provider cache left the live pending-command socket
+  // authenticated with the leaving account's bearer. The cache law is pinned
+  // above; this pins the socket-sweep wiring (the sweep's own semantics are
+  // pinned in hubRelay.test.ts).
+  it('relay: an identity CHANGE sweeps the live socket alongside the cache; same-value calls do not', () => {
+    // beforeEach bound 'user-A'; the spy must not miss the change it guards.
+    const sweepSpy = jest
+      .spyOn(hubRelayModule, 'sweepHubRelayIdentity')
+      .mockImplementation(() => undefined);
+    try {
+      setHubRelayIdentity('user-A'); // same-value: no cache drop, no socket sweep
+      expect(sweepSpy).not.toHaveBeenCalled();
+
+      setHubRelayIdentity('user-B'); // a change sweeps BOTH halves
+      expect(sweepSpy).toHaveBeenCalledTimes(1);
+      expect(sweepSpy).toHaveBeenCalledWith('user-B');
+      expect(__relayTokenProviderCountForTests()).toBe(0);
+
+      setHubRelayIdentity(null); // sign-out sweeps too
+      expect(sweepSpy).toHaveBeenCalledTimes(2);
+      expect(sweepSpy).toHaveBeenCalledWith(null);
+    } finally {
+      sweepSpy.mockRestore();
+      setHubRelayIdentity('user-A'); // leave the module as beforeEach found it
+    }
   });
 });
 

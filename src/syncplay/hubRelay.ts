@@ -120,6 +120,15 @@ export interface HubRelayConfig {
    * 8804 regardless of this origin's own port.
    */
   hubBaseUrl: string;
+  /**
+   * S-mdata-027 (finding mobile-data-015): the hub USER this dial is bound
+   * to. The socket authenticates with a bearer minted for exactly one hub
+   * account, so the rebind guard compares this alongside serverId and
+   * hubBaseUrl — a hub-user swap must never keep a socket authenticated with
+   * the previous account's bearer. Mirrors the ratified provider-cache key
+   * `hubUrl|activeServerId|hubUserId` (wsEndpoint).
+   */
+  hubUserId: string;
   /** Called once per delivered `pending_command` / `play_media` frame. */
   onPendingCommand: (command: PendingPlayMediaCommand) => void;
   /** Optional lifecycle visibility (e.g. a "connected to hub" indicator). */
@@ -393,10 +402,18 @@ export function openHubRelayConnection(config: HubRelayConfig): void {
   // somewhere else) return the stale socket dialed at the OLD hub: frames
   // would keep flowing to the retired endpoint and the new one would never
   // be dialed.
+  // S-mdata-027 (finding mobile-data-015): the pair was still not the whole
+  // identity — the bearer on this socket authenticates ONE hub user. A
+  // hub-user swap on the same (serverId, hubBaseUrl) used to early-return
+  // the old socket, so the new account's commands streamed into a lane
+  // authenticated with the previous account's token. Identity is the TRIPLE
+  // (serverId, hubBaseUrl, hubUserId) — the ratified shape of wsEndpoint's
+  // `hubUrl|activeServerId|hubUserId` provider-cache key.
   if (
     hubWs &&
     hubConfig?.serverId === config.serverId &&
-    hubConfig?.hubBaseUrl === config.hubBaseUrl
+    hubConfig?.hubBaseUrl === config.hubBaseUrl &&
+    hubConfig?.hubUserId === config.hubUserId
   ) {
     return;
   }
@@ -632,6 +649,33 @@ export function closeHubRelayConnection(): void {
   hubReconnectAttempts = 0;
   hubConfig = null;
   setStatus('closed');
+}
+
+/**
+ * S-mdata-027 (finding mobile-data-015): the live-socket half of a hub-identity
+ * sweep. `wsEndpoint.setHubRelayIdentity` evicts the provider CACHE on every
+ * identity move; this retires the SOCKET that cache fed — a bearer minted for
+ * user A must not stay live across A→B. It cancels the dial intent exactly the
+ * way a sign-out does (the generation bump strands any leg parked mid
+ * token-mint; the full four-handler detach means the retired pipe can mutate
+ * nothing); the consumer re-opens with the new identity's config.
+ *
+ * `boundUserId` is the identity the lane is MOVING TO. hubStore binds the
+ * store first — which re-dials this socket through the consumer — and pushes
+ * the identity here second, so a lane already carrying the new user's config
+ * must be left alone: closing it would silence a correct socket that nothing
+ * re-opens. A dark lane is a no-op, so the sweep rides every identity call
+ * site (sign-out, sign-in, refresh, cold-start hydration) without a
+ * same-user token rotation churning a healthy socket.
+ */
+export function sweepHubRelayIdentity(boundUserId: string | null): void {
+  if (hubConfig !== null && hubConfig.hubUserId === boundUserId) {
+    return; // already re-bound to the incoming identity — not the leaving one's socket
+  }
+  if (hubWs === null && hubConfig === null && hubReconnectTimer === null) {
+    return; // lane never opened (or already swept) — nothing to retire
+  }
+  closeHubRelayConnection();
 }
 
 /**
