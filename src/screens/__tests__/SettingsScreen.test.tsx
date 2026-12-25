@@ -18,12 +18,14 @@
 //     the vault's answer (a refused or throwing arm never sticks the switch);
 //     on mount the marker slot outranks a lying mirror (M-MOBILE-33) while an
 //     unreadable vault leaves the mirror untouched (fail-safe catch);
-//   HUB SIGN-IN — empty fields refuse without touching the store; success
-//     hands (url, username, password) verbatim, closes the sheet and wipes
-//     the password; failure keeps the sheet open and speaks only through the
-//     quarantined apiErrorMessage lane; the keyboard 'Go' obeys the SAME
-//     in-flight gate as the button (ui-028); Cancel is the one shared close
-//     path that clears error + prefills (ui-058);
+//   HUB SIGN-IN — S-mui-024 (finding mobile-ui-031): the form (its three
+//     fields, the ui-028 keyboard gate, the ui-058 close path, the empty-
+//     field refusal and the quarantined error lane) moved into
+//     src/components/settings/HubSignInModal.tsx — its behavioral suite lives
+//     in that component's __tests__. What stays pinned HERE is the visibility
+//     door: the sheet is mounted ONLY while the screen says so, and the
+//     screen tree carries no hub field any more (the keystroke re-render the
+//     finding named is structurally impossible now).
 //   LOGOUT — account and hub sign-outs are confirm-gated dialogs: the Cancel
 //     arm carries no handler at all, and only the destructive arm awaits
 //     logout() / signOutOfHub().
@@ -236,9 +238,16 @@ jest.mock('../../components/ServerSwitcher', () => ({
   __esModule: true,
   default: () => null,
 }));
+// S-mui-024: the sheet is a mount door here — its internals are the
+// component's own suite's business.
+jest.mock('../../components/settings/HubSignInModal', () => ({
+  __esModule: true,
+  default: () => null,
+}));
 
 import { Alert } from 'react-native';
 import SettingsScreen from '../SettingsScreen';
+import HubSignInModal from '../../components/settings/HubSignInModal';
 
 // ── tree helpers (same vocabulary as SettingsScreen.defaultQuality.test.tsx) ──
 type El = { type: unknown; props: Record<string, unknown> };
@@ -289,30 +298,6 @@ const press = (el: El): void => {
   (el.props.onPress as () => void)();
 };
 
-/** The hub sign-in Modal (children ALWAYS in the element tree — unguarded),
- *  identified by its visible+onRequestClose contract plus the Password field. */
-function hubModal(tree: unknown): El {
-  const el = findEl(
-    tree,
-    (n) =>
-      typeof n.props.visible === 'boolean' &&
-      typeof n.props.onRequestClose === 'function' &&
-      !!findEl(n.props.children, (c) => c.props.placeholder === 'Password')
-  );
-  if (!el) throw new Error('hub sign-in Modal missing from SettingsScreen tree');
-  return el;
-}
-
-function findField(tree: unknown, placeholder: string): El {
-  const el = findEl(tree, (n) => n.props.placeholder === placeholder);
-  if (!el) throw new Error(`field "${placeholder}" missing from SettingsScreen tree`);
-  return el;
-}
-
-const typeInto = (field: El, value: string): void => {
-  (field.props.onChangeText as (v: string) => void)(value);
-};
-
 /** The row's Switch for a given direct label (the ONLY switch whose sibling
  *  label is the row copy). */
 function labeledSwitch(tree: unknown, label: string): El {
@@ -355,7 +340,6 @@ const hub = (): any => (jest.requireMock('../../store/hubStore') as any).__state
 const vault = (): any => (jest.requireMock('../../services/SecureStorage') as any).secureStorage;
 const notifier = (): any =>
   (jest.requireMock('../../services/NotificationService') as any).notificationService;
-const clientLane = (): any => jest.requireMock('../../api/client');
 
 type AlertButton = { text?: string; style?: string; onPress?: () => void };
 
@@ -607,140 +591,44 @@ describe('SettingsScreen in-flight switch gating (S-mui-010 / mobile-ui-011)', (
   });
 });
 
-// ── hub sign-in form ─────────────────────────────────────────────────────────
-describe('SettingsScreen hub sign-in (S-ui-11 / ui-011, ui-028, ui-058)', () => {
-  const openModal = (host: HookHost): void => {
+// ── hub sign-in mount door (S-mui-024 / mobile-ui-031) ───────────────────────
+// The FORM's behavioral suite (empty-field refusal, verbatim store hand-off,
+// the ui-028 keyboard gate, the ui-058 close path, the M-MOBILE-34
+// quarantined error lane) moved WITH the code to
+// src/components/settings/__tests__/HubSignInModal.test.tsx. What the screen
+// still owns — and what is pinned here — is the door: the sheet mounts ONLY
+// while visible (the guarded-children sibling-picker law), closing unmounts
+// it, and the screen tree carries no hub field any more, so a keystroke
+// cannot re-render the settings tree.
+describe('SettingsScreen hub sign-in mount door (S-mui-024 / mobile-ui-031)', () => {
+  const hubSheet = (tree: unknown): El | null =>
+    findEl(tree, (n) => n.type === HubSignInModal);
+
+  it('the sheet is NOT mounted while the door is closed', () => {
+    const host = boot();
+    expect(hubSheet(host.tree)).toBeNull();
+  });
+
+  it('the signed-out hub card mounts the sheet; the screen tree carries no hub field', () => {
+    const host = boot();
     press(findRow(host.tree, 'Sign in to Hub'));
     host.rerender();
-  };
-
-  it('the signed-out hub card opens the sheet; submit is gated by fields', () => {
-    const host = boot();
-    expect(hubModal(host.tree).props.visible).toBe(false);
-    openModal(host);
-    expect(hubModal(host.tree).props.visible).toBe(true);
-    expect(host.tree && JSON.stringify(host.tree)).toContain('Sign in to Hub');
+    const sheet = hubSheet(host.tree);
+    expect(sheet).not.toBeNull();
+    expect(typeof sheet!.props.onClose).toBe('function');
+    // The keystroke re-render the finding named is structurally impossible:
+    // no field of the hub form exists in this tree any more.
+    expect(JSON.stringify(host.tree)).not.toContain('Password');
   });
 
-  it('empty fields refuse BEFORE any store call', () => {
+  it("the sheet's close door unmounts it (the screen keeps only visibility)", () => {
     const host = boot();
-    openModal(host);
-    press(findRow(host.tree, 'Sign in'));
+    press(findRow(host.tree, 'Sign in to Hub'));
     host.rerender();
-    expect(hub().signInToHub).not.toHaveBeenCalled();
-    expect(lastAlert()).toEqual({
-      title: 'All fields are required',
-      message: 'Please fill in all fields.',
-      buttons: undefined,
-    });
-    expect(hubModal(host.tree).props.visible).toBe(true);
-  });
-
-  it('success: verbatim (url, username, password), sheet closes, password wiped, Success alert', async () => {
-    const host = boot();
-    openModal(host);
-    typeInto(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)'), 'hub.example.test');
-    typeInto(findField(host.tree, 'Username'), 'alice');
-    typeInto(findField(host.tree, 'Password'), 's3cret');
+    const sheet = hubSheet(host.tree)!;
+    (sheet.props.onClose as () => void)();
     host.rerender();
-    press(findRow(host.tree, 'Sign in'));
-    await flush();
-    host.rerender();
-    expect(hub().signInToHub).toHaveBeenCalledWith('hub.example.test', 'alice', 's3cret');
-    expect(hubModal(host.tree).props.visible).toBe(false);
-    expect(findField(host.tree, 'Password').props.value).toBe('');
-    expect(lastAlert()).toEqual({
-      title: 'Success',
-      message: 'Signed in to Hub.',
-      buttons: undefined,
-    });
-  });
-
-  it('failure: sheet STAYS open, fields survive, error speaks only via apiErrorMessage', async () => {
-    hub().signInToHub.mockRejectedValue(new Error('boom from hub'));
-    const host = boot();
-    openModal(host);
-    typeInto(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)'), 'hub.example.test');
-    typeInto(findField(host.tree, 'Username'), 'alice');
-    typeInto(findField(host.tree, 'Password'), 's3cret');
-    host.rerender();
-    press(findRow(host.tree, 'Sign in'));
-    await flush();
-    host.rerender();
-    const a = lastAlert();
-    expect(a?.title).toBe('Sign-in failed');
-    expect(a?.message).toBe('boom from hub');
-    expect(clientLane().apiErrorMessage).toHaveBeenCalledWith(
-      expect.any(Error),
-      'Failed to sign in to Hub.'
-    );
-    expect(hubModal(host.tree).props.visible).toBe(true);
-    expect(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)').props.value).toBe(
-      'hub.example.test'
-    );
-    expect(findField(host.tree, 'Password').props.value).toBe('s3cret');
-  });
-
-  it('a non-Error rejection still lands in the quarantined message lane (fallback string)', async () => {
-    hub().signInToHub.mockRejectedValue('plain string');
-    const host = boot();
-    openModal(host);
-    typeInto(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)'), 'h');
-    typeInto(findField(host.tree, 'Username'), 'u');
-    typeInto(findField(host.tree, 'Password'), 'p');
-    host.rerender();
-    press(findRow(host.tree, 'Sign in'));
-    await flush();
-    expect(lastAlert()?.message).toBe('Failed to sign in to Hub.');
-  });
-
-  it('store error renders as the announced live-region line inside the sheet', () => {
-    const host = boot();
-    hub().error = 'hub says no';
-    host.rerender();
-    openModal(host);
-    const err = findEl(host.tree, (n) => n.props.children === 'hub says no');
-    expect(err).not.toBeNull();
-    expect(err!.props.accessibilityLiveRegion).toBe('polite');
-  });
-
-  it("keyboard 'Go' obeys the same in-flight gate as the button (ui-028)", async () => {
-    const host = boot();
-    openModal(host);
-    typeInto(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)'), 'h');
-    typeInto(findField(host.tree, 'Username'), 'u');
-    typeInto(findField(host.tree, 'Password'), 'p');
-    hub().isLoading = true;
-    host.rerender();
-    // While in flight the submit row speaks 'Signing in…' and is disabled.
-    expect(findRow(host.tree, 'Signing in…').props.disabled).toBe(true);
-    (findField(host.tree, 'Password').props.onSubmitEditing as () => void)();
-    await flush();
-    expect(hub().signInToHub).not.toHaveBeenCalled();
-    hub().isLoading = false;
-    host.rerender();
-    expect(findRow(host.tree, 'Sign in').props.disabled).toBe(false);
-    (findField(host.tree, 'Password').props.onSubmitEditing as () => void)();
-    await flush();
-    expect(hub().signInToHub).toHaveBeenCalledTimes(1);
-    expect(hub().signInToHub).toHaveBeenCalledWith('h', 'u', 'p');
-  });
-
-  it('Cancel is the shared close path: hides sheet, clears error + every prefill (ui-058)', () => {
-    const host = boot();
-    openModal(host);
-    typeInto(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)'), 'hub.example.test');
-    typeInto(findField(host.tree, 'Username'), 'alice');
-    typeInto(findField(host.tree, 'Password'), 's3cret');
-    hub().error = 'stale error';
-    host.rerender();
-    press(findRow(host.tree, 'Cancel'));
-    host.rerender();
-    expect(hubModal(host.tree).props.visible).toBe(false);
-    expect(hub().clearError).toHaveBeenCalledTimes(1);
-    expect(findField(host.tree, 'Hub URL (e.g., https://hub.example.com)').props.value).toBe('');
-    expect(findField(host.tree, 'Username').props.value).toBe('');
-    expect(findField(host.tree, 'Password').props.value).toBe('');
+    expect(hubSheet(host.tree)).toBeNull();
   });
 });
 

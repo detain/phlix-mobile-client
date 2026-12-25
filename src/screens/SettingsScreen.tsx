@@ -15,7 +15,6 @@ import {
   TouchableOpacity,
   Switch,
   Alert,
-  TextInput,
   Modal,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
@@ -38,6 +37,7 @@ import { useHubStore } from '../store/hubStore';
 import { useShallow } from 'zustand/react/shallow';
 import { apiErrorMessage } from '../api/client';
 import ServerSwitcher from '../components/ServerSwitcher';
+import HubSignInModal from '../components/settings/HubSignInModal'; // S-mui-024
 import { secureStorage } from '../services/SecureStorage';
 import { notificationService } from '../services/NotificationService';
 import { adminManager } from '../api/AdminManager';
@@ -154,18 +154,17 @@ const SettingsScreen: React.FC = () => {
   );
 
   // Hub state
+  // S-mui-024 (finding mobile-ui-031): the sign-in slice (isLoading/error/
+  // signInToHub/clearError) left with the form — HubSignInModal subscribes to
+  // the store itself.
   const {
     hubUrl,
     session,
     servers,
     activeServerId,
     connectionMode,
-    isLoading: hubLoading,
-    error: hubError,
-    signInToHub,
     signOutOfHub,
     setConnectionMode,
-    clearError,
   } = useHubStore(
     useShallow((state) => ({
       hubUrl: state.hubUrl,
@@ -173,22 +172,16 @@ const SettingsScreen: React.FC = () => {
       servers: state.servers,
       activeServerId: state.activeServerId,
       connectionMode: state.connectionMode,
-      isLoading: state.isLoading,
-      error: state.error,
-      signInToHub: state.signInToHub,
       signOutOfHub: state.signOutOfHub,
       setConnectionMode: state.setConnectionMode,
-      clearError: state.clearError,
     }))
   );
 
+  // S-mui-024 (finding mobile-ui-031): only the visibility door stays here —
+  // the three field states moved into HubSignInModal, which is mounted only
+  // while visible (sibling-picker precedent), so a keystroke repaints the
+  // sheet and never the settings tree.
   const [showHubSignIn, setShowHubSignIn] = useState(false);
-  const [hubSignInUrl, setHubSignInUrl] = useState('');
-  const [hubUsername, setHubUsername] = useState('');
-  const [hubPassword, setHubPassword] = useState('');
-  // MOB-42: Hub form field chain (URL → username → password → submit).
-  const hubUserRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const hubPassRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   // MOB-14: Live TV row follows the server's TV-enabled flag (admin only).
   const [liveTvEnabled, setLiveTvEnabled] = useState(true);
   useEffect(() => {
@@ -600,41 +593,9 @@ const SettingsScreen: React.FC = () => {
     }
   };
 
-  // ui-058 (review mobile__ui Low): Android back and the overlay tap closed
-  // the modal through a different door than Cancel — the stale red error and
-  // the stale prefill greeted the next open. One shared close path clears
-  // everything the form owns.
-  const closeHubModal = () => {
-    setShowHubSignIn(false);
-    clearError();
-    setHubSignInUrl('');
-    setHubUsername('');
-    setHubPassword('');
-  };
-
-  const handleHubSignIn = async () => {
-    if (!hubSignInUrl || !hubUsername || !hubPassword) {
-      // ui-035: honest title for an empty-field refusal (not a format claim).
-      Alert.alert('All fields are required', 'Please fill in all fields.');
-      return;
-    }
-
-    try {
-      await signInToHub(hubSignInUrl, hubUsername, hubPassword);
-      setShowHubSignIn(false);
-      setHubPassword('');
-      Alert.alert('Success', 'Signed in to Hub.');
-    } catch (err) {
-      Alert.alert(
-        'Sign-in failed',
-        // M-MOBILE-34: the hub's failure reason comes from its response body —
-        // parse the contract envelope through the same code-first, quarantined
-        // lane the server-session login uses, instead of rendering `err.message`
-        // (transport prose or unquarantined server text) raw.
-        apiErrorMessage(err, 'Failed to sign in to Hub.')
-      );
-    }
-  };
+  // ui-058 (review mobile__ui Low): the one shared close path (Android back,
+  // overlay tap, Cancel) that clears the store error and every prefill now
+  // lives in HubSignInModal — S-mui-024 moved the whole form there.
 
   const handleHubSignOut = () => {
     // S-ui-39 (phlix-mobile-ui-062): name the target and the effect; the row
@@ -1558,112 +1519,13 @@ const SettingsScreen: React.FC = () => {
         </View>
       </ScrollView>
 
-      {/* Hub Sign In Modal */}
-      <Modal
-        visible={showHubSignIn}
-        transparent
-        animationType="fade"
-        onRequestClose={closeHubModal}
-      >
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={closeHubModal}
-        >
-          {/* MW-116: three fields + submit — the form the keyboard used to
-              bury — now sit inside the single-source sheet padding. */}
-          <ModalSheet>
-          <View
-            style={styles.hubSignInModal}
-            onStartShouldSetResponder={() => true}
-          >
-            <Text style={styles.hubSignInTitle}>Sign in to Hub</Text>
-
-            {/* MW-034 (review mobile__casualgamer #5): the form asked for a
-                "Hub URL" on the assumption the reader knows what a hub is
-                and where its address comes from. One honest sentence —
-                optional remote-access service, address supplied by your
-                hub operator (there is no default hub to point at). */}
-            <Text style={styles.hubSignInIntro}>
-              The Hub is the optional service that lets this app reach your
-              Phlix servers from outside your home network. Enter the Hub
-              address your Hub operator gave you.
-            </Text>
-
-            <TextInput
-              style={styles.hubInput}
-              placeholder="Hub URL (e.g., https://hub.example.com)"
-              placeholderTextColor="#888"
-              value={hubSignInUrl}
-              onChangeText={setHubSignInUrl}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              returnKeyType="next"
-              blurOnSubmit={false}
-              onSubmitEditing={() => hubUserRef.current?.focus()}
-            />
-
-            <TextInput
-              ref={hubUserRef}
-              style={styles.hubInput}
-              placeholder="Username"
-              placeholderTextColor="#888"
-              value={hubUsername}
-              onChangeText={setHubUsername}
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="next"
-              blurOnSubmit={false}
-              onSubmitEditing={() => hubPassRef.current?.focus()}
-            />
-
-            <TextInput
-              ref={hubPassRef}
-              style={styles.hubInput}
-              placeholder="Password"
-              placeholderTextColor="#888"
-              value={hubPassword}
-              onChangeText={setHubPassword}
-              secureTextEntry
-              returnKeyType="go"
-              onSubmitEditing={() => {
-                // ui-028 (review mobile__ui Medi): the keyboard 'Go' was a
-                // side door around the disabled submit button — mashing
-                // Enter during an in-flight signInToHub raced concurrent
-                // calls. Gate it the same way the button is gated.
-                if (!hubLoading) {
-                  handleHubSignIn();
-                }
-              }}
-            />
-
-            {hubError && (
-              <Text style={styles.hubErrorText} accessibilityLiveRegion="polite">
-                {hubError}
-              </Text>
-            )}
-
-            <TouchableOpacity
-              style={styles.hubSubmitButton}
-              onPress={handleHubSignIn}
-              disabled={hubLoading}
-            >
-              <Text style={styles.hubSubmitButtonText}>
-                {hubLoading ? 'Signing in…' : 'Sign in'}
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.hubCancelButton}
-              onPress={closeHubModal}
-            >
-              <Text style={styles.hubCancelButtonText}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-          </ModalSheet>
-        </TouchableOpacity>
-      </Modal>
+      {/* Hub Sign In Modal — S-mui-024 (finding mobile-ui-031): mounted ONLY
+          while visible (the guarded-children sibling-picker law), so the
+          sheet owns its three field states and a keystroke repaints the
+          sheet instead of the whole settings tree. */}
+      {showHubSignIn && (
+        <HubSignInModal onClose={() => setShowHubSignIn(false)} />
+      )}
 
       {/* Default video quality picker — S-mobile-once-57 (review
           phlix-mobile-once-058): the persisted defaultQuality field used to be
@@ -1990,15 +1852,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 4,
   },
-  // MW-034: modal intro copy sits centered under the centered title; the
-  // shared hint style is the signed-out button's (left-aligned, marginTop).
-  hubSignInIntro: {
-    color: '#9a9ab0',
-    fontSize: 13,
-    lineHeight: 19,
-    textAlign: 'center',
-    marginBottom: 16,
-  },
   hubSignedIn: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -2128,7 +1981,12 @@ const styles = StyleSheet.create({
     color: '#0066cc',
     fontSize: 14,
   },
-  // Hub sign in modal styles
+  // S-mui-024 (finding mobile-ui-031): the hub form's own styles
+  // (hubSignInIntro / hubInput / hubErrorText / hubSubmitButton /
+  // hubSubmitButtonText) left with the sheet into HubSignInModal. What stays
+  // here is the centered-dialog vocabulary the in-screen pickers share
+  // (modalOverlay, hubSignInModal, hubSignInTitle, hubCancelButton,
+  // hubCancelButtonText).
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.7)',
@@ -2147,32 +2005,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginBottom: 20,
     textAlign: 'center',
-  },
-  hubInput: {
-    backgroundColor: '#2d2d44',
-    borderRadius: 8,
-    padding: 14,
-    marginBottom: 12,
-    color: '#fff',
-    fontSize: 16,
-  },
-  hubErrorText: {
-    color: '#ef4444',
-    fontSize: 14,
-    marginBottom: 12,
-    textAlign: 'center',
-  },
-  hubSubmitButton: {
-    backgroundColor: '#0066cc',
-    borderRadius: 8,
-    padding: 14,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  hubSubmitButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '600',
   },
   hubCancelButton: {
     padding: 14,

@@ -91,13 +91,15 @@ describe('S-ui-16 / ui-018 — inline error copy is announced (live regions)', (
     expect(ok).toBe(total);
   });
 
-  it('SettingsScreen hub error + AdminLibraries failed-job path + Downloads failed status are live regions', () => {
-    for (const [file, style] of [
-      ['SettingsScreen.tsx', /style=\{styles\.hubErrorText\}/],
-      ['AdminLibrariesScreen.tsx', /style=\{styles\.errorPath\}/],
-      ['DownloadsScreen.tsx', /\[styles\.statusText,\s*\{\s*color:\s*getStatusColor\('failed'\)\s*\}\]/],
+  it('hub error (S-mui-024: now in HubSignInModal) + AdminLibraries failed-job path + Downloads failed status are live regions', () => {
+    for (const [parts, style] of [
+      // S-mui-024 (finding mobile-ui-031): the hub sign-in sheet — and its
+      // announced error line — left SettingsScreen for the component.
+      [['components', 'settings', 'HubSignInModal.tsx'], /style=\{styles\.hubErrorText\}/],
+      [['screens', 'AdminLibrariesScreen.tsx'], /style=\{styles\.errorPath\}/],
+      [['screens', 'DownloadsScreen.tsx'], /\[styles\.statusText,\s*\{\s*color:\s*getStatusColor\('failed'\)\s*\}\]/],
     ] as const) {
-      const src = read('screens', file);
+      const src = read(...parts);
       const { total, ok } = countTextTags(src, style, announced);
       expect(total).toBeGreaterThan(0);
       expect(ok).toBe(total);
