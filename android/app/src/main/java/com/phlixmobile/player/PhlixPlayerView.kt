@@ -442,6 +442,24 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
      * always two drop-outs); a pick equal to the prepared sidecar re-enables
      * it; a pick carrying a positional ordinal that indexes an existing text
      * group (muxed/manifest renditions) is a live TrackSelectionOverride.
+     * Both the off and equality arms clear the text override first —
+     * buildUpon() preserves an existing TRACK_TYPE_TEXT override, and a
+     * stale one would silently mis-render the very switches that report
+     * success (r1 major).
+     *
+     * Disclosed behavior change: "" is now an ENFORCEMENT, not merely "no
+     * sidecar passed". Disabling TRACK_TYPE_TEXT on the stored intent means
+     * a video whose embedded renditions carry SELECTION_FLAG_DEFAULT no
+     * longer auto-shows them when the user's intent is off — pre-step, ""
+     * left default selection free to pick them. Intent-honest, but new.
+     *
+     * The ordinal arm diverges from applyAudioTrackOverride on purpose:
+     * audio takes the FIRST supported group and fails soft when the index
+     * is out of its range, while text folds `ordinal < it.length` into the
+     * group scan so a too-short leading text group is skipped and a later
+     * multi-track group still gets the override (multi-group text is
+     * normal; single-group audio is the norm).
+     *
      * The prepare cycle below survives ONLY as the last-resort arm for a
      * sidecar URI genuinely absent from the live period: Media3 1.4.1 (the
      * android/app/build.gradle pin) has no live sidecar injection —
@@ -479,7 +497,11 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         val builder = p.trackSelectionParameters.buildUpon()
         if (currentSubtitleUrl.isEmpty()) {
             // Off: hide the text type; the period keeps whatever sidecar was
-            // prepared, so the reverse toggle is churn-free.
+            // prepared, so the reverse toggle is churn-free. Clear any text
+            // override first (r1 major): buildUpon() PRESERVES an existing
+            // TRACK_TYPE_TEXT override, and leaving it parked here would
+            // hand the next re-enable arm a stale rendition to inherit.
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             p.setTrackSelectionParameters(builder.build())
             return true
@@ -488,13 +510,21 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         if (currentSubtitleUrl == preparedSubtitleUrl) {
             // The sidecar prepared WITH this item is the requested one:
             // enabling the text type selects it — buildMediaItem side-loads
-            // it with C.SELECTION_FLAG_DEFAULT.
+            // it with C.SELECTION_FLAG_DEFAULT. The override clear is what
+            // makes that true (r1 major): after an ordinal pick, re-picking
+            // the prepared sidecar must DROP the TrackSelectionOverride or
+            // default selection can never reach the sidecar and the player
+            // keeps rendering the old rendition while the switch reports
+            // success.
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
             p.setTrackSelectionParameters(builder.build())
             return true
         }
         // Embedded/manifest text renditions: join by the positional ordinal
         // the server embeds in the sidecar path — the same digits iOS's
-        // subtitleOrdinal(in:) parses, the same ordinal law as the audio arm.
+        // subtitleOrdinal(in:) parses. The audio arm's override SHAPE is
+        // mirrored; its group choice is not (see KDoc: text scans for a group
+        // long enough to hold the ordinal, audio takes the first).
         val ordinal = subtitleOrdinal(currentSubtitleUrl) ?: return false
         val group = p.currentTracks.groups.firstOrNull {
             it.type == C.TRACK_TYPE_TEXT && it.isSupported && ordinal < it.length
