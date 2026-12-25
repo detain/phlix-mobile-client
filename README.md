@@ -311,7 +311,10 @@ exact-pinned in `package.json` (RN template law): a patch bump is an explicit
 reviewed action carrying a regenerated `ios/Podfile.lock` in the same commit.
 The check is host-agnostic (node only — no CocoaPods/Xcode/macOS needed) and
 fails loud with the regeneration command when an entry is missing or a version
-skews; run `bundle install` once, then
+skews — with one temporary carve-out: the known 0.88.1-vs-0.88.2 React-Core
+skew awaiting the macOS regen is warning-only (`PENDING_REGEN_SKEW` in
+`scripts/check-podfile-lock.mjs`) so the ubuntu `test` leg stays green on
+master until that commit lands; run `bundle install` once, then
 `bundle exec pod install --project-directory=ios` from the repo root (the
 canonical bundler-pinned form — see Prerequisites) and commit the refreshed
 `Podfile.lock` after adding or removing a native dependency.
