@@ -117,13 +117,37 @@ function isUsablePersistedTask(value: unknown): value is DownloadTask {
     return false;
   }
   const task = value as Record<string, unknown>;
+  // S-mdata-019 (phlix-mobile-data-024): the door used to stop at the FIRST
+  // nesting level — `item`, `quality` and `subtitleTrackId` rode the blob into
+  // state unvalidated even though DownloadService composes bridge/file
+  // arguments from them. M-MOBILE-31 now reaches that nesting: the item must
+  // be an object carrying a string id (the field getLocalPath names the file
+  // after), quality must be the string the type declares, and subtitleTrackId
+  // must be exactly one of string | null | undefined (undefined is the
+  // pre-once-030 shape, which stays restorable). Any other row drops whole.
+  //
+  // quality is proven by TYPE, not by a closed whitelist on purpose:
+  // @phlix/contracts declares `RenditionId = CanonicalRenditionId |
+  // `${number}p`` and says outright "Treat the id as an opaque string … do not
+  // assume it is one of the canonical rungs" — a server's source-sized
+  // fallback rung ('144p') is honest data, and enumerating the canonical rungs
+  // here would drop it at the door.
+  const item = task.item;
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+    return false;
+  }
   return (
     typeof task.id === 'string' &&
     typeof task.itemId === 'string' &&
     typeof task.status === 'string' &&
     DOWNLOAD_STATUSES.includes(task.status) &&
     (task.localPath === undefined ||
-      (typeof task.localPath === 'string' && isContainedLocalPath(task.localPath)))
+      (typeof task.localPath === 'string' && isContainedLocalPath(task.localPath))) &&
+    typeof (item as Record<string, unknown>).id === 'string' &&
+    typeof task.quality === 'string' &&
+    (task.subtitleTrackId === undefined ||
+      task.subtitleTrackId === null ||
+      typeof task.subtitleTrackId === 'string')
   );
 }
 
@@ -580,7 +604,12 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       if (!task) {
         return state;
       }
-      const progress = totalBytes > 0 ? downloadedBytes / totalBytes : 0;
+      // S-mdata-019 (phlix-mobile-data-037): the ONE write site for progress
+      // now clamps the ratio to 1 — an overshooting native report (a resumed
+      // partial whose byte count outruns the late-arriving totalBytes) used to
+      // store >1 into rows every consumer reads as a 0..1 bar width and that
+      // ride the persisted blob back through restore math.
+      const progress = totalBytes > 0 ? Math.min(1, downloadedBytes / totalBytes) : 0;
       return {
         tasks: {
           ...state.tasks,
@@ -612,6 +641,20 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   },
 
   updateTaskStatus: (taskId: string, status: DownloadStatus, error?: string) => {
+    // S-mdata-019 (phlix-mobile-data-006) — mirror of the S-data-1 progress
+    // guard above, at the status door: a late 'downloading' from
+    // DownloadService's beginDownload (:566) or a straggler native frame
+    // used to land on an already-terminal row, resurrecting a cancelled
+    // download as live — the revived row counts against
+    // MAX_CONCURRENT_DOWNLOADS in pumpQueue with no native task behind it,
+    // wedging the queue until restart. A terminal row only accepts the SAME
+    // terminal state (idempotent re-settle: a double native-complete stays
+    // honest, a re-fail refreshes its error); every other transition off a
+    // terminal row is dropped whole — no set(), no persist, no re-price.
+    const current = get().tasks[taskId];
+    if (current && isTerminalDownloadStatus(current.status) && current.status !== status) {
+      return;
+    }
     set((state) => {
       const task = state.tasks[taskId];
       if (!task) {

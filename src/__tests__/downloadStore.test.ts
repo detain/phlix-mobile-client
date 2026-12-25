@@ -787,8 +787,11 @@ describe('downloadStore', () => {
     });
 
     // MOB-27 — restored localPath must be a direct child of documentsPath.
+    // S-mdata-019 (data-024): the fixtures here carry the nested fields the
+    // door now demands (item with a string id, string quality) — the rows
+    // that must still DROP are convicted by their own malformed arm.
     it('prunes tasks whose localPath escapes documentsPath, keeps honest ones', async () => {
-      const base = { itemId: 'm', status: 'completed' };
+      const base = { itemId: 'm', status: 'completed', item: { id: 'm' }, quality: 'original' };
       await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
         ok: { ...base, id: 'ok', localPath: '/Documents/m_Movie.mp4' },
         dotdot: { ...base, id: 'dotdot', localPath: '/Documents/../etc/passwd' },
@@ -796,7 +799,7 @@ describe('downloadStore', () => {
         foreign: { ...base, id: 'foreign', localPath: '/data/other/m.mp4' },
         sibling: { ...base, id: 'sibling', localPath: '/DocumentsEvil/m.mp4' },
         numeric: { ...base, id: 'numeric', localPath: 42 },
-        queued: { itemId: 'q', status: 'queued', id: 'queued', localPath: '' },
+        queued: { itemId: 'q', status: 'queued', id: 'queued', localPath: '', item: { id: 'q' }, quality: 'original' },
       }));
       await useDownloadStore.getState().loadPersistedTasks();
       expect(Object.keys(useDownloadStore.getState().tasks).sort()).toEqual(['ok', 'queued']);
@@ -805,8 +808,8 @@ describe('downloadStore', () => {
     // MOB-S22: pruned tasks are written back so they do not re-warn each restore.
     it('re-persists the pruned map when restore dropped entries', async () => {
       await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
-        good: { id: 'good', itemId: 'media-1', status: 'completed' },
-        bad: { id: 'bad', itemId: 'media-2', status: 'completed', localPath: '/etc/passwd' },
+        good: { id: 'good', itemId: 'media-1', status: 'completed', item: { id: 'media-1' }, quality: 'original' },
+        bad: { id: 'bad', itemId: 'media-2', status: 'completed', localPath: '/etc/passwd', item: { id: 'media-2' }, quality: 'original' },
       }));
       await useDownloadStore.getState().loadPersistedTasks();
       const stored = JSON.parse((await AsyncStorage.getItem(DOWNLOADS_KEY)) as string);
@@ -814,7 +817,7 @@ describe('downloadStore', () => {
     });
 
     it('leaves storage untouched when nothing was pruned', async () => {
-      const blob = JSON.stringify({ good: { id: 'good', itemId: 'media-1', status: 'completed' } });
+      const blob = JSON.stringify({ good: { id: 'good', itemId: 'media-1', status: 'completed', item: { id: 'media-1' }, quality: 'original' } });
       await AsyncStorage.setItem(DOWNLOADS_KEY, blob);
       await useDownloadStore.getState().loadPersistedTasks();
       // persistTasks writes BOTH keys; the stats key staying absent proves no write-back ran.
@@ -826,8 +829,8 @@ describe('downloadStore', () => {
     it('rejects a flat root path when documentsPath is empty/absent', async () => {
       delete (NativeModules as Record<string, unknown>).PhlixDownloader;
       await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
-        flat: { id: 'flat', itemId: 'm', status: 'completed', localPath: '/x.mp4' },
-        queued: { id: 'queued', itemId: 'q', status: 'queued', localPath: '' },
+        flat: { id: 'flat', itemId: 'm', status: 'completed', localPath: '/x.mp4', item: { id: 'm' }, quality: 'original' },
+        queued: { id: 'queued', itemId: 'q', status: 'queued', localPath: '', item: { id: 'q' }, quality: 'original' },
       }));
       await useDownloadStore.getState().loadPersistedTasks();
       expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['queued']);
@@ -843,7 +846,7 @@ describe('downloadStore', () => {
       await AsyncStorage.setItem(
         DOWNLOADS_KEY,
         JSON.stringify({
-          good: { id: 'good', itemId: 'media-1', status: 'completed' },
+          good: { id: 'good', itemId: 'media-1', status: 'completed', item: { id: 'media-1' }, quality: 'original' },
           scalar: 42,
           noStatus: { id: 'x', itemId: 'media-2' },
           bogusStatus: { id: 'y', itemId: 'media-3', status: 'teleporting' },
@@ -872,6 +875,7 @@ describe('downloadStore', () => {
           id: 'good', itemId: 'media-1', status: 'downloading',
           progress: 0.5, downloadedBytes: 10, totalBytes: 20,
           localPath: '/Documents/x.mp4', quality: 'high', createdAt: 1,
+          item: { id: 'media-1' },
         },
       }));
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -1008,7 +1012,7 @@ describe('downloadStore', () => {
       await AsyncStorage.setItem(LEGACY_KEY, '{not json');
       await AsyncStorage.setItem(
         DOWNLOADS_KEY,
-        JSON.stringify({ good: { id: 'good', itemId: 'media-1', status: 'completed', localPath: '/Documents/m.mp4' } })
+        JSON.stringify({ good: { id: 'good', itemId: 'media-1', status: 'completed', localPath: '/Documents/m.mp4', item: { id: 'media-1' }, quality: 'original' } })
       );
       await useDownloadStore.getState().loadPersistedTasks();
       expect(await AsyncStorage.getItem(LEGACY_KEY)).toBeNull();
@@ -1183,6 +1187,7 @@ describe('downloadStore', () => {
             id: 'd1', itemId: 'media-1', status: 'completed', progress: 1,
             downloadedBytes: 10, totalBytes: 10,
             localPath: '/Documents/d1_Movie.mp4', quality: 'original', createdAt: 1,
+            item: { id: 'media-1' },
           },
         })
       );
@@ -1204,6 +1209,7 @@ describe('downloadStore', () => {
             id: 'c1', itemId: 'media-1', status: 'downloading', progress: 0.9,
             downloadedBytes: 900, totalBytes: 1000,
             localPath: '/Documents/c1_Movie.mp4', quality: 'original', createdAt: 1,
+            item: { id: 'media-1' },
           },
         })
       );
@@ -1211,6 +1217,88 @@ describe('downloadStore', () => {
       const row = useDownloadStore.getState().tasks.c1;
       expect(row.status).toBe('paused');
       expect(row.progress).toBe(0.2);
+    });
+  });
+
+  // S-mdata-019 (findings phlix-mobile-data-006/-024/-037) — the three door
+  // guards: the STATUS door refuses a resurrection, the restore door reaches
+  // the nested fields, and the progress ratio clamps at its single write site.
+  describe('S-mdata-019 — door guards (findings phlix-mobile-data-006/-024/-037)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    // mobile-data-006: updateTaskStatus mirrors updateTaskProgress's S-data-1
+    // law — a late 'downloading' from DownloadService's beginDownload used to
+    // flip a just-cancelled row back to live, where pumpQueue counts it
+    // against MAX_CONCURRENT_DOWNLOADS forever with no native task behind it.
+    it('PIN (data-006): a foreign status cannot resurrect a terminal row; the SAME terminal re-settles', async () => {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-res' }));
+      useDownloadStore.getState().updateTaskStatus(taskId, 'cancelled');
+      // The resurrection arm — the exact straggler the finding names.
+      useDownloadStore.getState().updateTaskStatus(taskId, 'downloading');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('cancelled');
+      // completed/failed rows are equally dead to every foreign status.
+      for (const terminal of ['completed', 'failed'] as const) {
+        const t = await useDownloadStore.getState().addDownload(makeItem({ id: `item-${terminal}` }));
+        useDownloadStore.getState().updateTaskStatus(t, terminal);
+        useDownloadStore.getState().updateTaskStatus(t, 'queued');
+        expect(useDownloadStore.getState().tasks[t].status).toBe(terminal);
+      }
+      // The same-terminal arm: a re-settle stays honest — a double
+      // native-fail refreshes the error copy instead of being swallowed.
+      const f = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-refail' }));
+      useDownloadStore.getState().updateTaskStatus(f, 'failed', 'first');
+      useDownloadStore.getState().updateTaskStatus(f, 'failed', 'second');
+      expect(useDownloadStore.getState().tasks[f].error).toBe('second');
+    });
+
+    // mobile-data-024: isUsablePersistedTask now reaches the nesting level —
+    // item (object with a string id), quality (string) and subtitleTrackId
+    // (string|null|undefined) are proven at the door, malformed rows drop.
+    it('PIN (data-024): the restore door drops rows with malformed nested item/quality/subtitleTrackId', async () => {
+      const honest = {
+        itemId: 'm', status: 'completed', localPath: '',
+        item: { id: 'm' }, quality: 'original',
+      };
+      await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
+        scalarItem: { ...honest, id: 'scalarItem', item: 'media-1' },
+        itemIdless: { ...honest, id: 'itemIdless', item: { name: 'no id' } },
+        numericQuality: { ...honest, id: 'numericQuality', quality: 42 },
+        bogusSubtitle: { ...honest, id: 'bogusSubtitle', subtitleTrackId: { id: 'sub' } },
+        // The honest shapes that must SURVIVE: an absent subtitleTrackId is
+        // the pre-once-030 row (undefined stays restorable), null is the
+        // explicit "None", and a non-canonical rung id is REAL data —
+        // contracts' RenditionId is open (`${number}p` fallback rungs), so
+        // the door proves quality by type, never by a closed whitelist.
+        good: { ...honest, id: 'good' },
+        legacyNoSubtitle: { ...honest, id: 'legacyNoSubtitle' },
+        nullSubtitle: { ...honest, id: 'nullSubtitle', subtitleTrackId: null },
+        oddRung: { ...honest, id: 'oddRung', quality: '144p' },
+      }));
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(Object.keys(useDownloadStore.getState().tasks).sort()).toEqual([
+        'good', 'legacyNoSubtitle', 'nullSubtitle', 'oddRung',
+      ]);
+    });
+
+    // mobile-data-037: the ratio clamps at its single write site — the raw
+    // byte fields stay honest (resume accounting reads them), only the
+    // 0..1 promise the bar and the persisted blob rely on is enforced.
+    it('PIN (data-037): an overshooting progress report clamps to 1', async () => {
+      const taskId = await useDownloadStore.getState().addDownload(makeItem({ id: 'item-overshoot' }));
+      useDownloadStore.getState().updateTaskProgress(taskId, 150, 100);
+      const row = useDownloadStore.getState().tasks[taskId];
+      expect(row.progress).toBe(1);
+      expect(row.downloadedBytes).toBe(150);
+      expect(row.totalBytes).toBe(100);
     });
   });
 });
