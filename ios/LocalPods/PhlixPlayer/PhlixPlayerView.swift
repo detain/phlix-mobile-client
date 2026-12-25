@@ -489,10 +489,44 @@ class PhlixPlayerViewWrapper: UIView {
 
         playerLayer?.player = player
 
-        // P3-S4: Set up Picture-in-Picture when player is ready
+        // P3-S4: Set up Picture-in-Picture when player is ready.
+        // S-mnative-011 (finding mobile-native-011): the controller is minted
+        // ONCE and KEPT across src swaps — autoplay-next writes the `src` prop
+        // in place on a mounted view (PlayerScreen.tsx `<PhlixPlayer src=…>`),
+        // so loadVideo() runs while the floating window is live, and the old
+        // unconditional re-mint overwrote `pipController` with a brand-new
+        // controller. The outgoing one lost its last strong reference mid-
+        // session: the floating window stayed on screen with nobody left to
+        // stop it or feed it — an orphaned PiP session whose controls drove a
+        // deallocated player.
+        //
+        // Rebinding is free here, which is why this branch keeps the live
+        // controller instead of stopping it: setupPlayer() mints the
+        // AVPlayerLayer once and cleanup() leaves it parented (only player/
+        // item are nilled), and `playerLayer?.player = player` above has
+        // already handed that same layer the next item — so a controller bound
+        // to THIS layer is already bound to the new player, and the floating
+        // window carries straight on with live controls on the next title.
+        //
+        // The comparison is layer IDENTITY, not "is a controller there": if a
+        // future change ever recreates the layer (the S-mobile-once-55b
+        // comment at `videoGravityMode` anticipates exactly that), a retained
+        // controller would be pinned to a detached layer and the window would
+        // go blind. So a controller bound to any OTHER layer is stopped
+        // CLEANLY before it is replaced — the acceptance's second door — and
+        // never dropped while it still owns a live session. teardown()'s
+        // stop-then-nil is what makes a fresh mint legitimate again.
         if #available(iOS 14.0, *) {
             if let layer = playerLayer {
-                pipController = AVPictureInPictureController(playerLayer: layer)
+                if pipController?.playerLayer !== layer {
+                    // Stale-bound (or absent): dismiss whatever session it owns
+                    // before letting go of it, so no orphan survives the swap.
+                    pipController?.stopPictureInPicture()
+                    pipController = AVPictureInPictureController(playerLayer: layer)
+                }
+                // Applied on BOTH doors: a retained controller must keep the
+                // auto-start claim on every load, not just the one that minted
+                // it (player-recreation law, playbackRate precedent).
                 pipController?.canStartPictureInPictureAutomaticallyFromInline = true
             }
         }
