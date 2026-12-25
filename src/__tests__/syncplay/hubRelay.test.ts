@@ -31,8 +31,10 @@ import {
   PENDING_COMMAND_MAX_FUTURE_SKEW_SECONDS,
   RELAY_PING_INTERVAL_MS,
   RELAY_PONG_TIMEOUT_MS,
+  PENDING_COMMAND_DELIVERY_ERROR,
 } from '../../syncplay/hubRelay';
 import type { PendingPlayMediaCommand } from '../../syncplay/hubRelay';
+import { useSyncplayStore } from '../../store/syncplayStore';
 import { MAX_INBOUND_FRAME_BYTES } from '../../syncplay/frameLimits';
 import Config from 'react-native-config';
 
@@ -588,6 +590,44 @@ describe('openHubRelayConnection', () => {
       issued_at: Math.floor(Date.now() / 1000),
     });
     expect(onPendingCommand).toHaveBeenCalledTimes(2);
+  });
+
+  // S-mdata-028 (finding mobile-data-044): the swallow-so-the-socket-survives
+  // catch used to be SILENT — the route-once dedupe key is already spent when
+  // the consumer throws, so the command could never reach the user and the
+  // casting user learned nothing. LAW: the catch keeps the socket AND reports
+  // to the user-visible syncplay error rail.
+  it('a throwing consumer surfaces to the syncplay error rail while the socket stays open', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    useSyncplayStore.getState().setError(null);
+    try {
+      const onPendingCommand = jest.fn(() => {
+        throw new Error('navigate boom');
+      });
+      openHubRelayConnection(config({ onPendingCommand }));
+      socket().deliver({
+        type: 'pending_command',
+        command: 'play_media',
+        server_id: 'srv-1',
+        media_id: 'media-9',
+        title: 'Inception',
+        issued_at: Math.floor(Date.now() / 1000),
+      });
+      // The delivery failed — the user hears about it.
+      expect(useSyncplayStore.getState().error).toBe(PENDING_COMMAND_DELIVERY_ERROR);
+      expect(useSyncplayStore.getState().error).toContain(
+        'the play command could not be delivered'
+      );
+      // ...and the socket survived the throw: still the module's live pipe,
+      // not closed.
+      expect(getHubRelaySocket()).toBe(socket());
+      expect(socket().closed).toBe(false);
+      // Loud on the console too (the drop-loud convention of this file).
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('consumer threw'));
+    } finally {
+      errorSpy.mockRestore();
+      useSyncplayStore.getState().setError(null);
+    }
   });
 
   it('runs a capped, jittered reconnect ladder, then parks at low frequency', () => {

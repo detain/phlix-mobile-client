@@ -254,6 +254,38 @@ describe('startHubRelayConsumer — command router (load-a-new-title path)', () 
     socket().deliver({ type: 'pending_command', command: 'queue' });
     expect(navigateToPlayer).not.toHaveBeenCalled();
   });
+
+  // S-mdata-028 (finding mobile-data-044): the acceptance leg — a throwing
+  // navigateToPlayer (the full app path through the store and the router)
+  // must leave the socket OPEN *and* set the user-visible error slot. The
+  // route-once dedupe key is spent before the throw, so without the rail the
+  // casting user would learn nothing at all.
+  it('a throwing navigateToPlayer keeps the socket open and sets the error rail', () => {
+    useHubStore.setState(HUB_STATE);
+    useSyncplayStore.getState().setError(null);
+    try {
+      const navigateToPlayer = jest.fn(() => {
+        throw new Error('navigation refused');
+      });
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        startHubRelayConsumer({ navigateToPlayer });
+        expect(() => socket().deliver(hubCommand({ media_id: 'media-doomed' }))).not.toThrow();
+        expect(navigateToPlayer).toHaveBeenCalledWith('media-doomed');
+        // User-visible rail carries the delivery failure.
+        expect(useSyncplayStore.getState().error).toBe(
+          'the play command could not be delivered'
+        );
+        // The socket survived: still the module's live pipe, not closed.
+        expect(getHubRelaySocket()).toBe(socket());
+        expect(socket().closed).toBe(false);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    } finally {
+      useSyncplayStore.getState().setError(null);
+    }
+  });
 });
 // ── MW-122 (review mobile__crossfe #3): the consumer owns the OS rail ────────
 // App.tsx routes AppState change to the :8097 SyncPlay lane; the relay lane's

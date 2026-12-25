@@ -144,6 +144,10 @@ export interface HubRelayConfig {
 // always meant *no parse/runtime machinery* — the type constants are the wire
 // contract itself, and re-typing them as string literals would fork the SSOT.
 import { useConnectionSecurityStore } from '../stores/useConnectionSecurityStore';
+// S-mdata-028 (finding mobile-data-044): the delivery-failure rail. The
+// import is one-directional at runtime — syncplayStore's dependency on this
+// module is `import type` only (erased), so no cycle forms.
+import { useSyncplayStore } from '../store/syncplayStore';
 import { MAX_INBOUND_FRAME_BYTES } from './frameLimits';
 import { isHttpsBase } from '../utils/serverHost';
 import Config from 'react-native-config';
@@ -197,6 +201,15 @@ export const PENDING_COMMAND_MAX_AGE_SECONDS = 900;
 
 /** Future-skew tolerance for `issued_at`, in seconds (see the age window). */
 export const PENDING_COMMAND_MAX_FUTURE_SKEW_SECONDS = 60;
+
+/**
+ * S-mdata-028 (finding mobile-data-044): the user-visible rail text set when a
+ * delivered `pending_command`'s consumer throws. The catch below keeps the
+ * socket alive (the hub-side law: a throwing handler must not kill the message
+ * handler), but route-once dedupe means the swallowed command is GONE — so
+ * silence would be loss. The casting user learns the command died.
+ */
+export const PENDING_COMMAND_DELIVERY_ERROR = 'the play command could not be delivered';
 
 /**
  * Coerce one raw relay frame into a typed play-media command.
@@ -562,9 +575,17 @@ async function connectHubRelaySocket(): Promise<void> {
     }
     try {
       hubConfig.onPendingCommand(command);
-    } catch {
+    } catch (err) {
       // A throwing consumer must not kill the socket's message handler; the
-      // hub keeps the connection either way.
+      // hub keeps the connection either way. S-mdata-028 (finding
+      // mobile-data-044): the swallow must not ALSO swallow the failure —
+      // the dedupe key is already spent (route-once), so the command cannot
+      // silently die; report it loud AND put it on the user-visible error
+      // rail before keeping the socket.
+      console.error(
+        `HubRelay: pending_command consumer threw for media '${command.mediaId}' — ${String(err)}`
+      );
+      useSyncplayStore.getState().setError(PENDING_COMMAND_DELIVERY_ERROR);
     }
   };
 
