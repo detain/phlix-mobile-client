@@ -156,8 +156,15 @@ class PhlixPlayerViewWrapper: UIView {
             // Android parity (setStartPosition): seek a live player on the
             // settled value only. 0 means "start at the beginning" and
             // loadVideo() never seeks back, so only positive settles act.
+            // S-mnative-016 (finding mobile-native-016): the settle now
+            // posts exactly one progress frame when the seek COMMITS — a
+            // fire-and-forget seek left JS showing the pre-seek position
+            // until the next 1 Hz tick, and indefinitely while paused.
             guard oldValue != startPosition, startPosition > 0 else { return }
-            player?.seek(to: CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC)))
+            let time = CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
+            player?.seek(to: time) { [weak self] _ in
+                self?.postProgressFrame()
+            }
         }
     }
 
@@ -502,10 +509,13 @@ class PhlixPlayerViewWrapper: UIView {
             ])
         }
 
-        // Seek to start position
+        // Seek to start position — S-mnative-016: the resume leg announces
+        // itself with one frame at seek commit, the same law as seekTo().
         if startPosition > 0 {
             let seekTime = CMTime(seconds: startPosition, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
-            player?.seek(to: seekTime)
+            player?.seek(to: seekTime) { [weak self] _ in
+                self?.postProgressFrame()
+            }
         }
 
         if autoPlay {
@@ -777,9 +787,29 @@ class PhlixPlayerViewWrapper: UIView {
         player?.pause()
     }
 
+    // S-mnative-016 (finding mobile-native-016): one honest progress frame
+    // minted from the player's COMMITTED state. Every programmatic seek —
+    // seekTo() and both startPosition arms — calls this from its seek
+    // completion handler, so the new position reaches JS at commit time
+    // instead of waiting up to a second for the next periodic tick (which
+    // never comes while paused: the observer only fires on time advance).
+    // Payload keys mirror the periodic emitter exactly; Android's
+    // per-seek emitProgress in seekTo() (S-native-05) is the parity source.
+    private func postProgressFrame() {
+        guard let player else { return }
+        onProgress?([
+            "currentTime": player.currentTime().seconds,
+            "duration": playerItem?.duration.seconds ?? 0
+        ])
+    }
+
     @objc func seekTo(_ position: Double) {
         let time = CMTime(seconds: position, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
-        player?.seek(to: time)
+        // S-mnative-016: post exactly one frame when the seek commits —
+        // the old fire-and-forget seek left the JS position stale.
+        player?.seek(to: time) { [weak self] _ in
+            self?.postProgressFrame()
+        }
     }
 
     // S-native-01: the old `updateVolume`/`updateMuted` methods lived on the

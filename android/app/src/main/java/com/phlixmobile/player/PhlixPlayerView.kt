@@ -401,7 +401,15 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         }
 
         if (currentStartPosition > 0) {
-            player?.seekTo((currentStartPosition * 1000).toLong())
+            // S-mnative-016 (finding mobile-native-016): the resume leg now
+            // follows the user-seek law of seekTo() below (S-native-05):
+            // every programmatic seek posts exactly one progress frame, so
+            // the new position reaches JS at the seek instead of waiting up
+            // to a second for the tick — which never comes while paused.
+            player?.let { p ->
+                p.seekTo((currentStartPosition * 1000).toLong())
+                emitProgress(p)
+            }
         }
 
         // S-native-05 (finding mobile-native-018): the progress tick is no
@@ -688,7 +696,14 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     fun setStartPosition(startPosition: Double) {
         currentStartPosition = startPosition
         if (player != null && startPosition > 0) {
-            player?.seekTo((startPosition * 1000).toLong())
+            // S-mnative-016 (finding mobile-native-016): matches the
+            // user-seek law in seekTo() — the settle posts exactly one
+            // frame at the seek (ExoPlayer.seekTo is synchronous for
+            // currentPosition, so emitProgress reads the committed spot).
+            player?.let { p ->
+                p.seekTo((startPosition * 1000).toLong())
+                emitProgress(p)
+            }
         }
     }
 
