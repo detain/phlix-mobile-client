@@ -63,10 +63,27 @@ const initialState = {
   currentAlbumError: null as string | null,
 };
 
+/**
+ * S-mdata-024 (mobile-data-021): per-slot request sequence (the MOB-5
+ * ratified cure, same law as useSearchStore): every load claims a new token
+ * and only the holder of the newest token may write its slot — rows, error
+ * and loading alike — so a response for the previously-open entity can never
+ * paint the current one: last-resolver-wins becomes latest-request-wins.
+ * Two slots, two counters on purpose: a library switch reloading albums must
+ * never strand the open-album spinner (and vice versa).
+ */
+let albumsSeq = 0;
+let albumSeq = 0;
+
 export const usePhotoStore = create<PhotoState>((set) => ({
   ...initialState,
 
-  setSelectedLibraryId: (libraryId) => set({ selectedLibraryId: libraryId }),
+  setSelectedLibraryId: (libraryId) => {
+    // S-mdata-024: switching library orphans an in-flight albums load — the
+    // old library's rows must not paint the new selection's rail.
+    albumsSeq += 1;
+    set({ selectedLibraryId: libraryId });
+  },
 
   loadPhotoLibraries: async () => {
     set({ librariesLoading: true, librariesError: null });
@@ -92,11 +109,18 @@ export const usePhotoStore = create<PhotoState>((set) => ({
   },
 
   loadAlbums: async (libraryId) => {
+    const seq = ++albumsSeq;
     set({ albumsLoading: true, albumsError: null });
     try {
       const albums = await photoManager.getAlbums(libraryId);
+      if (seq !== albumsSeq) {
+        return;
+      }
       set({ albums, albumsLoading: false });
     } catch (error) {
+      if (seq !== albumsSeq) {
+        return;
+      }
       set({
         albumsError: apiErrorMessage(error, 'Failed to load albums'),
         albumsLoading: false,
@@ -105,11 +129,18 @@ export const usePhotoStore = create<PhotoState>((set) => ({
   },
 
   loadAlbum: async (albumId, libraryId) => {
+    const seq = ++albumSeq;
     set({ currentAlbumLoading: true, currentAlbumError: null });
     try {
       const currentAlbum = await photoManager.getAlbum(albumId, libraryId);
+      if (seq !== albumSeq) {
+        return;
+      }
       set({ currentAlbum, currentAlbumLoading: false });
     } catch (error) {
+      if (seq !== albumSeq) {
+        return;
+      }
       set({
         currentAlbumError: apiErrorMessage(error, 'Failed to load album'),
         currentAlbumLoading: false,
@@ -119,5 +150,11 @@ export const usePhotoStore = create<PhotoState>((set) => ({
 
   // S-mdata-026: fresh rails per reset — the module-level seed arrays must
   // never be handed out again (syncplayStore.ts law).
-  reset: () => set({ ...initialState, photoLibraries: [], albums: [] }),
+  // S-mdata-024: bumping both tokens orphans any in-flight load so a stale
+  // response can never repaint a reset rail (useSearchStore reset law).
+  reset: () => {
+    albumsSeq += 1;
+    albumSeq += 1;
+    set({ ...initialState, photoLibraries: [], albums: [] });
+  },
 }));

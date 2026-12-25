@@ -89,6 +89,69 @@ describe('useCollectionStore', () => {
     expect(useCollectionStore.getState().currentError).toBe('nope');
   });
 
+  // S-mdata-024 (mobile-data-021): fast A→B navigation — every load claims a
+  // per-slot token (MOB-5 cure) and only the newest holder may write, so a
+  // response for the previously-open collection can never paint the current
+  // one: last-resolver-wins is replaced by latest-request-wins.
+  it('loadCollection: a superseded slow response cannot paint the current collection', async () => {
+    const bItems: MediaItem[] = [{ ...item, id: 'm2' }];
+    let resolveA: (v: { collection: Collection; items: MediaItem[] }) => void =
+      () => undefined;
+    mocked.getCollection
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ collection: Collection; items: MediaItem[] }>(
+            (r) => {
+              resolveA = r;
+            }
+          )
+      )
+      .mockResolvedValueOnce({ collection: smart, items: bItems });
+    const aP = useCollectionStore.getState().loadCollection('c1');
+    await useCollectionStore.getState().loadCollection('c2');
+    resolveA({ collection, items: [item] });
+    await aP;
+    const s = useCollectionStore.getState();
+    expect(s.currentCollection).toEqual(smart);
+    expect(s.currentItems).toEqual(bItems);
+    expect(s.currentLoading).toBe(false);
+  });
+
+  it('loadCollections: latest call wins over a slower in-flight one', async () => {
+    let resolveOld: (v: Collection[]) => void = () => undefined;
+    mocked.getCollections
+      .mockImplementationOnce(
+        () =>
+          new Promise<Collection[]>((r) => {
+            resolveOld = r;
+          })
+      )
+      .mockResolvedValueOnce([smart]);
+    const oldP = useCollectionStore.getState().loadCollections();
+    await useCollectionStore.getState().loadCollections();
+    resolveOld([collection]);
+    await oldP;
+    expect(useCollectionStore.getState().collections).toEqual([smart]);
+  });
+
+  it('reset orphans an in-flight loadCollection', async () => {
+    let resolveA: (v: { collection: Collection; items: MediaItem[] }) => void =
+      () => undefined;
+    mocked.getCollection.mockImplementationOnce(
+      () =>
+        new Promise<{ collection: Collection; items: MediaItem[] }>((r) => {
+          resolveA = r;
+        })
+    );
+    const aP = useCollectionStore.getState().loadCollection('c1');
+    useCollectionStore.getState().reset();
+    resolveA({ collection, items: [item] });
+    await aP;
+    const s = useCollectionStore.getState();
+    expect(s.currentCollection).toBeNull();
+    expect(s.currentItems).toEqual([]);
+  });
+
   // ── Mutators (rethrow + refresh state) ──
   it('createCollection reloads the list on success', async () => {
     mocked.createCollection.mockResolvedValue(collection);

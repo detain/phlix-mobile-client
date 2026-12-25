@@ -96,6 +96,17 @@ const initialState = {
   notConfigured: false,
 };
 
+/**
+ * S-mdata-024 (mobile-data-021): the guide is the store's one entity-scoped
+ * rail (it paints the channel named by `guideChannelId`), so it carries the
+ * MOB-5 ratified cure: every loadGuide claims a new token and only the
+ * holder of the newest token may write guide/guideError/guideLoading — a
+ * response for the previously-open channel can never paint the current one.
+ * Counter of its own on purpose: a channel-list reload must never strand the
+ * guide spinner (and vice versa) the way one shared counter would.
+ */
+let guideSeq = 0;
+
 export const useLiveTvStore = create<LiveTvState>((set, get) => ({
   ...initialState,
 
@@ -118,15 +129,22 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
   },
 
   loadGuide: async (query: GuideQuery = {}) => {
+    const seq = ++guideSeq;
     set({ guideLoading: true, guideError: null });
     try {
       const guide = await liveTvManager.getGuide(query);
+      if (seq !== guideSeq) {
+        return;
+      }
       set({
         guide,
         guideChannelId: query.channelId ?? null,
         guideLoading: false,
       });
     } catch (error) {
+      if (seq !== guideSeq) {
+        return;
+      }
       if (isNotConfiguredError(error)) {
         set({ notConfigured: true, guideLoading: false, guide: [] });
         return;
@@ -250,5 +268,10 @@ export const useLiveTvStore = create<LiveTvState>((set, get) => ({
 
   // S-mdata-026: fresh rails per reset — the module-level seed arrays must
   // never be handed out again (syncplayStore.ts law).
-  reset: () => set({ ...initialState, channels: [], guide: [], recordings: [], upcoming: [], seriesRules: [] }),
+  // S-mdata-024: bumping the guide token orphans an in-flight load so a
+  // stale channel's guide can never repaint a reset rail.
+  reset: () => {
+    guideSeq += 1;
+    set({ ...initialState, channels: [], guide: [], recordings: [], upcoming: [], seriesRules: [] });
+  },
 }));

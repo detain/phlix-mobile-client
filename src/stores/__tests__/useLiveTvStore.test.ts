@@ -122,6 +122,48 @@ describe('useLiveTvStore', () => {
     expect(s.notConfigured).toBe(false);
   });
 
+  // S-mdata-024 (mobile-data-021): fast A→B channel navigation — every
+  // loadGuide claims a token (MOB-5 cure) and only the newest holder may
+  // write, so a response for the previously-open channel can never paint the
+  // current one: last-resolver-wins is replaced by latest-request-wins.
+  it('loadGuide: a superseded slow channel cannot paint the current one', async () => {
+    const programB: Program = { ...program, id: 'p2', channel_id: 'c2' };
+    let resolveA: (v: Program[]) => void = () => undefined;
+    mocked.getGuide
+      .mockImplementationOnce(
+        () =>
+          new Promise<Program[]>((r) => {
+            resolveA = r;
+          })
+      )
+      .mockResolvedValueOnce([programB]);
+    const aP = useLiveTvStore.getState().loadGuide({ channelId: 'c1' });
+    await useLiveTvStore.getState().loadGuide({ channelId: 'c2' });
+    resolveA([program]);
+    await aP;
+    const s = useLiveTvStore.getState();
+    expect(s.guide).toEqual([programB]);
+    expect(s.guideChannelId).toBe('c2');
+    expect(s.guideLoading).toBe(false);
+  });
+
+  it('reset orphans an in-flight loadGuide', async () => {
+    let resolveA: (v: Program[]) => void = () => undefined;
+    mocked.getGuide.mockImplementationOnce(
+      () =>
+        new Promise<Program[]>((r) => {
+          resolveA = r;
+        })
+    );
+    const aP = useLiveTvStore.getState().loadGuide({ channelId: 'c1' });
+    useLiveTvStore.getState().reset();
+    resolveA([program]);
+    await aP;
+    const s = useLiveTvStore.getState();
+    expect(s.guide).toEqual([]);
+    expect(s.guideChannelId).toBeNull();
+  });
+
   it('loadRecordings stores recordings', async () => {
     mocked.getRecordings.mockResolvedValue([recording]);
     await useLiveTvStore.getState().loadRecordings('pending');

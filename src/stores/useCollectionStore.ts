@@ -72,16 +72,35 @@ const initialState = {
   currentError: null as string | null,
 };
 
+/**
+ * S-mdata-024 (mobile-data-021): per-slot request sequence (the MOB-5
+ * ratified cure, same law as useSearchStore): every load claims a new token
+ * and only the holder of the newest token may write its slot — rows, error
+ * and loading alike — so a response for the previously-open entity can never
+ * paint the current one: last-resolver-wins becomes latest-request-wins.
+ * Two slots, two counters on purpose: a list reload must never strand the
+ * detail spinner (and vice versa) the way one shared counter would.
+ */
+let collectionsSeq = 0;
+let currentSeq = 0;
+
 export const useCollectionStore = create<CollectionState>((set, get) => ({
   ...initialState,
 
   // ── Loaders ──
   loadCollections: async () => {
+    const seq = ++collectionsSeq;
     set({ collectionsLoading: true, collectionsError: null });
     try {
       const collections = await collectionManager.getCollections();
+      if (seq !== collectionsSeq) {
+        return;
+      }
       set({ collections, collectionsLoading: false });
     } catch (error) {
+      if (seq !== collectionsSeq) {
+        return;
+      }
       set({
         collectionsError: apiErrorMessage(error, 'Failed to load collections'),
         collectionsLoading: false,
@@ -90,15 +109,22 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
   },
 
   loadCollection: async (id: string) => {
+    const seq = ++currentSeq;
     set({ currentLoading: true, currentError: null });
     try {
       const { collection, items } = await collectionManager.getCollection(id);
+      if (seq !== currentSeq) {
+        return;
+      }
       set({
         currentCollection: collection,
         currentItems: items,
         currentLoading: false,
       });
     } catch (error) {
+      if (seq !== currentSeq) {
+        return;
+      }
       set({
         currentError: apiErrorMessage(error, 'Failed to load collection'),
         currentLoading: false,
@@ -222,5 +248,11 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
 
   // S-mdata-026: fresh rails per reset — the module-level seed arrays must
   // never be handed out again (syncplayStore.ts law).
-  reset: () => set({ ...initialState, collections: [], currentItems: [] }),
+  // S-mdata-024: bumping both tokens orphans any in-flight load so a stale
+  // response can never repaint a reset rail (useSearchStore reset law).
+  reset: () => {
+    collectionsSeq += 1;
+    currentSeq += 1;
+    set({ ...initialState, collections: [], currentItems: [] });
+  },
 }));

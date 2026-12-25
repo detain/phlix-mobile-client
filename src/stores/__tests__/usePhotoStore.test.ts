@@ -116,6 +116,78 @@ describe('usePhotoStore', () => {
     expect(usePhotoStore.getState().currentAlbumError).toBe('fail');
   });
 
+  // S-mdata-024 (mobile-data-021): fast A→B navigation — every load claims a
+  // per-slot token (MOB-5 cure) and only the newest holder may write, so a
+  // response for the previously-open album can never paint the current one:
+  // last-resolver-wins is replaced by latest-request-wins.
+  it('loadAlbum: a superseded slow response cannot paint the current album', async () => {
+    const albumB: PhotoAlbum = { ...album, id: 'a2', photo_count: 5 };
+    let resolveA: (v: PhotoAlbum) => void = () => undefined;
+    mockedPhoto.getAlbum
+      .mockImplementationOnce(
+        () =>
+          new Promise<PhotoAlbum>((r) => {
+            resolveA = r;
+          })
+      )
+      .mockResolvedValueOnce(albumB);
+    const aP = usePhotoStore.getState().loadAlbum('a1', 'ph1');
+    await usePhotoStore.getState().loadAlbum('a2', 'ph1');
+    resolveA(album);
+    await aP;
+    const s = usePhotoStore.getState();
+    expect(s.currentAlbum).toEqual(albumB);
+    expect(s.currentAlbumLoading).toBe(false);
+  });
+
+  it('loadAlbums: latest library wins over a slower in-flight one', async () => {
+    const albumsB: PhotoAlbum[] = [{ ...album, id: 'b1' }];
+    let resolveOld: (v: PhotoAlbum[]) => void = () => undefined;
+    mockedPhoto.getAlbums
+      .mockImplementationOnce(
+        () =>
+          new Promise<PhotoAlbum[]>((r) => {
+            resolveOld = r;
+          })
+      )
+      .mockResolvedValueOnce(albumsB);
+    const oldP = usePhotoStore.getState().loadAlbums('ph1');
+    await usePhotoStore.getState().loadAlbums('ph2');
+    resolveOld([album]);
+    await oldP;
+    expect(usePhotoStore.getState().albums).toEqual(albumsB);
+  });
+
+  it('setSelectedLibraryId orphans an in-flight loadAlbums', async () => {
+    let resolveOld: (v: PhotoAlbum[]) => void = () => undefined;
+    mockedPhoto.getAlbums.mockImplementationOnce(
+      () =>
+        new Promise<PhotoAlbum[]>((r) => {
+          resolveOld = r;
+        })
+    );
+    const oldP = usePhotoStore.getState().loadAlbums('ph1');
+    usePhotoStore.getState().setSelectedLibraryId('ph2');
+    resolveOld([album]);
+    await oldP;
+    expect(usePhotoStore.getState().albums).toEqual([]);
+  });
+
+  it('reset orphans an in-flight loadAlbum', async () => {
+    let resolveA: (v: PhotoAlbum) => void = () => undefined;
+    mockedPhoto.getAlbum.mockImplementationOnce(
+      () =>
+        new Promise<PhotoAlbum>((r) => {
+          resolveA = r;
+        })
+    );
+    const aP = usePhotoStore.getState().loadAlbum('a1', 'ph1');
+    usePhotoStore.getState().reset();
+    resolveA(album);
+    await aP;
+    expect(usePhotoStore.getState().currentAlbum).toBeNull();
+  });
+
   it('setSelectedLibraryId updates the selection', () => {
     usePhotoStore.getState().setSelectedLibraryId('ph9');
     expect(usePhotoStore.getState().selectedLibraryId).toBe('ph9');
