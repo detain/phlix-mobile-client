@@ -120,7 +120,10 @@ describe('PhlixPlayerView.swift — every programmatic seek posts one frame at c
     expect(emitter).toContain('player.currentTime().seconds');
     expect(emitter).toContain('"currentTime"');
     expect(emitter).toContain('"duration"');
-    expect(emitter).toContain('playerItem?.duration.seconds ?? 0');
+    // S-mnative-014 re-anchor: the duration leg of the payload now rides the
+    // KVO cache (sanitized at source) instead of the synchronous
+    // playerItem?.duration.seconds read this pin used to carry.
+    expect(emitter).toContain('"duration": cachedDurationSeconds');
   });
 
   it('(2) seekTo posts exactly one frame from its seek completion', () => {

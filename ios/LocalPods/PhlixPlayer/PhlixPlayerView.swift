@@ -115,6 +115,21 @@ class PhlixPlayerViewWrapper: UIView {
     // starts playing once more.
     private var didFinishPlaying = false
 
+    // S-mnative-014 (findings mobile-native-014/020): the KVO-cached
+    // presentation duration in seconds. The 1 Hz periodic tick and the seek
+    // commit frames used to read `playerItem?.duration.seconds` SYNCHRONOUSLY
+    // on the main queue: until the presentation loads, AVPlayerItem.duration
+    // answers kCMTimeIndefinite and `.seconds` is NaN — a non-finite value
+    // crossing the bridge poisons the JS progress mirror and every clamp
+    // built on it. The value now rides the "duration" KVO observer armed in
+    // loadVideo(), sanitized at the source by sanitizedDurationSeconds():
+    // only a finite positive duration is cached, anything else lands as the
+    // honest 0 the JS lane already understands (wireUnits unknown-duration
+    // law). cleanup() strips the observer and re-zeroes the cache on every
+    // src switch and on teardown, so the outgoing title's runtime can never
+    // ride the incoming one's first frames.
+    private var cachedDurationSeconds: Double = 0
+
     // S-mnative-031 (finding mobile-native-033): the audio-session dirty
     // flag. ensureAudioSession() used to run setCategory/setActive — two
     // system round-trips into the app-global AVAudioSession — on EVERY play
@@ -539,6 +554,11 @@ class PhlixPlayerViewWrapper: UIView {
         // MOB-10: buffering feedback (Android parity: 'buffering' → 'ready').
         playerItem?.addObserver(self, forKeyPath: "isPlaybackBufferEmpty", options: [.new], context: nil)
         playerItem?.addObserver(self, forKeyPath: "isPlaybackLikelyToKeepUp", options: [.new], context: nil)
+        // S-mnative-014 (findings mobile-native-014/020): the presentation
+        // duration arrives asynchronously — arm the KVO cache per item, like
+        // the status/buffering observers above; cleanup() strips it on every
+        // src switch and on teardown.
+        playerItem?.addObserver(self, forKeyPath: "duration", options: [.new], context: nil)
         // S-mnative-001 (finding mobile-native-001): the play/pause edge
         // source. AVPlayer.timeControlStatus is KVO-observable, so 'play'/
         // 'pause' frames ride its .playing/.paused transitions and are minted
@@ -549,9 +569,13 @@ class PhlixPlayerViewWrapper: UIView {
         // Add time observer
         let interval = CMTime(seconds: 1.0, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            // S-mnative-014: the tick serves the KVO-cached duration — no
+            // synchronous playerItem?.duration read on the main queue, and a
+            // non-finite duration can never enter the frame (cache is 0
+            // until a finite positive value is observed).
             self?.onProgress?([
                 "currentTime": time.seconds,
-                "duration": self?.playerItem?.duration.seconds ?? 0
+                "duration": self?.cachedDurationSeconds ?? 0
             ])
         }
 
@@ -714,7 +738,30 @@ class PhlixPlayerViewWrapper: UIView {
             if playerItem?.isPlaybackLikelyToKeepUp == true {
                 onPlaybackEvent?(["event": "ready"])
             }
+        } else if keyPath == "duration" {
+            // S-mnative-014 (findings mobile-native-014/020): refresh the
+            // progress-frame duration cache. Read the OBSERVED item, not the
+            // live `playerItem?` property (S-mnative-001 r1-info law: a
+            // callback racing cleanup()'s strip must never be answered with
+            // the NEW item's value), and sanitize at the source so only a
+            // finite positive duration is ever cached.
+            guard let observed = object as? AVPlayerItem else { return }
+            cachedDurationSeconds = Self.sanitizedDurationSeconds(observed.duration)
         }
+    }
+
+    // S-mnative-014 (findings mobile-native-014/020): the duration sanitizer
+    // — single source turning an AVPlayerItem.duration CMTime into the
+    // seconds value this view caches and emits. Until the presentation
+    // loads, duration is kCMTimeIndefinite, and open-ended streams answer
+    // kCMTimePositiveInfinity — both `.seconds` to NaN (the NSNotFound
+    // shape), which used to cross the bridge straight into the JS progress
+    // mirror. Every non-finite or non-positive answer collapses to the
+    // honest 0 the JS lane already treats as "duration unknown"
+    // (wireUnits.ts stepSeekSeconds law); NaN never enters a frame.
+    private static func sanitizedDurationSeconds(_ d: CMTime) -> Double {
+        let seconds = CMTimeGetSeconds(d)
+        return seconds.isFinite && seconds > 0 ? seconds : 0
     }
 
     // S-mnative-001 r2 (r1 major): "not at item end" test backing the
@@ -887,9 +934,11 @@ class PhlixPlayerViewWrapper: UIView {
     // per-seek emitProgress in seekTo() (S-native-05) is the parity source.
     private func postProgressFrame() {
         guard let player else { return }
+        // S-mnative-014: duration rides the KVO cache here too — the seek
+        // commit frame must carry the same sanitized value as the tick.
         onProgress?([
             "currentTime": player.currentTime().seconds,
-            "duration": playerItem?.duration.seconds ?? 0
+            "duration": cachedDurationSeconds
         ])
     }
 
@@ -978,6 +1027,13 @@ class PhlixPlayerViewWrapper: UIView {
             playerItem?.removeObserver(self, forKeyPath: "status")
             playerItem?.removeObserver(self, forKeyPath: "isPlaybackBufferEmpty")
             playerItem?.removeObserver(self, forKeyPath: "isPlaybackLikelyToKeepUp")
+            // S-mnative-014: strip the duration observer loadVideo armed, and
+            // re-zero the cache BEFORE the outgoing item is released — a src
+            // switch must never ride the previous title's runtime on the
+            // incoming one's first frames (0 = honest "unknown" until the
+            // new item's KVO lands).
+            playerItem?.removeObserver(self, forKeyPath: "duration")
+            cachedDurationSeconds = 0
         }
         // S-mnative-001: strip the edge observer loadVideo armed. cleanup()
         // runs BOTH at the head of loadVideo (src switch) and inside
