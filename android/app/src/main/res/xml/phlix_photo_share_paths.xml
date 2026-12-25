@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  android/app/src/main/res/xml/phlix_photo_share_paths.xml
+
+  S-monce-026 (finding mobile-once-027): the FileProvider path table for the
+  photo SHARE leg only. ACTION_SEND cannot hand another app a raw
+  file:// URI (android.os.FileUriExposedException since API 24), so the
+  fetched photo lands in the app cache under phlix-share/ and the provider
+  declared in AndroidManifest.xml publishes a content:// URI for exactly
+  that directory. Saves do NOT go through this provider — they insert
+  straight into MediaStore.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="phlix_photo_share"
+        path="phlix-share/" />
+</paths>

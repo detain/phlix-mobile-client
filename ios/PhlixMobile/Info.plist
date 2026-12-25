@@ -104,6 +104,16 @@
 	     what the OS shows in that prompt. -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>Phlix uses Face ID to confirm it is you before unlocking the sign-in stored in this device's keychain.</string>
+	<!-- S-monce-026 (finding mobile-once-027): the photo viewer's Save arm
+	     writes the current photo into the system library via
+	     PHPhotoLibrary.performChanges under the ADD-ONLY authorization
+	     (ios/LocalPods/PhlixPlayer/PhlixPhotoSaver.swift) — no read access
+	     is requested or needed, so only NSPhotoLibraryAddUsageDescription
+	     is declared (the read key NSPhotoLibraryUsageDescription stays
+	     absent on purpose: the app never enumerates the user's library).
+	     Without this string iOS kills the prompt — and the save — outright. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Phlix saves the photo you choose into your Photo Library so it stays on this device.</string>
 	<!-- M-MOBILE-17 (review mobile__crossfe): NSLocationWhenInUseUsageDescription
 	     (empty string) and UIRequiredDeviceCapabilities armv7 were RN template
 	     residue — CoreLocation is never linked (grep of pbxproj/podspec empty)

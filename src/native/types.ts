@@ -440,3 +440,38 @@ export interface PhlixRandomInterface extends NativeModule {
   /** Resolves `byteCount` CSPRNG bytes as a lowercase hex string. */
   randomHex(byteCount: number): Promise<string>;
 }
+
+/**
+ * S-monce-026 (finding mobile-once-027): photo save-to-gallery + system share.
+ *
+ * Method signatures MUST stay byte-for-byte aligned across this TS interface,
+ * the iOS module (`ios/LocalPods/PhlixPlayer/PhlixPhotoSaver.swift` + `.m`,
+ * PHPhotoLibrary addOnly / UIActivityViewController) and the Android module
+ * (`android/.../photos/PhlixPhotoSaverModule.kt`, MediaStore.Images /
+ * ACTION_SEND chooser).
+ *
+ * `url` is the server's SIGNED `full_url` (token embedded — no auth header);
+ * `fileName` is the sanitized display name from the JS wrapper
+ * (`deriveSaveFileName` in src/native/PhlixPhotoSaver.ts).
+ *
+ * Reject codes shared by both platforms: `E_PHOTO_ARGS` (not an http(s) URL),
+ * `E_PHOTO_PERM` (the OS refused the gallery write — iOS addOnly denial; on
+ * Android the legacy grant is requested JS-side, so this is a MediaStore
+ * SecurityException), anything else is an operational failure.
+ *
+ * NOTE(E3-native convention): the native arms are CI-compile-gated only —
+ * no device/simulator run happens in this venue.
+ */
+export interface PhlixPhotoSaverInterface extends NativeModule {
+  /**
+   * Download `url` and insert it into the system photo library
+   * (Android MediaStore Pictures / iOS PHPhotoLibrary addOnly).
+   * Resolves a human-readable location string.
+   */
+  savePhoto(url: string, fileName: string): Promise<string>;
+  /**
+   * Present the SYSTEM share sheet with the photo (Android ACTION_SEND
+   * chooser / iOS UIActivityViewController). Resolves once the sheet is up.
+   */
+  sharePhoto(url: string, fileName: string): Promise<string>;
+}

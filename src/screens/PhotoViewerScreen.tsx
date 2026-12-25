@@ -14,6 +14,7 @@ import {
   Text,
   TouchableOpacity,
   Image,
+  Alert,
   useWindowDimensions,
   type FlatListProps,
 } from 'react-native';
@@ -31,6 +32,16 @@ import { EmptyState } from '../components/ui/EmptyState';
 import CloseGlyph from '../components/ui/CloseGlyph'; // MW-103 / ui-002
 import { clampIndex, nextSlideIndex } from './photos/photoScreenHelpers';
 import { useAppActiveInterval } from '../utils/useAppActiveInterval';
+// S-monce-026 (finding mobile-once-027): save-to-gallery + system share over
+// the native PhlixPhotoSaver module (no npm dependency — see the seam file
+// for why RN core Share cannot carry a photo file on Android).
+import {
+  PhotoSaverError,
+  deriveSaveFileName,
+  photoSaverAvailable,
+  savePhotoToGallery,
+  sharePhotoFile,
+} from '../native/PhlixPhotoSaver';
 
 type PhotoViewerRouteProp = RouteProp<RootStackParamList, 'PhotoViewer'>;
 
@@ -60,6 +71,17 @@ const PhotoViewerScreen: React.FC = () => {
   const [slideIntervalMs, setSlideIntervalMs] = useState(
     SLIDESHOW_DEFAULT_INTERVAL * 1000
   );
+  // S-monce-026 (finding mobile-once-027): one in-flight photo action at a
+  // time — a second tap while a save/share fetch is running is DROPPED,
+  // never stacked. The gate is a REF, not state: the ui-024 law in this
+  // file (the slideshow arm) — two quick taps both read the STALE state
+  // closure, so a state gate admits the race it exists to prevent.
+  const photoActionInFlight = useRef(false);
+  // The native save/share arms exist only on a real build; under Jest or a
+  // build whose module registration failed the buttons are HIDDEN rather
+  // than offered dead (photoSaverAvailable law, same stance as the
+  // passkey seam's unavailable message).
+  const saverReady = photoSaverAvailable();
 
   const listRef = useRef<FlatList<Photo>>(null);
   // mobile-ui-045: the 50 ms scroll-retry below is this screen's only
@@ -210,6 +232,62 @@ const PhotoViewerScreen: React.FC = () => {
     setSlideshowOn(true);
   }, [stopSlideshow, libraryId, albumId]);
 
+  // S-monce-026 (finding mobile-once-027): Save writes the CURRENT photo's
+  // signed full_url into the device gallery; Share hands the same bytes to
+  // the system chooser. Both read the focused photo at PRESS time (not
+  // render time) so a mid-flight swipe can never save the wrong frame.
+  // Denial handling: the seam throws a typed PhotoSaverError whose message
+  // is already honest user copy (permission denials name the Settings
+  // path); anything else falls back through the one error door's shape.
+  const runPhotoAction = useCallback(
+    async (
+      action: (url: string, fileName: string) => Promise<unknown>,
+      failureFallback: string
+    ): Promise<void> => {
+      if (photoActionInFlight.current) {
+        return;
+      }
+      const photo = photos[currentIndex];
+      if (!photo) {
+        return;
+      }
+      photoActionInFlight.current = true;
+      try {
+        await action(
+          photo.full_url,
+          deriveSaveFileName(photo.name, photo.id)
+        );
+      } catch (err) {
+        Alert.alert(
+          failureFallback,
+          err instanceof PhotoSaverError
+            ? err.message
+            : 'Something went wrong. Please try again.'
+        );
+      } finally {
+        photoActionInFlight.current = false;
+      }
+    },
+    [photos, currentIndex]
+  );
+
+  const handleSavePhoto = useCallback(async (): Promise<void> => {
+    await runPhotoAction(
+      async (url, fileName) => {
+        await savePhotoToGallery(url, fileName);
+        Alert.alert('Saved', 'The photo was saved to your device gallery.');
+      },
+      'Could not save'
+    );
+  }, [runPhotoAction]);
+
+  const handleSharePhoto = useCallback(async (): Promise<void> => {
+    await runPhotoAction(
+      (url, fileName) => sharePhotoFile(url, fileName),
+      'Could not share'
+    );
+  }, [runPhotoAction]);
+
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
       const first = viewableItems[0];
@@ -333,6 +411,29 @@ const PhotoViewerScreen: React.FC = () => {
             {currentIndex + 1} / {photos.length}
           </Text>
           <View style={styles.topBarActions} pointerEvents="box-none">
+            {/* S-monce-026 (finding mobile-once-027): Save (camera roll /
+                Files) + Share for the CURRENT photo. Rendered only when the
+                native arm exists — a dead button is worse than none. */}
+            {saverReady && (
+              <TouchableOpacity
+                style={styles.slideshowBtn}
+                onPress={handleSavePhoto}
+                accessibilityRole="button"
+                accessibilityLabel="Save photo to device"
+              >
+                <Text style={styles.slideshowBtnText}>Save</Text>
+              </TouchableOpacity>
+            )}
+            {saverReady && (
+              <TouchableOpacity
+                style={styles.slideshowBtn}
+                onPress={handleSharePhoto}
+                accessibilityRole="button"
+                accessibilityLabel="Share photo"
+              >
+                <Text style={styles.slideshowBtnText}>Share</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={styles.slideshowBtn}
               onPress={handleToggleSlideshow}

@@ -9,13 +9,16 @@ Pod::Spec.new do |s|
   s.author       = { "Joe Huss" => "detain@interserver.net" }
   s.platform     = :ios, "15.1"
   s.source       = { :path => "." }
-  # The glob already includes PhlixWebAuthn.swift/.m (E10e passkey module) and
-  # PhlixRandom.swift/.m (M7 CSPRNG module) — no explicit source list to maintain.
+  # The glob already includes PhlixWebAuthn.swift/.m (E10e passkey module),
+  # PhlixRandom.swift/.m (M7 CSPRNG module) and PhlixPhotoSaver.swift/.m
+  # (S-monce-026 gallery save/share) — no explicit source list to maintain.
   s.source_files = "*.{h,m,swift}"
   s.swift_version = "5.0"
   # AuthenticationServices powers the WebAuthn/passkey ceremony (E10e); AVKit +
   # AVFoundation back the video player; Security provides SecRandomCopyBytes
-  # for the device-identity CSPRNG (M7). All are system frameworks.
-  s.frameworks   = "AVKit", "AVFoundation", "AuthenticationServices", "Security"
+  # for the device-identity CSPRNG (M7); Photos + UIKit back the photo
+  # save-to-gallery / system-share module (S-monce-026). All are system
+  # frameworks.
+  s.frameworks   = "AVKit", "AVFoundation", "AuthenticationServices", "Security", "Photos", "UIKit"
   s.dependency "React-Core"
 end

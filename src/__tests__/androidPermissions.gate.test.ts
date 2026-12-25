@@ -39,6 +39,15 @@ describe('AndroidManifest notification permission (review mobile__crossfe M3)', 
  * re-declaration (or a resurrection of the legacy pair) reddens the gate
  * instead of silently shipping. If a real gallery feature lands, its lane
  * updates this table in the SAME change that wires the consumer.
+ *
+ * S-monce-026 (finding mobile-once-027) IS that change for the WRITE leg:
+ * the photo viewer gained a real gallery consumer
+ * (android/.../photos/PhlixPhotoSaverModule.kt + the JS permission request
+ * in src/native/PhlixPhotoSaver.ts), so WRITE_EXTERNAL_STORAGE is
+ * re-declared — LEGACY-ONLY (maxSdkVersion 28; on API 29+ the
+ * MediaStore.Images insert is permission-free and the grant must NOT ride
+ * along). The READ trio and READ_EXTERNAL_STORAGE stay retired: the app
+ * still never reads the gallery, and this gate keeps it that way.
  */
 describe('AndroidManifest media-permission retirement (review mobile__crossfe, MW-013)', () => {
   const DEAD_MEDIA_PERMISSIONS = [
@@ -46,10 +55,15 @@ describe('AndroidManifest media-permission retirement (review mobile__crossfe, M
     'android.permission.READ_MEDIA_VIDEO',
     'android.permission.READ_MEDIA_AUDIO',
     'android.permission.READ_EXTERNAL_STORAGE',
-    'android.permission.WRITE_EXTERNAL_STORAGE',
   ];
 
   it.each(DEAD_MEDIA_PERMISSIONS)('does not declare %s', (permission) => {
     expect(manifest).not.toContain(`<uses-permission android:name="${permission}"`);
+  });
+
+  it('declares WRITE_EXTERNAL_STORAGE legacy-only (maxSdkVersion 28) for the photo-save lane (S-monce-026)', () => {
+    expect(manifest).toContain(
+      '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
+    );
   });
 });

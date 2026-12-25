@@ -12,6 +12,7 @@ import com.phlixmobile.player.PhlixPlayerPackage
 import com.phlixmobile.download.PhlixDownloaderPackage
 import com.phlixmobile.webauthn.PhlixWebAuthnPackage
 import com.phlixmobile.random.PhlixRandomPackage
+import com.phlixmobile.photos.PhlixPhotoSaverPackage
 
 class MainApplication : Application(), ReactApplication {
 
@@ -25,6 +26,7 @@ class MainApplication : Application(), ReactApplication {
               add(PhlixDownloaderPackage())  // Native downloader (E4) — WorkManager-backed engine (S-native-13)
               add(PhlixWebAuthnPackage())  // Native WebAuthn / passkeys (E10e)
               add(PhlixRandomPackage())  // CSPRNG bytes for device identity (M7)
+              add(PhlixPhotoSaverPackage())  // Photo save-to-gallery + system share (S-monce-026)
             },
     )
   }

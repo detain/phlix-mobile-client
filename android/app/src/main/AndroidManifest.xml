@@ -22,6 +22,20 @@
          the app's build intermediates is the acceptance evidence for
          the single entry carrying the type. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- S-monce-026 (finding mobile-once-027): photo save-to-gallery. This is
+         the change the MW-013 paragraph below pre-authorized — "If gallery
+         access is ever built, the declaration AND the request AND the
+         consumer land in that one change." The declaration is LEGACY-ONLY
+         (maxSdkVersion 28): on API 29+ scoped storage a MediaStore.Images
+         insert needs no runtime permission at all, so the grant is requested
+         in JS (ensureAndroidLegacyWritePermission in
+         src/native/PhlixPhotoSaver.ts, gated on Platform.Version < 29) and
+         consumed by android/.../photos/PhlixPhotoSaverModule.kt. The READ
+         trio and READ_EXTERNAL_STORAGE stay retired — this app never reads
+         the gallery. The retirement gate
+         (src/__tests__/androidPermissions.gate.test.ts) is updated in THIS
+         change to pin exactly this shape. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- M-MOBILE-13 (review mobile__crossfe): the legacy READ/WRITE_EXTERNAL_STORAGE
          pair is retired. Nothing in this app reads or writes shared storage
          through the deprecated APIs — zero MediaStore/Environment usage in
@@ -286,5 +300,24 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+        <!-- S-monce-026 (finding mobile-once-027): FileProvider for the photo
+             SHARE leg. ACTION_SEND cannot carry a raw file:// URI to another
+             app (FileUriExposedException since API 24), so the fetched photo
+             lands in the app cache under phlix-share/ and this provider
+             publishes a content:// URI for exactly that directory (path
+             table: res/xml/phlix_photo_share_paths.xml). The authority
+             suffix .phlixphotoshare is composed from the runtime package
+             name in PhlixPhotoSaverModule.kt, so the debug .applicationIdSuffix
+             stays honest. exported=false: only the granted content URI, never
+             the provider, is reachable. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.phlixphotoshare"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/phlix_photo_share_paths" />
+        </provider>
     </application>
 </manifest>
