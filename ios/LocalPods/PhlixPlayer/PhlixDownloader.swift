@@ -138,6 +138,17 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // destinations anchor. One pending frame per taskId: a task settles
     // once. (sessionQueue-owned)
     private var pendingTerminals: [String: [String: String]] = [:]
+    // S-mnative-007 (finding mobile-native-007): taskIdentifiers of
+    // generations retired by startDownloadOnQueue's supersede leg. Their
+    // delegate callbacks must stay silent — a superseded writer can
+    // neither move its temp file onto the destination the fresh generation
+    // now owns nor emit a terminal frame that settles the row its
+    // replacement is driving (Android parity: the identity-keyed
+    // superseded exit, PhlixDownloadRegistry.supersedeRunning — a REPLACE
+    // stop reaches the worker only via onStopped). Consumed by the two
+    // terminal delegate arms; didWriteData checks without consuming.
+    // (sessionQueue-owned)
+    private var supersededIdentifiers: Set<Int> = []
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(
@@ -599,6 +610,52 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             return
         }
 
+        // S-mnative-007 (finding mobile-native-007): SUPERSEDE parity with
+        // Android, whose facade marks the prior occupant
+        // (PhlixDownloadRegistry.supersedeRunning) and re-enqueues under
+        // ExistingWorkPolicy.REPLACE before registering the fresh drive.
+        // iOS had neither: a start re-issued for an id that STILL has a live
+        // task — the realistic interleave is the background relaunch, where
+        // rebuildTaskMaps re-adopts the still-streaming Foundation task into
+        // `tasks` while JS's boot reconcile re-queues the same row and the
+        // pump re-issues it — registered a SECOND URLSessionDownloadTask on
+        // ONE destination: two writers, and whichever finished last moved
+        // its temp file over the other's (or over a file already complete),
+        // each with its own terminal frame for one row. Every prior
+        // generation sharing the taskId OR the destination is cancelled and
+        // de-mapped BEFORE the fresh task registers, and its identifier is
+        // blacklisted so its late delegate callbacks stay silent — the path
+        // now belongs to the fresh generation. Runs after the containment
+        // and scheme refusals (a refused start never kills a healthy
+        // incumbent) and after the destination re-registration above (the
+        // ledger write-back order stays register → persist).
+        if let prior = tasks[taskId] {
+            supersededIdentifiers.insert(prior.taskIdentifier)
+            identifierToTaskId[prior.taskIdentifier] = nil
+            tasks[taskId] = nil
+            prior.cancel()
+        }
+        // Destination-keyed leg: a DIFFERENT row's live task writing this
+        // same path (server-supplied ids sanitize to colliding filenames —
+        // the store dedupes by itemId, not by the sanitized name). Its run
+        // is dead; unlike the same-id leg its JS row must settle honestly,
+        // so it rides the terminal error lane and its ledger anchor is
+        // pruned first — the path belongs to the id being registered now.
+        for (otherId, otherTask) in tasks where otherId != taskId, destinations[otherId] == localPath {
+            supersededIdentifiers.insert(otherTask.taskIdentifier)
+            identifierToTaskId[otherTask.taskIdentifier] = nil
+            tasks[otherId] = nil
+            lastProgressBytes[otherId] = nil
+            lastProgressAtMs[otherId] = nil
+            destinations[otherId] = nil
+            persistDestinations()
+            otherTask.cancel()
+            emitTerminal(PhlixDownloader.kError, [
+                "taskId": otherId,
+                "error": "Download superseded: another download now writes this file",
+            ])
+        }
+
         let task: URLSessionDownloadTask
         // phlix-mobile-native-007: a resume token is a hint, not a right.
         // Foundation embeds the ORIGINAL request in it — the signed URL from
@@ -832,6 +889,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        // S-mnative-007: a superseded generation may still deliver one or
+        // two progress callbacks after cancel() (Foundation drains the
+        // delegate queue asynchronously). Its bytes describe a run the
+        // fresh generation replaced — never cross the bridge, and never
+        // resolve (resolveTaskId would backfill the reverse map for the
+        // dead identifier). CHECKED, not consumed: the terminal arms retire
+        // the blacklist entry.
+        if supersededIdentifiers.contains(downloadTask.taskIdentifier) { return }
         // S-native-10b: resolve through the ledger-anchored fallback so a
         // relaunched (or backfilled) task keeps reporting progress instead of
         // silently dropping every didWriteData on a reverse-map miss. The
@@ -871,6 +936,19 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        // S-mnative-007: the superseded generation's temp file must NEVER
+        // move onto the destination — a fresh generation owns that path now
+        // (same-id re-issue) or another row's start took it (destination
+        // collision, whose anchor this leg already pruned). Returning
+        // without a move leaves the temp location for Foundation to
+        // discard, and the row the fresh writer drives is settled by the
+        // fresh writer. Retire the blacklist entry: this callback is the
+        // superseded task's last word (a task either finishes or fails —
+        // the didComplete arm below is the sibling retire).
+        if supersededIdentifiers.contains(downloadTask.taskIdentifier) {
+            supersededIdentifiers.remove(downloadTask.taskIdentifier)
+            return
+        }
         // phlix-mobile-native-006: after a background relaunch the in-memory
         // reverse map is empty while Foundation re-delivers the completed task
         // — the old bare guard dropped the finished file on the floor. Resolve
@@ -1002,6 +1080,17 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // the old map-only lookup missed every re-adopted task, so the killed
         // process's failed download never emitted kError.
         guard let error = error else { return }
+        // S-mnative-007: the superseded generation's cancel echo (plain
+        // cancel() surfaces here as NSURLErrorCancelled) and any real
+        // post-retire failure both stay silent — the row it drove is owned
+        // by the fresh generation (same id) or already settled honestly by
+        // the collision leg's kError. Checked BEFORE resolving: a resolve
+        // would backfill the reverse map for the dead identifier. Retire the
+        // blacklist entry — this is the superseded task's last word.
+        if supersededIdentifiers.contains(task.taskIdentifier) {
+            supersededIdentifiers.remove(task.taskIdentifier)
+            return
+        }
         guard let taskId = resolveTaskId(for: task) else { return }
         // A user-initiated cancel(byProducingResumeData:) surfaces here too;
         // the pause arm above already dropped the identifier mapping AND (with

@@ -174,6 +174,20 @@ class DownloadService {
   private activeDownloads: Set<string> = new Set();
   private listeners: Set<(task: DownloadTask) => void> = new Set();
   private resumeData: Map<string, { downloadedBytes: number }> = new Map();
+  // S-mnative-007 (finding mobile-native-007): destination path -> the LIVE
+  // task id writing it. Two rows CAN name one file (server ids are content:
+  // 'x-1' and 'x_1' sanitize to the same filename, and the store dedupes by
+  // itemId, not by the sanitized name), and the old lane handed the bridge
+  // both starts: iOS ran two URLSessionDownloadTasks on one destination (the
+  // loser's terminal frame settled a row the winner was still writing),
+  // Android two workers. The service owns the ONE queue both platforms
+  // drain, so the single-writer law rides at this choke point:
+  // beginDownload supersedes any live holder of a destination before
+  // claiming it (Android supersedeRunning + REPLACE parity; the same law is
+  // mirrored natively in PhlixDownloader.swift's startDownloadOnQueue for
+  // writers this process never registered — e.g. a task re-adopted by the
+  // background relaunch while the boot reconcile re-issued its row).
+  private activeDestinations: Map<string, string> = new Map();
   private eventSubscriptions: EmitterSubscription[] = [];
   // M3 (deferred lane): wifi-gate subscriptions + pump coalescing state.
   private networkUnsubscribe: (() => void) | undefined;
@@ -183,6 +197,13 @@ class DownloadService {
   // S-data-01 (phlix-mobile-data-001 second leg) — pump kicks are inert
   // until the boot restore settles; see ensureStarted/processQueue.
   private bootRestoreSettled = false;
+  // S-mnative-007 (finding mobile-native-007): the settle above rode an
+  // unawaited `.finally()` chain nobody could observe — the zombie pump
+  // correctly waits on the reconcile, but no caller (or boot sequencer, or
+  // test) could await the reconcile itself to prove it. The chain is now a
+  // field exposed through bootReconciled(); the settle-pump law is
+  // unchanged.
+  private bootReconcilePromise: Promise<void> | null = null;
   // S-native-22 (finding phlix-mobile-native-024): boot legs used to run in
   // the CONSTRUCTOR — importing this module kicked the persisted-restore
   // AsyncStorage reads, the native event subscriptions and the wifi-gate
@@ -219,15 +240,34 @@ class DownloadService {
     // to run store-blind. bootRestoreSettled latches those until this settle-
     // pump fires, so the FIRST real pump always runs on the reconciled
     // (downgraded + merge-safe) store.
-    useDownloadStore
+    this.bootReconcilePromise = useDownloadStore
       .getState()
       .loadPersistedTasks({ requeueZombies: true })
       .finally(() => {
         this.bootRestoreSettled = true;
         this.processQueue();
       });
+    // S-mnative-007: the awaited form of the same chain — the settle-pump
+    // fires from the finally BEFORE this promise resolves, so awaiting it
+    // observes a reconciled store AND a drained pump kick. loadPersistedTasks
+    // swallows its own failures (restore-boundary contract), so the chain
+    // never rejects.
     this.initNativeEvents();
     this.armWifiGateWatchers();
+  }
+
+  /**
+   * S-mnative-007 (finding mobile-native-007): resolve once the cold-boot
+   * zombie reconcile has settled and its settle-pump has fired. The boot
+   * pump already waits on the reconcile through the settle latch; this is
+   * the explicit await the finding names — the one handle that lets any
+   * caller prove the zombie rows were reconciled before they were re-driven.
+   * ensureStarted() first (the lazy-boot law), so awaiting before the app's
+   * mount effect still kicks the boot exactly once.
+   */
+  bootReconciled(): Promise<void> {
+    this.ensureStarted();
+    return this.bootReconcilePromise ?? Promise.resolve();
   }
 
   /**
@@ -351,6 +391,10 @@ class DownloadService {
       store.updateTaskStatus(taskId, 'paused');
     }
     this.activeDownloads.delete(taskId);
+    // S-mnative-007: a paused row is not a live writer — release the claim
+    // (idempotent: the kPaused arm releases again when the native echo
+    // arrives; the resume's fresh beginDownload re-claims).
+    this.releaseDestination(taskId);
     this.processQueue();
   }
 
@@ -398,6 +442,9 @@ class DownloadService {
     }
     this.activeDownloads.delete(taskId);
     this.resumeData.delete(taskId);
+    // S-mnative-007: a cancelled row must not haunt the destination ledger —
+    // its claim, if any, retires with the row.
+    this.releaseDestination(taskId);
     await store.removeDownload(taskId);
     this.processQueue();
   }
@@ -617,6 +664,14 @@ class DownloadService {
       // a refusal fails the task through the catch below.
       const downloadUrl = await absolutizeApiPathAsync(streamUrl);
       const localPath = this.getLocalPath(task.item, downloadUrl);
+      // S-mnative-007 (finding mobile-native-007): claim the destination
+      // under the single-writer law BEFORE the bridge call — a live row of
+      // a DIFFERENT id already writing this path is superseded first, so
+      // two started downloads can never share one destination (Android
+      // supersedeRunning + REPLACE parity at the JS choke point; the Swift
+      // mirror in startDownloadOnQueue additionally covers writers this
+      // process never registered, e.g. a relaunch re-adoption).
+      this.claimDestination(localPath, taskId);
       // S-data-02 (phlix-mobile-data-007): record the owned path the moment
       // the stream starts, not only at completion. handleNativeComplete's
       // own updateTaskLocalPath stays (it re-affirms the path the native
@@ -637,7 +692,67 @@ class DownloadService {
       // is replaced by the door's catalog/transport/fallback precedence.
       store.updateTaskStatus(taskId, 'failed', apiErrorMessage(err, 'The download could not be started — try again.'));
       this.activeDownloads.delete(taskId);
+      // S-mnative-007: a start that never reached the bridge owns no
+      // destination; retire any claim it made (inert when the throw
+      // preceded the claim).
+      this.releaseDestination(taskId);
       this.processQueue();
+    }
+  }
+
+  /**
+   * S-mnative-007 (finding mobile-native-007): the destination claim at the
+   * ONE choke point every start on this device passes through. If another
+   * LIVE row already holds this path, it is superseded before the fresh
+   * start rides: cancelled at the bridge (the writer stops now), de-mapped
+   * here, its localPath cleared (the bytes belong to the fresh writer — a
+   * stale path on the settled row would let the delete lane unlink a live
+   * file), then settled 'cancelled' through the store's terminal door. The
+   * same-id re-issue case re-points its own claim; the double-start case
+   * never reaches here (the activeDownloads guard above), and its NATIVE
+   * mirror — cancelling a task this JS process never registered — is the
+   * supersede leg of PhlixDownloader.swift startDownloadOnQueue.
+   */
+  private claimDestination(localPath: string, taskId: string): void {
+    // A resume whose fresh URL derives a different honest name re-points
+    // this task's own claim; the old path is no longer written by anyone.
+    for (const [owned, holder] of this.activeDestinations) {
+      if (holder === taskId && owned !== localPath) {
+        this.activeDestinations.delete(owned);
+      }
+    }
+    const holder = this.activeDestinations.get(localPath);
+    if (holder && holder !== taskId) {
+      const PhlixDownloader = getNativeDownloader();
+      if (PhlixDownloader?.cancelDownload) {
+        PhlixDownloader.cancelDownload(holder);
+      }
+      this.activeDownloads.delete(holder);
+      this.resumeData.delete(holder);
+      this.activeDestinations.delete(localPath);
+      const store = useDownloadStore.getState();
+      // Clear the path BEFORE the settle: 'cancelled' is terminal and a
+      // terminal row's localPath is an unlink target (deleteDownload /
+      // cancelDownload name it at the bridge).
+      store.updateTaskLocalPath(holder, '');
+      store.updateTaskStatus(holder, 'cancelled');
+    }
+    this.activeDestinations.set(localPath, taskId);
+  }
+
+  /**
+   * S-mnative-007: retire a task's destination claim. Every settle path
+   * (complete / error / pause / cancel / failure-before-start / supersede)
+   * calls it; releasing an id that owns no path is inert, so a superseded
+   * row's late native echo can never drop the fresh writer's claim — the
+   * maps are keyed by holder id, and the fresh start already re-set the
+   * path under its own id.
+   */
+  private releaseDestination(taskId: string): void {
+    for (const [owned, holder] of this.activeDestinations) {
+      if (holder === taskId) {
+        this.activeDestinations.delete(owned);
+      }
     }
   }
 
@@ -699,6 +814,10 @@ class DownloadService {
     getNativeDownloader()?.acknowledgeTerminal?.(taskId);
     this.activeDownloads.delete(taskId);
     this.resumeData.delete(taskId);
+    // S-mnative-007: the writer finished — its destination is no longer
+    // being written. Keyed by holder id, so a superseded row's late frame
+    // can never drop the fresh writer's claim.
+    this.releaseDestination(taskId);
     const updated = store.tasks[taskId];
     if (updated) {
       this.notifyListeners(updated);
@@ -747,6 +866,8 @@ class DownloadService {
     // was already processed either way (this is its second delivery).
     getNativeDownloader()?.acknowledgeTerminal?.(taskId);
     this.activeDownloads.delete(taskId);
+    // S-mnative-007: a failed writer owns no live destination.
+    this.releaseDestination(taskId);
     this.processQueue();
   }
 
@@ -756,6 +877,8 @@ class DownloadService {
     this.resumeData.set(taskId, { downloadedBytes });
     store.updateTaskStatus(taskId, 'paused');
     this.activeDownloads.delete(taskId);
+    // S-mnative-007: paused is not writing; the resume re-claims.
+    this.releaseDestination(taskId);
     this.processQueue();
   }
 
