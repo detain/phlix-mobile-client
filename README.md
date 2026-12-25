@@ -314,7 +314,10 @@ fails loud with the regeneration command when an entry is missing or a version
 skews — with one temporary carve-out: the known 0.88.1-vs-0.88.2 React-Core
 skew awaiting the macOS regen is warning-only (`PENDING_REGEN_SKEW` in
 `scripts/check-podfile-lock.mjs`) so the ubuntu `test` leg stays green on
-master until that commit lands; run `bundle install` once, then
+master until that commit lands. The carve-out is narrow by construction: it
+matches only a lock uniformly pinned at 0.88.1, so a bump without a regen, a
+mixed lock, and a partial regen (some React-Core entries moved to 0.88.2 with
+a stale 0.88.1 left behind) all still fail loud. Run `bundle install` once, then
 `bundle exec pod install --project-directory=ios` from the repo root (the
 canonical bundler-pinned form — see Prerequisites) and commit the refreshed
 `Podfile.lock` after adding or removing a native dependency.

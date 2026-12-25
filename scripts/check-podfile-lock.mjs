@@ -48,6 +48,15 @@
 // held red by a cure that only a macOS runner can perform. Every other
 // version pair — a fresh bump without a regenerated lock, a mixed lock —
 // reddens the leg exactly as before.
+//
+// FIX ROUND 2 (S-monce-006 r2 verdict, major): round 1's claim about mixed
+// locks was FALSE as shipped. `skew` lists the lock versions that DIFFER from
+// the installed one, so `skew.length === 1` also holds for a PARTIALLY
+// regenerated lock — 22 React-Core entries moved to 0.88.2 with one stale
+// 0.88.1 left behind — and that passed with a message asserting it was the
+// known pending pair. The predicate now additionally requires the lock to pin
+// exactly ONE React-Core version (`lockRnVersions.size === 1`), i.e. to be
+// UNIFORMLY the stale pair, so a partial regen reddens the leg again.
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -186,13 +195,23 @@ const skew = [...lockRnVersions].filter((v) => v !== installedRn);
 // xcodebuild xcrun` all empty and booked the regen as a macOS/owner action).
 // So this ONE exact skew is a loud WARNING until the regen commit lands,
 // keeping the ubuntu `test` CI leg green on master instead of red on every
-// unrelated push. The carve-out is deliberately brittle: any OTHER skew,
-// including this pair drifting (a bump to 0.88.3 without a regen, a partial
-// regen), fails loud again. FOLLOW-UP ref:
-// phlix-mobile-client__once::S-monce-006 / review mobile-once-004 — delete
-// this constant in the same commit that regenerates ios/Podfile.lock.
+// unrelated push. The carve-out is deliberately brittle and deliberately
+// NARROW: it matches only a lock that is UNIFORMLY the stale pair — every
+// React-Core entry the lock pins sits at one single version, and that version
+// is 0.88.1, against an installed react-native of exactly 0.88.2. Any OTHER
+// skew fails loud: this pair drifting (a bump to 0.88.3 without a regen), a
+// mixed lock, and — the case round 1 wrongly let through — a PARTIAL regen,
+// where most React-Core entries moved to 0.88.2 but a stale 0.88.1 was left
+// behind. That shape has `lockRnVersions.size === 2`, so the uniformity term
+// below rejects it; without that term `skew` (the versions that DIFFER from
+// the installed one) is `['0.88.1']`, length 1, and a half-finished regen
+// would print the warning that asserts it IS the known pending pair.
+// FOLLOW-UP ref: phlix-mobile-client__once::S-monce-006 / review
+// mobile-once-004 — delete this constant in the same commit that regenerates
+// ios/Podfile.lock.
 const PENDING_REGEN_SKEW = { installed: '0.88.2', lock: '0.88.1' };
 const pendingRegenSkew =
+  lockRnVersions.size === 1 && // the lock must pin ONE React-Core version — a uniform stale lock, not a partial regen
   skew.length === 1 &&
   skew[0] === PENDING_REGEN_SKEW.lock &&
   installedRn === PENDING_REGEN_SKEW.installed;
@@ -214,6 +233,15 @@ if (skew.length > 0 && !pendingRegenSkew) {
       [...lockRnVersions].map((v) => `'${v}'`).join(', ') +
       ' — the pod lock no longer describes the installed JS tree.',
   );
+  if (lockRnVersions.size > 1) {
+    console.error(
+      `The lock is INTERNALLY INCONSISTENT: it pins ${lockRnVersions.size} different React-Core\n` +
+        `versions (${[...lockRnVersions].map((v) => `'${v}'`).join(', ')}). That is the shape a\n` +
+        'half-finished `pod install` leaves behind — some React-Core entries resolved, others\n' +
+        'still stale. It is NOT the known pending-regen carve-out, which matches only a lock\n' +
+        'uniformly pinned at one version, so this leg fails loud on purpose.',
+    );
+  }
   console.error(
     'A real `pod install`/`pod install --deployment` resolves React-Core from the lock,\n' +
       'so the build either fails ("CocoaPods could not find compatible versions") or ships\n' +
@@ -229,8 +257,9 @@ if (skew.length > 0 && !pendingRegenSkew) {
 if (pendingRegenSkew) {
   console.warn(
     `PODFILE.LOCK VERSION SKEW (WARNING ONLY — KNOWN PENDING macOS REGEN): ` +
-      `node_modules/react-native is ${installedRn} but ios/Podfile.lock still pins ` +
-      `React-Core at '${PENDING_REGEN_SKEW.lock}'.`,
+      `node_modules/react-native is ${installedRn} but every React-Core entry in ` +
+      `ios/Podfile.lock is still pinned at the stale '${PENDING_REGEN_SKEW.lock}' ` +
+      '(the lock is uniform, so this is the known pending regen, not a partial one).',
   );
   console.warn(
     'Cure on a macOS box with Xcode, from the repo root:\n' +
