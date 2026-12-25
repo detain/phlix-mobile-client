@@ -56,6 +56,7 @@ import { AudioTrackList } from '../components/player/AudioTrackList';
 import { SubtitleTrackList } from '../components/player/SubtitleTrackList';
 import { SleepTimerMenu, SleepTimerDisplay, useSleepTimer } from '../components/player/SleepTimer';
 import { CastButton, useCastLauncher } from '../components/cast/CastButton';
+import { castSourceUrl } from '../components/cast/castSource';
 import { notificationService } from '../services/NotificationService';
 import { fireHaptic } from '../utils/haptics';
 import { useCellularConnection } from '../utils/useCellularConnection';
@@ -1609,14 +1610,22 @@ const PlayerScreen: React.FC = () => {
   );
 
   // S-mobile-once-16: cast entry in the control row. Live streams carry their
-  // route URL; on-demand items mint a fresh signed URL at press time (a detail
-  // payload's URL can be stale mid-watch). Item-level handoff — the server
-  // send routes carry no start position, so no resume offset is threaded.
+  // route URL; on-demand items resolve their source at press time (a detail
+  // payload's URL can be stale mid-watch). S-monce-047 (finding
+  // mobile-once-064): that resolution is device-decodability aware — while
+  // the phone plays a server-transcoded HLS ladder the handoff sends the
+  // phone's ACTIVE rendition URL (getStreamUrl mints the raw signed
+  // direct-play bytes the fallback title exists because of), otherwise the
+  // press-time direct-play mint stands unchanged. Item-level handoff — the
+  // server send routes carry no start position, so no resume offset is
+  // threaded.
   const handleCast = useCastLauncher({
     mediaItemId: itemId ?? '',
     streamUrl: isLiveStream ? directStreamUrl : undefined,
     resolveStreamUrl:
-      isLiveStream || !itemId ? undefined : () => playbackManager.getStreamUrl(itemId),
+      isLiveStream || !itemId
+        ? undefined
+        : () => castSourceUrl(streamInfo, () => playbackManager.getStreamUrl(itemId)),
     title: mediaTitle ?? undefined,
     thumbnail: castPoster,
     durationSecs: duration > 0 ? duration : undefined,
@@ -2490,7 +2499,9 @@ const PlayerScreen: React.FC = () => {
                   mediaItemId={itemId}
                   streamUrl={isLiveStream ? directStreamUrl : undefined}
                   resolveStreamUrl={
-                    isLiveStream || !itemId ? undefined : () => playbackManager.getStreamUrl(itemId)
+                    isLiveStream || !itemId
+                      ? undefined
+                      : () => castSourceUrl(streamInfo, () => playbackManager.getStreamUrl(itemId))
                   }
                   title={mediaTitle ?? undefined}
                   thumbnail={castPoster}

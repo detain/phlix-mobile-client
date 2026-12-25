@@ -2053,6 +2053,80 @@ describe('PlayerScreen — M-MOBILE-14 narrow-screen top bar law', () => {
   });
 });
 
+// ── S-monce-047 (finding mobile-once-064): the cast handoff is device-
+// decodability aware ───────────────────────────────────────────────────────
+// `playbackManager.getStreamUrl` mints the raw signed DIRECT-PLAY URL and is
+// not device-aware: on a transcode-fallback title (exotic codec) the phone
+// itself already refused those bytes, and a TV is no more capable. So while
+// the phone plays a server-transcoded HLS ladder, the row's cast entry hands
+// the Cast screen the phone's ACTIVE rendition URL (master under Auto, the
+// pinned rung's own playlist on a pin) and never consults the direct-play
+// mint; every other state (direct play, nothing loaded) keeps the press-time
+// mint unchanged. Each case reddens on exactly one broken arm.
+describe('PlayerScreen — S-monce-047 cast hands the device a decodable source', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  const castEntry = (tree: unknown): El => {
+    const el = findEl(tree, (n) => n.type === CastButton);
+    expect(el).not.toBeNull();
+    return el!;
+  };
+
+  it('transcode fallback active: press casts the master ladder URL; the direct-play mint is never consulted', async () => {
+    const h = await bootDirectPlay();
+    await triggerTranscode(h);
+    // The load path already minted once; only the PRESS arm is under test.
+    mockPlaybackManager.getStreamUrl.mockClear();
+    // Fresh mint would hand the device the very bytes the phone refused.
+    mockPlaybackManager.getStreamUrl.mockResolvedValue('https://cdn/raw-direct.mp4');
+
+    (castEntry(h.host.tree).props.onPress as () => void)();
+    await flush();
+
+    expect(mockPlaybackManager.getStreamUrl).not.toHaveBeenCalled();
+    expect(mockNavigation.navigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.navigate).toHaveBeenCalledWith(
+      'Cast',
+      expect.objectContaining({ streamUrl: 'https://cdn/master.m3u8' }),
+    );
+  });
+
+  it('pinned rung active: press casts the PINNED rendition URL (the phone\'s active source)', async () => {
+    mockSettings.defaultQuality = '720p';
+    const h = await bootDirectPlay();
+    await triggerTranscode(h);
+    mockPlaybackManager.getStreamUrl.mockClear();
+    mockPlaybackManager.getStreamUrl.mockResolvedValue('https://cdn/raw-direct.mp4');
+
+    (castEntry(h.host.tree).props.onPress as () => void)();
+    await flush();
+
+    expect(mockPlaybackManager.getStreamUrl).not.toHaveBeenCalled();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith(
+      'Cast',
+      expect.objectContaining({ streamUrl: 'https://cdn/media_v720.m3u8' }),
+    );
+  });
+
+  it('direct play unchanged: press mints a FRESH signed URL at press time (stale-URL law)', async () => {
+    const h = await bootDirectPlay();
+    mockPlaybackManager.getStreamUrl.mockClear();
+    mockPlaybackManager.getStreamUrl.mockResolvedValue('https://cdn/fresh-mint.mp4');
+
+    (castEntry(h.host.tree).props.onPress as () => void)();
+    await flush();
+
+    expect(mockPlaybackManager.getStreamUrl).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.navigate).toHaveBeenCalledWith(
+      'Cast',
+      expect.objectContaining({ streamUrl: 'https://cdn/fresh-mint.mp4' }),
+    );
+  });
+});
+
 // ── M-MOBILE-15 (review mobile__gameux): the "Auto-play next episode"
 // toggle is wired ──────────────────────────────────────────────────────────
 // Pre-fix the toggle persisted from Settings and NO component read it — the

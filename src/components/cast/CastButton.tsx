@@ -28,9 +28,19 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
  */
 export interface CastButtonProps {
   mediaItemId: string;
-  /** Signed direct-play stream URL (detail payload or live route param). */
+  /**
+   * Stream URL to hand the device (detail payload or live route param) —
+   * normally the signed direct-play URL. S-monce-047: a player-row host
+   * instead passes the phone's ACTIVE rendition URL once a transcode
+   * fallback is in play, so the device never receives bytes the phone
+   * already failed to decode (see castSource).
+   */
   streamUrl?: string;
-  /** Press-time mint used only when `streamUrl` is absent (player rows). */
+  /**
+   * Press-time mint used only when `streamUrl` is absent (player rows).
+   * S-monce-047: the mint may itself consult the phone's active source
+   * before falling back to the raw direct-play URL.
+   */
   resolveStreamUrl?: () => Promise<string | undefined>;
   /** Glyph-only 44pt variant for the player control row. */
   compact?: boolean;
