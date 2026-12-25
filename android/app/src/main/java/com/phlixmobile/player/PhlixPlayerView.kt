@@ -61,7 +61,16 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     // in initializePlayer()/updatePlayerState() re-adopts it.
     private var currentPlaybackRate: Float = 1.0f
     // E3-native (UNTESTED in CI): selected subtitle VTT URL, or "" for off.
+    // S-mnative-012 (finding mobile-native-012): this field is the INTENT;
+    // the live player's text-track selection is written from it by
+    // applySubtitleSelection() (and re-armed from it by onTracksChanged), so
+    // a switch never rebuilds the pipeline.
     private var currentSubtitleUrl: String = ""
+    // S-mnative-012: the subtitle URL the CURRENT MediaItem was actually
+    // prepared with — the join that separates a live-selectable pick (that
+    // sidecar is already on the period, or "" = off) from a sidecar that
+    // genuinely still needs loading. Mirrored by every prepare/swap.
+    private var preparedSubtitleUrl: String = ""
     // S-mobile-once-14/14b (finding phlix-mobile-once-032): subtitle
     // appearance received via the setSubtitleStyle command. Stored view-side
     // (like currentPlaybackRate) so setupPlayerView() RE-ADOPTS the style
@@ -260,8 +269,13 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         // setMediaItem() rebuild TrackGroups, so an override written before
         // tracks exist is dropped and one written against an old group must be
         // retargeted. No-op while currentAudioTrackIndex is null.
+        // S-mnative-012: the subtitle arm rides the same re-arm law — the
+        // stored intent is re-applied as a live selection (never a prepare:
+        // applySubtitleSelection's false return is deliberately ignored here,
+        // since acting on it would loop through this very callback).
         override fun onTracksChanged(tracks: Tracks) {
             applyAudioTrackOverride()
+            player?.let { applySubtitleSelection(it) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -360,13 +374,21 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         // Clean up existing player
         releasePlayer()
 
-        if (src.isEmpty()) return
+        if (src.isEmpty()) {
+            // S-mnative-012: no live item means no prepared sidecar either.
+            preparedSubtitleUrl = ""
+            return
+        }
 
         // Initialize new player
         initializePlayer()
 
         player?.setMediaItem(buildMediaItem(src, currentSubtitleUrl))
         player?.prepare()
+        // S-mnative-012: mirror what this item was actually prepared with —
+        // the join setSubtitleUrl uses to tell a live-selectable pick from a
+        // sidecar that still needs loading.
+        preparedSubtitleUrl = currentSubtitleUrl
 
         if (currentAutoPlay) {
             player?.play()
@@ -399,20 +421,107 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * E3-native (UNTESTED in CI): update the selected subtitle track. Re-prepares
-     * the current source so the new sidecar takes effect.
+     * S-mnative-012 (finding mobile-native-012): subtitle switch WITHOUT a
+     * full re-prepare — the Android mirror of iOS's applySubtitleSelection
+     * (PhlixPlayerView.swift, S-native-03 law: a swap applies to the LIVE
+     * item, never a reload).
+     *
+     * Why the re-prepare is avoided: the old arm rebuilt the MediaItem
+     * (setMediaItem + prepare + seekTo) on EVERY toggle, tearing down the
+     * whole pipeline for what is, whenever the text track already exists on
+     * the live period, a one-line TrackSelectionParameters write. The
+     * teardown cost an audible/video drop-out, a STATE_BUFFERING flash, and
+     * — worst — extra pause/play frames against the S-native-02 grammar: JS
+     * treats 'pause' as a deliberate stop and force-reports it to the server,
+     * so a subtitle toggle was masquerading as a user pause and corrupting
+     * watch progress.
+     *
+     * The live arms (applySubtitleSelection): "" hides the text type while
+     * the prepared sidecar STAYS on the period (the old code rebuilt the item
+     * bare, which forced a second re-prepare on the way back — off/on was
+     * always two drop-outs); a pick equal to the prepared sidecar re-enables
+     * it; a pick carrying a positional ordinal that indexes an existing text
+     * group (muxed/manifest renditions) is a live TrackSelectionOverride.
+     * The prepare cycle below survives ONLY as the last-resort arm for a
+     * sidecar URI genuinely absent from the live period: Media3 1.4.1 (the
+     * android/app/build.gradle pin) has no live sidecar injection —
+     * replaceMediaItem is 1.5+, and that bump is an owner decision, not
+     * smuggled into this step.
      */
     fun setSubtitleUrl(subtitleUrl: String) {
         if (subtitleUrl == currentSubtitleUrl) return
         currentSubtitleUrl = subtitleUrl
+        val p = player ?: return
         val src = currentSrc
-        if (src.isEmpty() || player == null) return
-        val position = player?.currentPosition ?: 0L
-        player?.setMediaItem(buildMediaItem(src, currentSubtitleUrl))
-        player?.prepare()
+        if (src.isEmpty()) return
+        if (applySubtitleSelection(p)) return
+        // Last-resort arm (see KDoc): the requested sidecar is not on the
+        // live period and 1.4.1 cannot inject one — it has to be loaded.
+        val position = p.currentPosition
+        p.setMediaItem(buildMediaItem(src, currentSubtitleUrl))
+        p.prepare()
+        preparedSubtitleUrl = currentSubtitleUrl
         if (position > 0) {
-            player?.seekTo(position)
+            p.seekTo(position)
         }
+    }
+
+    /**
+     * Apply the stored subtitle intent to the LIVE player as a pure
+     * TrackSelectionParameters write. True when the request was satisfied
+     * without touching the MediaItem (the no-re-prepare contract), false when
+     * the requested sidecar is not present on the live period and only a
+     * load can bring it. Fail-soft like applyAudioTrackOverride: a not-yet-
+     * loaded track set changes nothing here — the caller decides, and a
+     * stale selection must never break a working player.
+     */
+    private fun applySubtitleSelection(p: ExoPlayer): Boolean {
+        val builder = p.trackSelectionParameters.buildUpon()
+        if (currentSubtitleUrl.isEmpty()) {
+            // Off: hide the text type; the period keeps whatever sidecar was
+            // prepared, so the reverse toggle is churn-free.
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            p.setTrackSelectionParameters(builder.build())
+            return true
+        }
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        if (currentSubtitleUrl == preparedSubtitleUrl) {
+            // The sidecar prepared WITH this item is the requested one:
+            // enabling the text type selects it — buildMediaItem side-loads
+            // it with C.SELECTION_FLAG_DEFAULT.
+            p.setTrackSelectionParameters(builder.build())
+            return true
+        }
+        // Embedded/manifest text renditions: join by the positional ordinal
+        // the server embeds in the sidecar path — the same digits iOS's
+        // subtitleOrdinal(in:) parses, the same ordinal law as the audio arm.
+        val ordinal = subtitleOrdinal(currentSubtitleUrl) ?: return false
+        val group = p.currentTracks.groups.firstOrNull {
+            it.type == C.TRACK_TYPE_TEXT && it.isSupported && ordinal < it.length
+        } ?: return false
+        builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, ordinal))
+        p.setTrackSelectionParameters(builder.build())
+        return true
+    }
+
+    /**
+     * Parse the positional subtitle ordinal out of a signed sidecar URL
+     * (query stripped): `/subtitles/{index}` (server SubtitleController
+     * route) or `/sub-{index}.vtt` (TranscodeManager job-dir naming).
+     * Mirror of iOS PhlixPlayerView.swift subtitleOrdinal(in:) — both
+     * platforms join the rail on the same digits. Nil when the URL carries
+     * neither shape (the caller fails soft).
+     */
+    private fun subtitleOrdinal(url: String): Int? {
+        val path = url.substringBefore('?')
+        for (marker in listOf("/subtitles/", "/sub-")) {
+            val i = path.lastIndexOf(marker)
+            if (i < 0) continue
+            val digits = path.substring(i + marker.length).takeWhile { it.isDigit() }
+            val value = digits.toIntOrNull() ?: continue
+            return value
+        }
+        return null
     }
 
     /**
