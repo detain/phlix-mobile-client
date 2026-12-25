@@ -641,7 +641,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // is dead; unlike the same-id leg its JS row must settle honestly,
         // so it rides the terminal error lane and its ledger anchor is
         // pruned first — the path belongs to the id being registered now.
-        for (otherId, otherTask) in tasks where otherId != taskId, destinations[otherId] == localPath {
+        // SYNTAX LAW (S-mnative-007 r1 cure): the two for-where conditions
+        // are joined with `&&`, NEVER a comma. Comma-separated conditions in
+        // a for-where clause are not valid Swift — the parser reads the
+        // comma as the pattern-binding separator and demands a loop body
+        // (`swiftc -parse` fails the whole file with "expected '{' to start
+        // the body of for-each loop"), which breaks the pod build and the
+        // xcodebuild CI legs. `where A && B` is the same predicate.
+        for (otherId, otherTask) in tasks where otherId != taskId && destinations[otherId] == localPath {
             supersededIdentifiers.insert(otherTask.taskIdentifier)
             identifierToTaskId[otherTask.taskIdentifier] = nil
             tasks[otherId] = nil

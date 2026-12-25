@@ -207,7 +207,13 @@ describe('PhlixDownloader.swift — start supersede legs (S-mnative-007 legs 1-2
 
   it('(1b) the destination-keyed leg settles the other row honestly: cancel, anchor prune + persist, kError terminal frame', () => {
     const start = slice(code(), 'private func startDownloadOnQueue(', '@objc(pauseDownload:)', 'startDownloadOnQueue');
-    const loop = start.indexOf('for (otherId, otherTask) in tasks where otherId != taskId, destinations[otherId] == localPath {');
+    // Syntax law (r1 cure): the for-where conditions are joined with `&&`.
+    // The comma form is NOT valid Swift — `swiftc -parse` fails the file
+    // with "expected '{' to start the body of for-each loop", which breaks
+    // the pod build and the xcodebuild CI legs. This pin is source-shape
+    // only and cannot validate Swift syntax in this venue, so it must move
+    // with the syntax — do not re-introduce the comma form.
+    const loop = start.indexOf('for (otherId, otherTask) in tasks where otherId != taskId && destinations[otherId] == localPath {');
     expect(loop).toBeGreaterThan(-1);
     expect(start).toContain('supersededIdentifiers.insert(otherTask.taskIdentifier)');
     expect(start).toContain('identifierToTaskId[otherTask.taskIdentifier] = nil');
