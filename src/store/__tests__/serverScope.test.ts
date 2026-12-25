@@ -20,6 +20,7 @@
 // direct-login `useSettingsStore`/`useAuthStore` — none is an old-server cache.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { NativeModules } from 'react-native';
 import fs from 'fs';
 import path from 'path';
 
@@ -198,6 +199,10 @@ beforeEach(() => {
     tasks: {
       't-queued': downloadTask('t-queued', 'queued'),
       't-paused': downloadTask('t-paused', 'paused'),
+      // S-mdata-017: a pre-existing cancelled row (downloadTask defaults
+      // localPath to '' — fileless). clearCancelled now sweeps it in the
+      // cascade, which is the whole point of the immortality cure.
+      't-cancelled': downloadTask('t-cancelled', 'cancelled'),
       't-downloading': downloadTask('t-downloading', 'downloading'),
       't-completed': downloadTask('t-completed', 'completed'),
       't-failed': downloadTask('t-failed', 'failed'),
@@ -281,18 +286,25 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     expect(useSyncplayStore.getState().pendingPlayMedia).toBeNull();
   });
 
-  it('the download queue drops its old-id entries: queued/paused cancel, downloading/completed/failed keep their state', async () => {
+  it('the download queue drops its old-id entries: fileless queued/paused/cancelled vanish, downloading/completed/failed keep their state', async () => {
+    // S-mdata-017 (phlix-mobile-data-004): the seed's queued/paused/cancelled
+    // rows are all fileless (downloadTask defaults localPath to ''), so the
+    // cascade now DROPS them rather than retaining them as immortal cancelled
+    // rows — cancelUnfinishedTasks drops the fileless queued/paused marks, and
+    // clearCancelled sweeps the pre-existing cancelled row. Only the rows that
+    // are not old-id cancellations survive.
     resetServerScopedState();
     const { tasks } = useDownloadStore.getState();
-    expect(tasks['t-queued'].status).toBe('cancelled');
-    expect(tasks['t-paused'].status).toBe('cancelled');
+    expect(tasks['t-queued']).toBeUndefined();
+    expect(tasks['t-paused']).toBeUndefined();
+    expect(tasks['t-cancelled']).toBeUndefined();
     // Streaming keeps going: its signed URL was resolved from the old server
     // BEFORE the switch, so the bytes landing are content-correct anyway.
     expect(tasks['t-downloading'].status).toBe('downloading');
     expect(tasks['t-completed'].status).toBe('completed');
     expect(tasks['t-failed'].status).toBe('failed');
-    // The cancel must persist (the list survives an app restart as cancelled,
-    // so the drain cannot resurrect old-id tasks on a later launch).
+    // The cancel/drop must persist (the pruned map lands in the blob, so the
+    // drain cannot resurrect old-id tasks on a later launch).
     // S-data-03 r1: persistTasks writes now ride the serialized writeChain
     // (data-022), which defers the setItem call itself by a microtask —
     // drain the chain before observing. The pin stays load-bearing: if the
@@ -303,6 +315,71 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
       'phlix_downloads_v2',
       expect.any(String)
     );
+  });
+
+  it('S-mdata-017: a cancelled row whose bytes still exist is unlinked then swept by the cascade', async () => {
+    // The acceptance's "rows whose bytes still exist survive until cleared"
+    // leg, seen from the cascade: cancelUnfinishedTasks keeps a file-owning
+    // paused row as cancelled (unlinking its file), and the clearCancelled leg
+    // that runs in the SAME sweep then forgets the row. The net effect across a
+    // hub switch is that no cancelled row — fileless or file-owning — survives
+    // the cascade, which is exactly what bounds the census.
+    const deleteFile = jest.fn().mockResolvedValue(true);
+    (NativeModules as Record<string, unknown>).PhlixDownloader = {
+      documentsPath: '/Documents',
+      deleteFile,
+    };
+    try {
+      useDownloadStore.setState({
+        tasks: {
+          'p-file': downloadTask('p-file', 'paused'),
+        },
+      });
+      useDownloadStore.setState((state) => ({
+        tasks: { 'p-file': { ...state.tasks['p-file'], localPath: '/Documents/pf.mp4' } },
+      }));
+      resetServerScopedState();
+      // The row is gone after the sweep (marked cancelled, then cleared).
+      expect(useDownloadStore.getState().tasks['p-file']).toBeUndefined();
+      // Its file was unlinked (best-effort; may fire once or twice across the
+      // two verbs, but never left orphaned).
+      expect(deleteFile).toHaveBeenCalledWith('/Documents/pf.mp4');
+      await flushMicrotasks();
+    } finally {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    }
+  });
+
+  it('S-mdata-017: the cancelled census stays bounded across N simulated hub switches', async () => {
+    // The finding's core claim, pinned: before this step every hub-server
+    // switch's cancelUnfinishedTasks left a fresh batch of 'cancelled' rows in
+    // the map forever (each embedding a full `item` copy), so the persisted
+    // blob grew switches × library size. Now the row count must NOT grow per
+    // switch — re-seeding a couple of queued rows between switches and sweeping
+    // must return to the same steady-state census.
+    const seedQueued = (n: number) => {
+      const tasks: Record<string, DownloadTask> = {};
+      for (let i = 0; i < n; i++) {
+        tasks[`q-${i}`] = downloadTask(`q-${i}`, 'queued');
+      }
+      useDownloadStore.setState({ tasks });
+    };
+    seedQueued(5);
+    resetServerScopedState();
+    await flushMicrotasks();
+    const censusAfterFirst = Object.keys(useDownloadStore.getState().tasks).length;
+    // Fileless queued rows are dropped, so the first sweep empties them all.
+    expect(censusAfterFirst).toBe(0);
+
+    // Simulate 9 more switches, each re-adding a fresh batch of old-id queued
+    // rows (as a user downloading on each server would). The census after each
+    // sweep must stay at 0 — it never accumulates.
+    for (let switchNo = 0; switchNo < 9; switchNo++) {
+      seedQueued(5);
+      resetServerScopedState();
+      await flushMicrotasks();
+      expect(Object.keys(useDownloadStore.getState().tasks).length).toBe(0);
+    }
   });
 
   it('the persisted profile PIN survives in-memory reset — a foreign id rehydrates inert', () => {
@@ -326,7 +403,11 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     // Second sweep started nothing: drain again, then observe genuine silence.
     await flushMicrotasks();
     expect(AsyncStorage.setItem).not.toHaveBeenCalled(); // nothing queued left
-    expect(useDownloadStore.getState().tasks['t-queued'].status).toBe('cancelled');
+    // S-mdata-017: the fileless queued/paused/cancelled seed rows were DROPPED
+    // by the first sweep (no persist-then-retain), so they are absent, not
+    // 'cancelled'. The live downloading row survives untouched.
+    expect(useDownloadStore.getState().tasks['t-queued']).toBeUndefined();
+    expect(useDownloadStore.getState().tasks['t-cancelled']).toBeUndefined();
     expect(useDownloadStore.getState().tasks['t-downloading'].status).toBe('downloading');
   });
 

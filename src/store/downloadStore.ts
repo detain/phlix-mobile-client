@@ -93,8 +93,8 @@ function unlinkOwnedFiles(rows: DownloadTask[], survivorPaths: string[]): void {
   // surviving row still names (possibly the live stream itself) is skipped
   // here — the survivor's own cancel/delete lane owns it. Callers pass the
   // paths of the rows that remain after the gesture's set(), minus the
-  // gesture's own rows (cancelUnfinishedTasks keeps its marked rows in the
-  // map, so their stale paths are NOT survivor truth).
+  // gesture's own rows (cancelUnfinishedTasks keeps its file-owning marked
+  // rows in the map, so their stale paths are NOT survivor truth).
   const survivors = new Set(survivorPaths.filter(usablePath));
   const forgettable = rows.map((t) => t.localPath).filter((p) => usablePath(p) && !survivors.has(p));
   if (forgettable.length === 0) {
@@ -217,10 +217,29 @@ interface DownloadState {
    * `downloading` tasks KEEP streaming — their signed URL was already
    * resolved from the old server at start, so the bytes landing are
    * content-correct. completed/failed/cancelled are untouched. Persists once.
+   *
+   * S-mdata-017 (phlix-mobile-data-004): a marked row that owns NO on-disk
+   * file (its `localPath` is empty — a queued row that never started, or a
+   * paused row whose bytes were already unlinked) is DROPPED rather than
+   * retained. Retaining it kept a full `item: MediaItem` copy in the blob
+   * forever, and this verb runs on EVERY hub-server switch, so the map grew
+   * switches × library size with zero sweep. A marked row whose bytes still
+   * exist survives (its file is the user-visible history the server-switch
+   * law wants kept) until `clearCancelled` forgets it.
    */
   cancelUnfinishedTasks: () => void;
   clearCompleted: () => void;
   clearFailed: () => void;
+  /**
+   * S-mdata-017 (phlix-mobile-data-004): the cancelled-row sweep that never
+   * existed. Mirrors `clearFailed`'s unlink-dedupe law — forget every
+   * 'cancelled' row AND the file it names (a path a surviving row still
+   * names is skipped; the survivor's own lane owns it). Joins the
+   * server-switch cascade in serverScope.ts next to `cancelUnfinishedTasks`,
+   * so the cancelled population stays bounded across N switches instead of
+   * accumulating forever.
+   */
+  clearCancelled: () => void;
   updateTaskProgress: (taskId: string, downloadedBytes: number, totalBytes: number) => void;
   updateTaskStatus: (taskId: string, status: DownloadStatus, error?: string) => void;
   updateTaskLocalPath: (taskId: string, localPath: string) => void;
@@ -404,10 +423,25 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     if (staleIds.length === 0) {
       return;
     }
+    // S-mdata-017 (phlix-mobile-data-004): split the marked set by whether the
+    // row owns bytes. A row with an empty/absent localPath (a queued task that
+    // never started, or a paused task whose partial a prior lane already
+    // unlinked) is pure blob bloat — it embeds a full `item` copy, names no
+    // file, and shows no history the user can act on, so it is DROPPED at mark
+    // time instead of being retained forever. A row whose bytes still exist
+    // survives as 'cancelled' (the server-switch law wants that history) until
+    // clearCancelled forgets it. This is what bounds the cancelled population
+    // across N hub switches: the fileless majority never accumulates, and the
+    // file-owning remnant is swept by the clearCancelled leg of the cascade.
+    const ownsFile = (t: DownloadTask): boolean => typeof t.localPath === 'string' && t.localPath !== '';
+    const survivors = stale.filter(ownsFile);
+    const droppedIds = stale.filter((t) => !ownsFile(t)).map((t) => t.id);
+    const survivorIds = survivors.map((t) => t.id);
     staleIds.forEach((id) => offsetPersistStamps.delete(id));
     set((state) => {
       const next = { ...state.tasks };
-      staleIds.forEach((id) => {
+      droppedIds.forEach((id) => delete next[id]);
+      survivorIds.forEach((id) => {
         next[id] = { ...next[id], status: 'cancelled' };
       });
       // Nothing left may enter the drain; the live 'downloading' set is by
@@ -415,16 +449,17 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       // contract in DownloadState).
       return { tasks: next };
     });
-    // S-data-02 (phlix-mobile-data-007): a cancelled row KEEPS its row (the
-    // server-switch law wants the history) but must not keep its bytes — the
-    // paused rows here can own a partial (or, after a rename race, final)
-    // file on the OLD server's item. Unlink before persisting so the meter
-    // refresh below prices an already-draining disk.
-    // S-data-02 fix1 (r1 MINOR-2): the stale rows survive IN THE MAP as
+    // S-data-02 (phlix-mobile-data-007): a surviving cancelled row KEEPS its
+    // row (the server-switch law wants the history) but must not keep its
+    // bytes — the paused rows here can own a partial (or, after a rename race,
+    // final) file on the OLD server's item. Unlink before persisting so the
+    // meter refresh below prices an already-draining disk. The dropped rows
+    // named no file, so there is nothing to unlink for them.
+    // S-data-02 fix1 (r1 MINOR-2): the survivor rows stay IN THE MAP as
     // 'cancelled', so survivor truth is every row this gesture did not
     // touch — a live 'downloading' sibling on the same path keeps its file.
     unlinkOwnedFiles(
-      stale,
+      survivors,
       Object.values(get().tasks)
         .filter((t) => staleIds.indexOf(t.id) === -1)
         .map((t) => t.localPath),
@@ -490,6 +525,44 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     );
     // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
     // rows' bytes must be gone from BOTH the live meter and the blob.
+    get().refreshStorageStats();
+    get().persistTasks();
+  },
+
+  clearCancelled: () => {
+    const { tasks } = get();
+    // S-mdata-017 (phlix-mobile-data-004): the cancelled-row sweep that never
+    // existed. Mirrors clearFailed's unlink-dedupe law — forget every
+    // 'cancelled' row AND the file it names, skipping any path a surviving row
+    // still names (that survivor's own lane owns it). Before this verb a
+    // 'cancelled' row was immortal: cancelUnfinishedTasks / cancelDownload
+    // produced them, no batch clear consumed them, and the server-switch
+    // cascade re-marked a fresh batch on EVERY hub switch, so the persisted
+    // blob grew switches × library size with only a manual per-row delete to
+    // prune it. It runs from the cascade (serverScope.ts) right next to
+    // cancelUnfinishedTasks, which is what keeps the census bounded.
+    const removed = Object.values(tasks).filter((t) => t.status === 'cancelled');
+    const cancelledIds = removed.map((t) => t.id);
+    // Inert when nothing is cancelled. The cascade calls this verb on every
+    // switch, and a repeat sweep must not start a persist — serverScope.test
+    // pins the second sweep's silence. (clearCompleted/clearFailed always
+    // write because they are user-gesture verbs; this one doubles as a
+    // per-switch janitor and must be a no-op on an empty floor.)
+    if (cancelledIds.length === 0) {
+      return;
+    }
+    cancelledIds.forEach((id) => offsetPersistStamps.delete(id));
+    set((state) => {
+      const next = { ...state.tasks };
+      cancelledIds.forEach((id) => delete next[id]);
+      return { tasks: next };
+    });
+    // The removed rows are already gone from the map — the survivors ARE every
+    // remaining row's path (same shape as clearFailed).
+    unlinkOwnedFiles(
+      removed,
+      Object.values(get().tasks).map((t) => t.localPath),
+    );
     get().refreshStorageStats();
     get().persistTasks();
   },

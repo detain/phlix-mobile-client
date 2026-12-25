@@ -95,5 +95,12 @@ export function resetServerScopedState(): void {
 
   // 2. Queued old-server-id mutations that could still fire post-switch.
   useSyncplayStore.getState().discardPendingPlayMedia();
+  // S-mdata-017 (phlix-mobile-data-004): cancel the old-id queued/paused rows,
+  // then sweep the cancelled population they join. cancelUnfinishedTasks drops
+  // the fileless marks and keeps the byte-owning ones as 'cancelled';
+  // clearCancelled then forgets every cancelled row (and its file), so the
+  // cancelled census stays bounded across N switches instead of accumulating a
+  // full `item` copy per old-server task forever.
   useDownloadStore.getState().cancelUnfinishedTasks();
+  useDownloadStore.getState().clearCancelled();
 }

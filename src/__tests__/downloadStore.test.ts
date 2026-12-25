@@ -324,6 +324,42 @@ describe('downloadStore', () => {
     });
   });
 
+  // S-mdata-017 (phlix-mobile-data-004) — the cancelled-row sweep. Before this
+  // verb existed, a 'cancelled' row was immortal: cancelUnfinishedTasks and
+  // cancelDownload produced them, nothing consumed them, and the server-switch
+  // cascade re-marked a fresh batch on EVERY hub switch, so the persisted blob
+  // grew switches × library size. clearCancelled mirrors clearFailed.
+  describe('clearCancelled', () => {
+    it('removes all cancelled tasks and leaves every other status', () => {
+      useDownloadStore.setState({
+        tasks: {
+          'c-1': makeTask({ id: 'c-1', status: 'cancelled' }),
+          'c-2': makeTask({ id: 'c-2', status: 'cancelled' }),
+          'downloading': makeTask({ id: 'downloading', status: 'downloading' }),
+          'completed': makeTask({ id: 'completed', status: 'completed' }),
+          'failed': makeTask({ id: 'failed', status: 'failed' }),
+        },
+      });
+      useDownloadStore.getState().clearCancelled();
+      const tasks = useDownloadStore.getState().tasks;
+      expect(Object.keys(tasks).sort()).toEqual(['completed', 'downloading', 'failed']);
+    });
+
+    it('is a no-op when nothing is cancelled (the per-switch janitor law)', async () => {
+      // The cascade calls clearCancelled on every hub switch. With no cancelled
+      // row it must NOT start a persist — serverScope.test pins the second
+      // sweep's silence, and this is the verb's own half of that law.
+      useDownloadStore.setState({
+        tasks: { 'q': makeTask({ id: 'q', status: 'queued' }) },
+      });
+      (AsyncStorage.setItem as jest.Mock).mockClear();
+      useDownloadStore.getState().clearCancelled();
+      await flushMicrotasks();
+      expect(useDownloadStore.getState().tasks['q'].status).toBe('queued');
+      expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    });
+  });
+
   // S-data-02 (phlix-mobile-data-007) — the batch deletes used to touch
   // records only: every file the removed rows named stayed on disk forever
   // (and Android stream/pause rows leave their .part siblings). The clear
@@ -386,6 +422,35 @@ describe('downloadStore', () => {
       expect(useDownloadStore.getState().tasks).toEqual({});
     });
 
+    // S-mdata-017 (phlix-mobile-data-004) — clearCancelled obeys the SAME
+    // unlink-dedupe law as clearFailed: forget every cancelled row's file, but
+    // skip a path a surviving row still names (the survivor's own lane owns it).
+    it('clearCancelled unlinks the cancelled rows it drops', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'c-1': makeTask({ id: 'c-1', status: 'cancelled', localPath: '/Documents/c1.mp4' }),
+          'c-2': makeTask({ id: 'c-2', status: 'cancelled', localPath: '/Documents/c2.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCancelled();
+      expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/c1.mp4', '/Documents/c2.mp4']);
+      expect(useDownloadStore.getState().tasks).toEqual({});
+    });
+
+    it('clearCancelled skips a path a surviving sibling row still names', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'done-1': makeTask({ id: 'done-1', itemId: 'item-s', status: 'cancelled', localPath: '/Documents/shared.mp4' }),
+          'live-1': makeTask({ id: 'live-1', itemId: 'item-s', status: 'downloading', localPath: '/Documents/shared.mp4' }),
+        },
+      });
+      useDownloadStore.getState().clearCancelled();
+      expect(deleteFile).not.toHaveBeenCalled();
+      expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['live-1']);
+    });
+
     it('a rejected unlink still clears the rows (allSettled absorbs — best-effort is the law)', async () => {
       const deleteFile = jest.fn().mockRejectedValue(new Error('EACCES'));
       (NativeModules as Record<string, unknown>).PhlixDownloader = {
@@ -426,6 +491,48 @@ describe('downloadStore', () => {
       expect(tasks.q1.status).toBe('cancelled');
       expect(tasks.p1.status).toBe('cancelled');
       expect(tasks.d1.status).toBe('downloading');
+    });
+
+    // S-mdata-017 (phlix-mobile-data-004) — the immortality cure, mark half:
+    // a queued/paused row whose localPath is empty owns NO on-disk file, so
+    // retaining it as 'cancelled' only kept its full `item` copy in the blob
+    // forever (this verb runs on every hub-server switch). Fileless rows are
+    // DROPPED at mark time; rows whose bytes still exist survive as
+    // 'cancelled' until clearCancelled forgets them.
+    it('S-mdata-017: cancelUnfinishedTasks drops fileless queued/paused rows instead of retaining them', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'q-empty': makeTask({ id: 'q-empty', itemId: 'item-qe', status: 'queued', localPath: '' }),
+          'p-empty': makeTask({ id: 'p-empty', itemId: 'item-pe', status: 'paused', localPath: '' }),
+          'p-file': makeTask({ id: 'p-file', itemId: 'item-pf', status: 'paused', localPath: '/Documents/pf.mp4' }),
+          'd-live': makeTask({ id: 'd-live', itemId: 'item-dl', status: 'downloading', localPath: '/Documents/dl.mp4' }),
+        },
+      });
+      useDownloadStore.getState().cancelUnfinishedTasks();
+      const tasks = useDownloadStore.getState().tasks;
+      // Fileless marks are gone, not immortal.
+      expect(tasks['q-empty']).toBeUndefined();
+      expect(tasks['p-empty']).toBeUndefined();
+      // The row whose bytes still exist survives as cancelled history...
+      expect(tasks['p-file'].status).toBe('cancelled');
+      // ...and its file is unlinked (the old row-keeps-bytes law holds).
+      expect(deleteFile).toHaveBeenCalledTimes(1);
+      expect(deleteFile).toHaveBeenCalledWith('/Documents/pf.mp4');
+      // The live row is untouched by law.
+      expect(tasks['d-live'].status).toBe('downloading');
+    });
+
+    it('S-mdata-017: a legacy row with an undefined localPath is dropped at mark, never bridged', () => {
+      const deleteFile = withUnlinkMock();
+      useDownloadStore.setState({
+        tasks: {
+          'q-undef': makeTask({ id: 'q-undef', itemId: 'item-qu', status: 'queued', localPath: undefined as unknown as string }),
+        },
+      });
+      useDownloadStore.getState().cancelUnfinishedTasks();
+      expect(useDownloadStore.getState().tasks['q-undef']).toBeUndefined();
+      expect(deleteFile).not.toHaveBeenCalled();
     });
 
     it('PIN (data-007 meter half): after a clear, totalStorageUsed re-prices to the surviving rows only', () => {
