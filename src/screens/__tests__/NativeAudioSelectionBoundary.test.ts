@@ -273,7 +273,7 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
       'setMuted',
       'setPlaybackRate',
       // S-mobile-once-14/14b: subtitle appearance — LIVE on the Android
-      // bridge only (Media3 SubtitleView.Style); the labeled divergence is
+      // bridge only (Media3 CaptionStyleCompat); the labeled divergence is
       // pinned by the ANDROID_ONLY roster test below.
       'setSubtitleStyle',
       'setVideoGravity',
@@ -405,17 +405,22 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     // file's premise silently changed under S407.
     expect(src).toMatch(/setSubtitleUrl/);
     // S-mobile-once-14/14b: the subtitle-appearance arm is REAL — a stored
-    // payload, Media3 Style application with embedded styling turned OFF (the
-    // user's choice outranks the stream's own VTT CSS), and a stored-style
-    // re-adopt when the PlayerView is recreated.
+    // payload, CaptionStyleCompat application with embedded styling turned
+    // OFF (the user's choice outranks the stream's own VTT CSS), and a
+    // stored-style re-adopt when the PlayerView is recreated.
+    // S-monce-001 (finding mobile-once-001): these pins used to assert the
+    // v2 SubtitleView.Style()/setForegroundColor/setWindowColor/setEdgeType
+    // shape — the dead API that kept :app:compileDebugKotlin red on master.
+    // They now pin the real 1.4.1 surface; the strict absence law for the
+    // old shapes rides in sMonce001CaptionStyleCompat.gate.test.ts.
     expect(src).toMatch(/fun setSubtitleStyle\(/);
-    expect(src).toMatch(/SubtitleView\.Style\(\)/);
+    expect(src).toMatch(/import androidx\.media3\.ui\.CaptionStyleCompat/);
+    expect(src).toMatch(/subtitleView\.setStyle\(/);
+    expect(src).toMatch(/CaptionStyleCompat\(/);
+    expect(src).toMatch(/subtitleEdgeType = CaptionStyleCompat\.EDGE_TYPE_/);
     expect(src).toMatch(/setApplyEmbeddedStyles\(false\)/);
     expect(src).toMatch(/setApplyEmbeddedFontSizes\(false\)/);
     expect(src).toMatch(/setFractionalTextSize\(/);
-    expect(src).toMatch(/setForegroundColor\(/);
-    expect(src).toMatch(/setWindowColor\(/);
-    expect(src).toMatch(/setEdgeType\(/);
     expect(src).toMatch(/translationY = /);
     expect(src).toMatch(/applySubtitleStyle\(\)/);
     expect(src).toMatch(/subtitleStyleApplied/);

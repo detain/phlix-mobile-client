@@ -150,7 +150,8 @@ export const PHLIX_PLAYER_COMMANDS = {
   // S-mobile-once-14/14b (finding phlix-mobile-once-032): the subtitle
   // appearance arm — ONE dictionary argument {fontSizeFraction, fontColor,
   // backgroundMode, offsetFraction}. LIVE on the Android bridge (Media3
-  // SubtitleView.Style); labeled ANDROID_ONLY below because iOS renders
+  // CaptionStyleCompat via SubtitleView.setStyle, rebuilt by S-monce-001);
+  // labeled ANDROID_ONLY below because iOS renders
   // subtitles through AVPlayer's own WebVTT layer, which exposes no public
   // styling API. PlayerScreen never dispatches it on iOS (Platform guard),
   // so the silently-dropped dispatch the pending law fears cannot occur.
@@ -230,7 +231,8 @@ export const PHLIX_PLAYER_ANDROID_ONLY_COMMANDS: readonly PhlixPlayerCommandName
  * Subtitle appearance vocabulary — S-mobile-once-14 (finding
  * phlix-mobile-once-032). SINGLE SOURCE for the Settings pickers, the store's
  * sanitize door, and the PlayerScreen bridge payload; the Android arm maps
- * these onto Media3 SubtitleView.Style (S-mobile-once-14b).
+ * these onto a Media3 CaptionStyleCompat handed to SubtitleView.setStyle
+ * (S-mobile-once-14b; rebuilt on the real 1.4.1 surface by S-monce-001).
  *
  * textHeightFraction is the Media3 fractional size (text height as a fraction
  * of the video view's height); 0.0533 mirrors SubtitleView's own default so

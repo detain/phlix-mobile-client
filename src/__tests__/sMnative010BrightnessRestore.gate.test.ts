@@ -50,8 +50,9 @@
 //   (5) Android restore — restoreBrightness no-ops when this view never
 //       overrode (a window attribute it did not write is never cleared),
 //       clears the flag before the write (idempotent double call), and sets
-//       screenBrightness to WindowManager.BRIGHTNESS_OVERRIDE_NONE; the
-//       import is present.
+//       screenBrightness to WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+//       (S-monce-001: qualified with the constant's real owner class — the
+//       unqualified v2-style reference did not compile); the import is present.
 //   (6) Android terminal edges — onDropViewInstance AND onDetachedFromWindow
 //       each call restoreBrightness(), while releasePlayer() (the per-load
 //       path setSrc takes) does not.
@@ -201,7 +202,13 @@ describe('PhlixPlayerView.kt — window override cleared to inherit on release (
     // itself wrote survives this view's lifetime).
     expect(arm).toContain('if (!brightnessOverrideActive) return');
     const clear = arm.indexOf('brightnessOverrideActive = false');
-    const write = arm.indexOf('params.screenBrightness = WindowManager.BRIGHTNESS_OVERRIDE_NONE');
+    // S-monce-001: this literal used to read `WindowManager.BRIGHTNESS_OVERRIDE_NONE`
+    // — the constant lives on WindowManager.LayoutParams, so the pinned shape
+    // was itself an unresolved reference (the pin enshrined a Kotlin compile
+    // break; npm test stayed green because it never compiles Kotlin).
+    const write = arm.indexOf(
+      'params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE',
+    );
     expect(clear).toBeGreaterThan(-1);
     expect(write).toBeGreaterThan(clear);
     // The inherit sentinel is -1: the acceptance's "clears SCREEN_BRIGHTNESS

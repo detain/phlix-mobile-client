@@ -3,6 +3,7 @@ package com.phlixmobile.player
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.util.Rational
 import android.view.LayoutInflater
@@ -26,6 +27,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.facebook.react.bridge.Arguments
@@ -81,7 +83,11 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private var subtitleTextSizeFraction = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
     private var subtitleForegroundColor = Color.WHITE
     private var subtitleWindowColor = Color.TRANSPARENT
-    private var subtitleEdgeType = SubtitleView.EDGE_TYPE_NONE
+    // S-monce-001 (finding mobile-once-001): the edge-type constants live on
+    // androidx.media3.ui.CaptionStyleCompat — SubtitleView carries no
+    // EDGE_TYPE_* members (the v2-era names this file used since the M14
+    // rename are what kept :app:compileReleaseKotlin red on master).
+    private var subtitleEdgeType = CaptionStyleCompat.EDGE_TYPE_NONE
     private var subtitleOffsetFraction = 0f
     // S-mobile-once-10b (finding mobile-once-010): selected audio rendition by
     // PER-TYPE ordinal index (the server's media_a{index}.m3u8 numbering — the
@@ -588,18 +594,20 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         } catch (_: IllegalArgumentException) {
             Color.WHITE
         }
+        // S-monce-001: edge-type constants from CaptionStyleCompat (see the
+        // subtitleEdgeType field note) — same values, correct owner class.
         when (backgroundMode) {
             "box" -> {
                 subtitleWindowColor = 0xB3000000.toInt() // 70% black window
-                subtitleEdgeType = SubtitleView.EDGE_TYPE_NONE
+                subtitleEdgeType = CaptionStyleCompat.EDGE_TYPE_NONE
             }
             "shadow" -> {
                 subtitleWindowColor = Color.TRANSPARENT
-                subtitleEdgeType = SubtitleView.EDGE_TYPE_DROP_SHADOW
+                subtitleEdgeType = CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
             }
             else -> {
                 subtitleWindowColor = Color.TRANSPARENT
-                subtitleEdgeType = SubtitleView.EDGE_TYPE_NONE
+                subtitleEdgeType = CaptionStyleCompat.EDGE_TYPE_NONE
             }
         }
         subtitleOffsetFraction = offsetFraction.toFloat().coerceIn(0f, 0.25f)
@@ -610,15 +618,44 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     private fun applySubtitleStyle() {
         if (!subtitleStyleApplied) return
         val subtitleView = playerView?.subtitleView ?: return
-        val style = SubtitleView.Style().apply {
-            setApplyEmbeddedStyles(false)
-            setApplyEmbeddedFontSizes(false)
-            setFractionalTextSize(subtitleTextSizeFraction, false)
-            setForegroundColor(subtitleForegroundColor)
-            setWindowColor(subtitleWindowColor)
-            setEdgeType(subtitleEdgeType)
-        }
-        subtitleView.setStyle(style)
+        // S-monce-001 (finding mobile-once-001): the M14 rename moved the
+        // imports to androidx.media3 but left this arm on the archived
+        // com.google.android.exoplayer2.ui.SubtitleView.Style shape — a
+        // nested class that does NOT exist in media3 1.4.1, so
+        // :app:compileDebugKotlin/:app:compileReleaseKotlin have been red on
+        // master since 49a6234 (CI run 49890404268). Rebuilt against the
+        // 1.4.1 javadoc (verified with javap on the pinned media3-ui
+        // artifact): the colors and edge type ride a CaptionStyleCompat
+        // handed to SubtitleView.setStyle — media3's single style
+        // constructor is CaptionStyleCompat(foregroundColor, backgroundColor,
+        // windowColor, edgeType, edgeColor, typeface). The three flags the
+        // old Style object carried that ARE real media3 SubtitleView setters
+        // (setApplyEmbeddedStyles, setApplyEmbeddedFontSizes,
+        // setFractionalTextSize) stay as direct calls — dropping them would
+        // silently kill the fontSizeFraction picker and let embedded VTT CSS
+        // outrank the user's choice, the very feature S-mobile-once-14/14b
+        // built. setForegroundColor/setWindowColor/setEdgeType have no
+        // SubtitleView twin and fold into the constructor; the fields the old
+        // object never set take the values media3's legacy SubtitlePainter
+        // derives the v2 appearance from: backgroundColor TRANSPARENT (the v2
+        // "unspecified" 0 == no text-background box — the box mode rides
+        // windowColor), edgeColor BLACK (v2's unspecified-background shadow
+        // law; 1.4.1's SubtitlePainter reads the shadow/outline color from
+        // edgeColor, NOT backgroundColor — javap-verified) and
+        // Typeface.DEFAULT (the v2 TYPEFACE_NORMAL default).
+        subtitleView.setApplyEmbeddedStyles(false)
+        subtitleView.setApplyEmbeddedFontSizes(false)
+        subtitleView.setFractionalTextSize(subtitleTextSizeFraction)
+        subtitleView.setStyle(
+            CaptionStyleCompat(
+                /* foregroundColor= */ subtitleForegroundColor,
+                /* backgroundColor= */ Color.TRANSPARENT,
+                /* windowColor= */ subtitleWindowColor,
+                /* edgeType= */ subtitleEdgeType,
+                /* edgeColor= */ Color.BLACK,
+                /* typeface= */ Typeface.DEFAULT,
+            ),
+        )
         // The vertical offset rides translationY (plain View API — the
         // subtitle layout owns its internal padding). Applied via post{} so
         // the fraction resolves against the MEASURED height; height is 0
@@ -756,7 +793,13 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         brightnessOverrideActive = false
         val window = (context as? ReactContext)?.currentActivity?.window ?: return
         val params = window.attributes
-        params.screenBrightness = WindowManager.BRIGHTNESS_OVERRIDE_NONE
+        // S-monce-001: the constant lives on WindowManager.LayoutParams, NOT
+        // on WindowManager (javap on the platform android.jar: zero
+        // BRIGHTNESS_OVERRIDE_* members on the outer interface), so the
+        // unqualified reference S-mnative-010 landed here was a second
+        // unresolved reference keeping :app:compileDebugKotlin red. Same
+        // value (-1 = inherit), correct owner class.
+        params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = params
     }
 
