@@ -15,6 +15,7 @@
 import {
   orderEpisodesForSeason,
   resolveNextEpisodeId,
+  resolveSeriesPlaybackTarget,
   type NextEpisodeWireDeps,
 } from '../autoplayNextEpisode';
 import type { MediaItem } from '../../types/media';
@@ -25,12 +26,22 @@ const item = (over: Partial<MediaItem> & { id: string; type: string }): MediaIte
 const fakeDeps = (opts: {
   details?: Record<string, MediaItem | null>;
   listings?: Record<string, MediaItem[]>;
-}): NextEpisodeWireDeps & { detailCalls: string[]; browseCalls: Array<{ parentId: string; offset: number }> } => {
+  nextUp?: MediaItem[];
+}): NextEpisodeWireDeps & {
+  detailCalls: string[];
+  browseCalls: Array<{ parentId: string; offset: number }>;
+  nextUpCalls: number;
+  getNextUp: (limit?: number) => Promise<MediaItem[]>;
+} => {
   const detailCalls: string[] = [];
   const browseCalls: Array<{ parentId: string; offset: number }> = [];
+  const rail = { calls: 0 };
   return {
     detailCalls,
     browseCalls,
+    get nextUpCalls() {
+      return rail.calls;
+    },
     getMediaItem: async (id: string) => {
       detailCalls.push(id);
       const row = opts.details?.[id];
@@ -47,6 +58,10 @@ const fakeDeps = (opts: {
       }
       const slice = all.slice(offset, offset + 100);
       return { items: slice, total: all.length };
+    },
+    getNextUp: async () => {
+      rail.calls++;
+      return opts.nextUp ?? [];
     },
   };
 };
@@ -316,5 +331,183 @@ describe('listAllChildren paging (via resolveNextEpisodeId browse patterns)', ()
     // First page is SHORT (1 < 100) and has no total → stop immediately.
     await expect(resolveNextEpisodeId('e1', deps)).resolves.toBeNull();
     expect(calls).toEqual([0]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-monce-009 (finding mobile-once-006): the SERIES Play target resolver.
+// The acceptance pins BOTH resolution legs: (1) the server Next-Up rail wins
+// when it carries a row for this series (resume or S01E01 competitor flow),
+// and (2) otherwise the ordered season/episode walk starts the first episode
+// of the first numbered season. The law that binds them: the SERIES container
+// id never reaches the player.
+describe('resolveSeriesPlaybackTarget — a series resolves to an episode', () => {
+  const season = (id: string, n: number) =>
+    item({ id, type: 'season', parent_id: 'tv', season_number: n });
+  const ep = (id: string, parent: string, n: number, extra: Partial<MediaItem> = {}) =>
+    item({ id, type: 'episode', parent_id: parent, episode_number: n, ...extra });
+
+  it('leg 1: a next-up row under a season of THIS series wins, ticks ride along', async () => {
+    const deps = fakeDeps({
+      details: { s1: season('s1', 1) },
+      nextUp: [ep('e5', 's1', 5, { position_ticks: 150_000_000 })],
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'e5',
+      positionTicks: 150_000_000,
+    });
+    // Rail hit short-circuits the walk: no browse of the series at all.
+    expect(deps.browseCalls).toEqual([]);
+  });
+
+  it('leg 1: a flat-show row whose parent IS the series belongs to it', async () => {
+    const deps = fakeDeps({
+      nextUp: [ep('f2', 'tv', 2)],
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'f2',
+      positionTicks: 0,
+    });
+    // No season hop needed: the parent match is direct, zero detail reads.
+    expect(deps.detailCalls).toEqual([]);
+  });
+
+  it('leg 1: a rail row whose parent cannot be tied to the series is skipped (walk takes over)', async () => {
+    const deps = fakeDeps({
+      // 'otherSeason' belongs to ANOTHER series; the rail carries no own
+      // candidate, so the walk leg starts S01E01.
+      details: {
+        otherSeason: item({ id: 'otherSeason', type: 'season', parent_id: 'othertv', season_number: 1 }),
+      },
+      listings: {
+        tv: [season('s1', 1)],
+        s1: [ep('e1', 's1', 1)],
+      },
+      nextUp: [ep('x1', 'otherSeason', 1)],
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'e1',
+      positionTicks: 0,
+    });
+    expect(deps.detailCalls).toEqual(['otherSeason']);
+  });
+
+  it('leg 1: an unconfirmed foreign row is skipped without poisoning the rail leg', async () => {
+    const deps = fakeDeps({
+      // The rail carries a row from a DIFFERENT series: its season parent
+      // lives under 'othertv', not 'tv', so the detail read confirms non-
+      // membership and the own-series row behind it still resolves.
+      details: {
+        sOther: item({ id: 'sOther', type: 'season', parent_id: 'othertv', season_number: 9 }),
+        sMine: season('sMine', 1),
+      },
+      nextUp: [ep('foreign', 'sOther', 1), ep('mine', 'sMine', 2, { position_ticks: 42 })],
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'mine',
+      positionTicks: 42,
+    });
+    expect(deps.detailCalls).toEqual(['sOther', 'sMine']);
+  });
+
+  it('leg 1: a rail row for this series with position 0 still resolves (fresh episode)', async () => {
+    const deps = fakeDeps({
+      details: { s2: season('s2', 2) },
+      nextUp: [ep('e1s2', 's2', 1, { position_ticks: 0 })],
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'e1s2',
+      positionTicks: 0,
+    });
+  });
+
+  it('leg 1: a non-episode rail row (movie) never claims membership', async () => {
+    const deps = fakeDeps({
+      details: { s1: season('s1', 1) },
+      listings: { tv: [season('s1', 1)], s1: [ep('e1', 's1', 1)] },
+      nextUp: [item({ id: 'mv', type: 'movie' })],
+    });
+    // Movie row skipped on type BEFORE any parent read; walk leg lands S01E01.
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'e1',
+      positionTicks: 0,
+    });
+    expect(deps.detailCalls).toEqual([]);
+  });
+
+  it('leg 2: empty rail walks to the FIRST episode of the FIRST NUMBERED season', async () => {
+    const deps = fakeDeps({
+      listings: {
+        tv: [season('s2', 2), season('s1', 1), season('s0', 0)], // specials unnumbered-last by number
+        s1: [ep('e2', 's1', 2), ep('e1', 's1', 1)], // out-of-order listing
+        s2: [ep('e3', 's2', 1)],
+        s0: [ep('sp1', 's0', 1)],
+      },
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'e1',
+      positionTicks: 0,
+    });
+    expect(deps.nextUpCalls).toBe(1);
+    // Season 0 (Specials) and season 2 were never opened.
+    expect(deps.browseCalls.map((c) => c.parentId)).toEqual(['tv', 's1']);
+  });
+
+  it('leg 2: a flat show starts its first ordered episode directly under the series', async () => {
+    const deps = fakeDeps({
+      listings: {
+        tv: [ep('b', 'tv', 2), ep('a', 'tv', 1)],
+      },
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'a',
+      positionTicks: 0,
+    });
+  });
+
+  it('leg 2: unnumbered seasons are no start — the numbered successor is', async () => {
+    const deps = fakeDeps({
+      listings: {
+        tv: [item({ id: 'special', type: 'season', parent_id: 'tv' }), season('s1', 1)],
+        s1: [ep('e1', 's1', 1)],
+      },
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toEqual({
+      itemId: 'e1',
+      positionTicks: 0,
+    });
+    expect(deps.browseCalls.map((c) => c.parentId)).toEqual(['tv', 's1']);
+  });
+
+  it('an empty series resolves to null — nothing to play, never the container', async () => {
+    const deps = fakeDeps({ listings: { tv: [] } });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toBeNull();
+  });
+
+  it('a season-only series (no episodes anywhere) resolves to null', async () => {
+    const deps = fakeDeps({
+      listings: { tv: [season('s1', 1)], s1: [] },
+    });
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).resolves.toBeNull();
+  });
+
+  it('THE LAW: no input shape ever hands back the series id itself', async () => {
+    // Degenerate listing that contains the container as its own first
+    // "episode" row — the self-reference guard must null it, not play it.
+    const deps = fakeDeps({
+      listings: { tv: [item({ id: 'tv', type: 'episode', parent_id: 'tv', episode_number: 1 })] },
+    });
+    const out = await resolveSeriesPlaybackTarget('tv', deps);
+    expect(out === null || out.itemId !== 'tv').toBe(true);
+  });
+
+  it('rail failures propagate (the caller surfaces them; no silent container play)', async () => {
+    const deps: NextEpisodeWireDeps & { getNextUp: (limit?: number) => Promise<MediaItem[]> } = {
+      ...fakeDeps({}),
+      getNextUp: async () => {
+        throw new Error('rail down');
+      },
+    };
+    await expect(resolveSeriesPlaybackTarget('tv', deps)).rejects.toThrow('rail down');
   });
 });

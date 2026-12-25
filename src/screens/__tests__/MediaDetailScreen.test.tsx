@@ -197,13 +197,17 @@ const mockMedia: { item: unknown; rail: unknown[] } = {
   rail: [],
 };
 
-jest.mock('../../api/LibraryManager', () => ({
-  libraryManager: {
+jest.mock('../../api/LibraryManager', () => {
+  // S-monce-009: the series-target resolver's walk leg browses children —
+  // stubbed here (empty by default) so no series leg can reach real axios.
+  const libraryManager = {
     getMediaItem: jest.fn(async () => mockMedia.item),
     getSeasons: jest.fn(async () => []),
     getEpisodes: jest.fn(async () => []),
-  },
-}));
+    browseMedia: jest.fn(async () => ({ items: [] as unknown[] })),
+  };
+  return { libraryManager, __libraryManager: libraryManager };
+});
 
 jest.mock('../../api/UserManager', () => {
   const userManager = {
@@ -212,6 +216,8 @@ jest.mock('../../api/UserManager', () => {
     // these best-effort; empty-by-default keeps pre-existing trees stable.
     getTrailers: jest.fn(async () => []),
     getSimilar: jest.fn(async () => []),
+    // S-monce-009: the series Play resolver's leg-1 rail; empty by default.
+    getNextUp: jest.fn(async () => [] as unknown[]),
   };
   // S-mobile-once-36b: FavoritesManager's __mediaFavorites precedent — the
   // extras legs need the same jest.fn handles back.
@@ -1212,5 +1218,177 @@ describe('MediaDetailScreen — download-task identity guard (S-mui-028 / mobile
     listeners[0]();
     expect(h.commits).toBe(before + 1);
     expect(textOf(h.rerender())).toContain('Downloading 40%');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-monce-009 (finding mobile-once-006) — a SERIES Play resolves an EPISODE.
+// A series is a container with no stream, so its Play/Resume button must never
+// hand the container id to PlayerScreen (the old dead-end). These legs drive
+// the REAL screen wiring through the REAL resolver (its two legs are unit-
+// pinned in autoplayNextEpisode.test.ts); here we pin that the SCREEN
+// navigates the resolved episode id and never the container. The two wire
+// reads the resolver makes — getNextUp (leg 1) and browseMedia (leg 2) — are
+// the mocked managers, so no axios is reached.
+describe('MediaDetailScreen — series Play resolves an episode (S-monce-009)', () => {
+  const SERIES = {
+    id: 'tv-1',
+    type: 'series',
+    name: 'Ghost Series',
+    genres: [],
+    user_data: { favorite: false, rating: null, like_level: 0, watched: false },
+  };
+  const mockUserSeries = (
+    jest.requireMock('../../api/UserManager') as {
+      __userManager: { getNextUp: jest.Mock };
+    }
+  ).__userManager;
+  const mockLibSeries = (
+    jest.requireMock('../../api/LibraryManager') as {
+      __libraryManager: { browseMedia: jest.Mock };
+    }
+  ).__libraryManager;
+
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    // The screen reads the SERIES id from route params; point it at the
+    // fixture and restore the movie default afterwards.
+    mockRouteParams.itemId = 'tv-1';
+    mockMedia.item = { ...SERIES };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+    mockUserSeries.getNextUp.mockReset().mockResolvedValue([]);
+    mockLibSeries.browseMedia.mockReset().mockResolvedValue({ items: [] });
+  });
+
+  afterEach(() => {
+    mockRouteParams.itemId = 'm-1';
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('leg 1: a next-up row for this series navigates the RESOLVED episode', async () => {
+    // Flat-show row whose parent IS the series → membership confirmed without a
+    // season detail read; its position_ticks ride through as the resume point.
+    mockUserSeries.getNextUp.mockResolvedValue([
+      { id: 'ep-9', type: 'episode', parent_id: 'tv-1', position_ticks: 250_000_000 },
+    ]);
+    const { tree } = await boot();
+
+    const play = findButton(tree, 'Play');
+    expect(play).not.toBeNull();
+    (play!.props.onPress as () => void)();
+    await flush();
+
+    // 250,000,000 ticks (100ns) = 25 seconds on the RESOLVED episode.
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'ep-9',
+      startPosition: 25,
+    });
+    // THE LAW: the container id never reaches the player.
+    expect(mockNavigation.navigate.mock.calls.every(([, p]) => (p as { itemId: string }).itemId !== 'tv-1')).toBe(true);
+  });
+
+  it('leg 2: an empty next-up rail walks to the first episode of the first season', async () => {
+    mockUserSeries.getNextUp.mockResolvedValue([]);
+    mockLibSeries.browseMedia.mockImplementation(({ parentId }: { parentId: string }) => {
+      if (parentId === 'tv-1') {
+        return Promise.resolve({
+          items: [
+            { id: 's2', type: 'season', parent_id: 'tv-1', season_number: 2 },
+            { id: 's1', type: 'season', parent_id: 'tv-1', season_number: 1 },
+          ],
+        });
+      }
+      if (parentId === 's1') {
+        return Promise.resolve({
+          items: [
+            { id: 'e2', type: 'episode', parent_id: 's1', episode_number: 2 },
+            { id: 'e1', type: 'episode', parent_id: 's1', episode_number: 1 },
+          ],
+        });
+      }
+      return Promise.resolve({ items: [] });
+    });
+    const { tree } = await boot();
+
+    (findButton(tree, 'Play')!.props.onPress as () => void)();
+    await flush();
+
+    // First NUMBERED season (s1), first ORDERED episode (e1), fresh start.
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'e1',
+      startPosition: 0,
+    });
+    expect(mockNavigation.navigate.mock.calls.every(([, p]) => (p as { itemId: string }).itemId !== 'tv-1')).toBe(true);
+  });
+
+  it('Resume button (container rail position) resolves the episode and follows ITS progress', async () => {
+    // The CONTAINER carries a continue-watching row → button reads Resume;
+    // pressing it must start the resolved episode, not the container.
+    mockMedia.rail = [{ id: 'tv-1', position_ticks: 100_000_000 }];
+    mockUserSeries.getNextUp.mockResolvedValue([
+      { id: 'ep-9', type: 'episode', parent_id: 'tv-1', position_ticks: 250_000_000 },
+    ]);
+    const { tree } = await boot();
+
+    const resume = findButton(tree, 'Resume playback');
+    expect(resume).not.toBeNull();
+    (resume!.props.onPress as () => void)();
+    await flush();
+
+    // The episode's own 25s outranks the container's 10s.
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'ep-9',
+      startPosition: 25,
+    });
+  });
+
+  it('long-press start-over zeroes the resolved episode (M-MOBILE-48 arm survives)', async () => {
+    mockMedia.rail = [{ id: 'tv-1', position_ticks: 100_000_000 }];
+    mockUserSeries.getNextUp.mockResolvedValue([
+      { id: 'ep-9', type: 'episode', parent_id: 'tv-1', position_ticks: 250_000_000 },
+    ]);
+    const { tree } = await boot();
+
+    const resume = findButton(tree, 'Resume playback');
+    expect(typeof resume!.props.onLongPress).toBe('function');
+    (resume!.props.onLongPress as () => void)();
+    await flush();
+
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'ep-9',
+      startPosition: 0,
+    });
+  });
+
+  it('an empty series surfaces "Nothing to play" and never navigates the container', async () => {
+    mockUserSeries.getNextUp.mockResolvedValue([]);
+    mockLibSeries.browseMedia.mockResolvedValue({ items: [] });
+    const { tree } = await boot();
+
+    (findButton(tree, 'Play')!.props.onPress as () => void)();
+    await flush();
+
+    expect(mockNavigation.navigate).not.toHaveBeenCalled();
+    const alert = lastAlert();
+    expect(alert.title).toBe('Nothing to play');
+  });
+
+  it('CONTROL: a movie Play still navigates its own id unchanged (no series leak)', async () => {
+    mockRouteParams.itemId = 'm-1';
+    mockMedia.item = { ...MOVIE };
+    const { tree } = await boot();
+
+    (findButton(tree, 'Play')!.props.onPress as () => void)();
+
+    // Movies navigate synchronously — no resolver round-trip.
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+    expect(mockUserSeries.getNextUp).not.toHaveBeenCalled();
   });
 });

@@ -46,6 +46,7 @@
 // successor instead of a wrong "finale".
 
 import { libraryManager } from '../api/LibraryManager';
+import { userManager } from '../api/UserManager';
 import type { MediaItem } from '../types/media';
 
 /** The two wire reads the resolver needs; `libraryManager` satisfies it. */
@@ -56,6 +57,23 @@ export interface NextEpisodeWireDeps {
     limit?: number;
     offset?: number;
   }): Promise<{ items: MediaItem[]; total?: number }>;
+}
+
+/**
+ * S-monce-009 (finding mobile-once-006): the series-start resolver's wire
+ * surface — the two browse reads above plus the Next-Up rail
+ * (`GET /users/me/next-up`, already declared on `userManager`).
+ */
+export interface SeriesPlaybackDeps extends NextEpisodeWireDeps {
+  getNextUp(limit?: number): Promise<MediaItem[]>;
+}
+
+/** What a series' primary Play button should navigate to. */
+export interface SeriesPlaybackTarget {
+  /** The RESOLVED episode id — never the container id. */
+  itemId: string;
+  /** Resume point in 100ns TICKS; the caller converts at the navigate edge. */
+  positionTicks: number;
 }
 
 /** Server PageLimit MAX (`/media` refuses bigger pages anyway). */
@@ -201,4 +219,75 @@ export async function resolveNextEpisodeId(
   }
   const firstOfNext = orderEpisodesForSeason(await listAllChildren(nextSeason.id, deps))[0];
   return firstOfNext && firstOfNext.id !== itemId ? firstOfNext.id : null;
+}
+
+/** The real wire singletons the resolver defaults to. */
+const defaultSeriesDeps: SeriesPlaybackDeps = {
+  getMediaItem: (id) => libraryManager.getMediaItem(id),
+  browseMedia: (params) => libraryManager.browseMedia(params),
+  getNextUp: (limit) => userManager.getNextUp(limit),
+};
+
+/** A rail row's resume position in ticks; junk/absent/zero → 0 (fresh start). */
+function railPositionTicks(row: MediaItem): number {
+  const ticks = row.position_ticks;
+  return typeof ticks === 'number' && Number.isFinite(ticks) && ticks > 0 ? ticks : 0;
+}
+
+/**
+ * S-monce-009 (finding mobile-once-006): resolve what a SERIES' primary Play
+ * button should actually navigate to — an EPISODE id, never the container.
+ *
+ * Two legs, in the acceptance's order:
+ *  1. the server Next-Up rail (`GET /users/me/next-up`) narrowed to THIS
+ *     series: a row belongs when its `parent_id` is the series itself (a flat
+ *     show whose episodes hang directly under the series) or names a season
+ *     whose own `parent_id` is the series. The row's `position_ticks` rides
+ *     along — the resume leg.
+ *  2. no rail row for this series → the ordered season/episode walk: the
+ *     FIRST episode of the FIRST NUMBERED season (the S01E01 start; Specials
+ *     are never a start, per the numberedSeasons mirror above), or the first
+ *     ordered episode directly under the series for a flat show.
+ *
+ * Null means nothing to play (empty series, or every read failed to anchor) —
+ * the caller must NOT fall back to navigating the container id. Throws from
+ * either leg propagate; the caller degrades to an honest error surface.
+ */
+export async function resolveSeriesPlaybackTarget(
+  seriesId: string,
+  deps: SeriesPlaybackDeps = defaultSeriesDeps,
+): Promise<SeriesPlaybackTarget | null> {
+  // Leg 1 — server next-up, filtered to this series' episodes.
+  const rail = await deps.getNextUp();
+  for (const row of Array.isArray(rail) ? rail : []) {
+    if (!row || row.type !== 'episode') {
+      continue;
+    }
+    const rowId = typeof row.id === 'string' && row.id !== '' ? row.id : null;
+    const parentId =
+      typeof row.parent_id === 'string' && row.parent_id !== '' ? row.parent_id : null;
+    if (rowId === null || parentId === null) {
+      continue; // an unanchored row cannot be tied to this series — skip it
+    }
+    let belongsToSeries = parentId === seriesId; // flat-show shape
+    if (!belongsToSeries) {
+      const season = await deps.getMediaItem(parentId);
+      belongsToSeries = Boolean(
+        season && season.type === 'season' && season.parent_id === seriesId,
+      );
+    }
+    if (belongsToSeries) {
+      return { itemId: rowId, positionTicks: railPositionTicks(row) };
+    }
+  }
+
+  // Leg 2 — the ordered walk from the series' own children listing.
+  const children = await listAllChildren(seriesId, deps);
+  const seasons = numberedSeasons(children);
+  if (seasons.length > 0) {
+    const first = orderEpisodesForSeason(await listAllChildren(seasons[0].id, deps))[0];
+    return first && first.id !== seriesId ? { itemId: first.id, positionTicks: 0 } : null;
+  }
+  const flat = orderEpisodesForSeason(children)[0];
+  return flat && flat.id !== seriesId ? { itemId: flat.id, positionTicks: 0 } : null;
 }

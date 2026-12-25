@@ -49,7 +49,15 @@ describe('M-MOBILE-48 — detail-page IA untangles', () => {
   });
 
   it('Resume keeps a start-over path that says so', () => {
-    expect(source).toMatch(/onLongPress=\{hasResumePosition \? handlePlay : undefined\}/);
+    // S-monce-009 (finding mobile-once-006): the arm was `handlePlay`, which
+    // for a SERIES re-entered the next-up resolver and could not zero the
+    // position — the start-over intent now owns its own handler. The law this
+    // pin guards is unchanged and still strictly pinned: the long-press must
+    // exist, must stay gated on hasResumePosition (no arm without a resume to
+    // escape), and must route to the start-over handler. Its zero-position
+    // behavior rides the behavioral legs in
+    // src/screens/__tests__/MediaDetailScreen.test.tsx.
+    expect(source).toMatch(/onLongPress=\{hasResumePosition \? handleStartOver : undefined\}/);
     // S-ui-40 (phlix-mobile-ui-063): re-blessed from the measured red —
     // hint and visible overlay both dropped the iOS-voiced "Press and"
     // prefix (case-sensitive match also convicts a revert).

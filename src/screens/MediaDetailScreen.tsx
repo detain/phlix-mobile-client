@@ -31,6 +31,7 @@ import { userManager } from '../api/UserManager';
 import { playbackManager } from '../api/PlaybackManager';
 import { apiErrorMessage } from '../api/client';
 import { buildResumeMap, ticksToSeconds } from '../utils/resumePositions';
+import { resolveSeriesPlaybackTarget } from '../utils/autoplayNextEpisode';
 import {
   MediaItem,
   Season,
@@ -381,11 +382,66 @@ const MediaDetailScreen: React.FC = () => {
     }
   };
 
+  // S-monce-009 (finding mobile-once-006): a SERIES container has no stream,
+  // so its Play/Resume must navigate a RESOLVED EPISODE — never the container
+  // id, which dead-ended PlayerScreen on a streamless item. Resolution is the
+  // shared engine (server next-up for this series first, else the ordered
+  // season/episode walk to S01E01). A resolution failure is surfaced honestly;
+  // it must not fall back to the container id either.
+  const navigateSeries = async (restart: boolean) => {
+    try {
+      const target = await resolveSeriesPlaybackTarget(itemId);
+      if (!target) {
+        Alert.alert('Nothing to play', 'This series has no episodes to start yet.');
+        return;
+      }
+      // Resume follows the server's own progress: the rail row's position
+      // ticks lead (the next-up row IS the resume point when one exists),
+      // the continue-watching map covers the ordered-walk leg landing on an
+      // episode with saved progress. The long-press "start over" arm is 0.
+      const episodeTicks =
+        target.positionTicks > 0
+          ? target.positionTicks
+          : resumeTicks[target.itemId] ?? 0;
+      navigation.navigate('Player', {
+        itemId: target.itemId,
+        startPosition: restart ? 0 : ticksToSeconds(episodeTicks),
+      });
+    } catch (err) {
+      Alert.alert('Playback Failed', apiErrorMessage(err, 'Could not start playback.'));
+    }
+  };
+
   const handlePlay = () => {
+    if (item?.type === 'series') {
+      // Primary press on a series: the resolver's next-up leg carries the
+      // server's own resume point (rail ticks), the walk leg starts S01E01.
+      // eslint-disable-next-line no-void -- intentional fire-and-forget
+      void navigateSeries(false);
+      return;
+    }
+    navigation.navigate('Player', { itemId, startPosition: 0 });
+  };
+
+  // M-MOBILE-48 start-over arm: for a movie this is the old plain Play; for a
+  // series it zeroes the resolved episode's position.
+  const handleStartOver = () => {
+    if (item?.type === 'series') {
+      // eslint-disable-next-line no-void -- intentional fire-and-forget
+      void navigateSeries(true);
+      return;
+    }
     navigation.navigate('Player', { itemId, startPosition: 0 });
   };
 
   const handleResume = () => {
+    if (item?.type === 'series') {
+      // The series button reads "Resume" off the CONTAINER's rail row, but
+      // what resumes is the resolved episode — follow the rail.
+      // eslint-disable-next-line no-void -- intentional fire-and-forget
+      void navigateSeries(false);
+      return;
+    }
     // C17: resume position comes from the continue-watching rail ticks (the
     // server's real wire field), converted TICKS → SECONDS at this boundary.
     const resumeTicksForItem = itemId ? resumeTicks[itemId] ?? 0 : 0;
@@ -782,7 +838,9 @@ const MediaDetailScreen: React.FC = () => {
                   // M-MOBILE-48: 'Resume' used to REPLACE 'Play' with no path
                   // back to the start. Long-pressing the same button starts
                   // over — and says so in the caption below.
-                  onLongPress={hasResumePosition ? handlePlay : undefined}
+                  // S-monce-009: the arm routes through handleStartOver so a
+                  // series zeroes the RESOLVED episode, not the container.
+                  onLongPress={hasResumePosition ? handleStartOver : undefined}
                   accessibilityLabel={hasResumePosition ? 'Resume playback' : 'Play'}
                   accessibilityHint={hasResumePosition ? 'Hold to start from the beginning' : undefined}
                 >
