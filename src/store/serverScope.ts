@@ -24,6 +24,15 @@
 
 import { useCollectionStore } from '../stores/useCollectionStore';
 import { useFavoritesStore } from '../stores/useFavoritesStore';
+// S-mdata-002 (finding mobile-data-002): the admin rails (users, nowPlaying,
+// server settings, backups, logs, metrics, relay state) and the passkey list
+// are server-addressed caches like every other read cache — they join the
+// sweep. NOTE the webauthn edge: useWebAuthnStore → WebAuthnService →
+// useAuthStore → this module is a load cycle; it is safe because every call
+// across these edges is deferred (actions/subscriber bodies, never module
+// scope) and this cascade reads its stores only at call time.
+import { useAdminStore } from '../stores/useAdminStore';
+import { useWebAuthnStore } from '../stores/useWebAuthnStore';
 // S-mobile-once-10 (phlix-mobile-once-008): the hub member surfaces cache
 // rows addressed to the hub roster / active server, so a server-identity
 // move must drop them in the same frame like every other read cache.
@@ -57,7 +66,14 @@ import { useSyncplayStore } from './syncplayStore';
  *   `active: false` (M-MOBILE-16).
  * - `useSettingsStore` / `useAuthStore`: the direct-login server and JWT are
  *   user config, outside a hub switch's blast radius.
- * - `useAdminStore` / `useWebAuthnStore`: not server-data caches.
+ *
+ * S-mdata-002 (finding mobile-data-002): the former bullet here claimed
+ * `useAdminStore` / `useWebAuthnStore` were "not server-data caches" — that
+ * was false. Their rows (admin users, nowPlaying, server settings, backups,
+ * logs, metrics, relay state; registered passkeys) are ALL fetched from and
+ * addressed to the active server, so both stores now reset in this sweep
+ * below and stay empty until each screen's loader re-fires against the new
+ * server.
  */
 export function resetServerScopedState(): void {
   // 1. Read caches — old-server rows must never present as new-server truth.
@@ -72,6 +88,10 @@ export function resetServerScopedState(): void {
   useProfileStore.getState().reset();
   useSharedWithMeStore.getState().reset();
   useHubRequestsStore.getState().reset();
+  // S-mdata-002: the admin surfaces and the passkey roster are server-
+  // addressed caches too — they drop in the same frame like every rail above.
+  useAdminStore.getState().reset();
+  useWebAuthnStore.getState().reset();
 
   // 2. Queued old-server-id mutations that could still fire post-switch.
   useSyncplayStore.getState().discardPendingPlayMedia();

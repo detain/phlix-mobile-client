@@ -20,9 +20,12 @@
 // direct-login `useSettingsStore`/`useAuthStore` — none is an old-server cache.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import fs from 'fs';
+import path from 'path';
 
 import { resetServerScopedState } from '../serverScope';
 
+import { useAdminStore } from '../../stores/useAdminStore';
 import { useCollectionStore } from '../../stores/useCollectionStore';
 import { useFavoritesStore } from '../../stores/useFavoritesStore';
 import { useLibraryStore } from '../../stores/useLibraryStore';
@@ -32,11 +35,26 @@ import { usePhotoStore } from '../../stores/usePhotoStore';
 import { useProfileStore } from '../../stores/useProfileStore';
 import { useSearchStore } from '../../stores/useSearchStore';
 import { useWatchHistoryStore } from '../../stores/useWatchHistoryStore';
+import { useWebAuthnStore } from '../../stores/useWebAuthnStore';
 
 import { useDownloadStore, DownloadTask } from '../downloadStore';
 import { useSyncplayStore } from '../syncplayStore';
 
 jest.mock('@react-native-async-storage/async-storage');
+
+// S-mdata-002: the cascade now statically imports useWebAuthnStore, whose
+// service dependency reaches useAuthStore -> SyncPlayService -> hubStore. The
+// serverScope header law is that the cascade stays testable WITHOUT the hub
+// auth surface, so the passkey service is mocked here (same shape as
+// useWebAuthnStore.test.ts) and that whole chain never evaluates.
+jest.mock('../../services/WebAuthnService', () => ({
+  __esModule: true,
+  webAuthnService: {
+    listPasskeys: jest.fn(),
+    registerPasskey: jest.fn(),
+    deletePasskey: jest.fn(),
+  },
+}));
 
 // The stores' API managers pull axios in at module load; nothing here may
 // reach a network — every seed is a direct setState, every law is local.
@@ -48,6 +66,10 @@ jest.mock('../../api/client', () => ({
     delete: jest.fn(),
     getServerRoot: jest.fn(() => 'https://server.invalid'),
   },
+  // S-mdata-002: the cascade's stores import apiErrorMessage by name; the
+  // admin/webauthn resets never fire a loader here, but keep the named
+  // export present so the module graph evaluates cleanly.
+  apiErrorMessage: (_error: unknown, fallback: string) => fallback,
 }));
 
 const oldItem = { id: 'old-1', title: 'Old Server Truth' } as never;
@@ -139,6 +161,27 @@ beforeEach(() => {
     isLoading: true,
     error: 'stale',
   });
+  // S-mdata-002: the admin surfaces + passkey roster are server-addressed
+  // caches — unmistakable OLD-server rows so a missed sweep renders them as
+  // the new server's truth.
+  useAdminStore.setState({
+    users: [{ id: 'user-old' } as never],
+    nowPlaying: [{ id: 'np-old' } as never],
+    serverSettings: { old: true } as never,
+    usersLoading: true,
+    usersError: 'stale',
+    libraries: [{ id: 'lib-old' } as never],
+    plugins: [{ name: 'plugin-old' } as never],
+    backups: [{ id: 'bk-old' } as never],
+    activity: [{ id: 'act-old' } as never],
+    metricsSnapshot: { old: true } as never,
+    relayStatus: { old: true } as never,
+  });
+  useWebAuthnStore.setState({
+    credentials: [{ id: 'pk-old' } as never],
+    loading: true,
+    error: 'stale',
+  });
   // Queued old-server-id mutations that could still fire post-switch:
   useSyncplayStore.setState({
     pendingPlayMedia: {
@@ -191,6 +234,32 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     expect(useLiveTvStore.getState().recordings).toEqual([]);
     expect(useProfileStore.getState().profiles).toEqual([]);
     expect(useProfileStore.getState().activeProfile).toBeNull();
+  });
+
+  it('admin rows (users/nowPlaying/settings) and passkeys are gone — empty until each loader re-fires', () => {
+    // S-mdata-002 (finding mobile-data-002): the sweep's old omission. The
+    // admin surfaces and the passkey roster are server-addressed caches, so
+    // a hub switch must drop them in the same frame — they stay empty until
+    // each screen's loader re-fires against the NEW server.
+    resetServerScopedState();
+    const a = useAdminStore.getState();
+    expect(a.users).toEqual([]);
+    expect(a.nowPlaying).toEqual([]);
+    expect(a.serverSettings).toBeNull();
+    expect(a.libraries).toEqual([]);
+    expect(a.plugins).toEqual([]);
+    expect(a.backups).toEqual([]);
+    expect(a.activity).toEqual([]);
+    expect(a.metricsSnapshot).toBeNull();
+    expect(a.relayStatus).toBeNull();
+    // No loading flag is latched behind a stale in-flight: the next loader
+    // starts clean.
+    expect(a.usersLoading).toBe(false);
+    expect(a.usersError).toBeNull();
+    const w = useWebAuthnStore.getState();
+    expect(w.credentials).toEqual([]);
+    expect(w.loading).toBe(false);
+    expect(w.error).toBeNull();
   });
 
   it('watch-history reset is a LOCAL eviction — it must never fire the server DELETE', () => {
@@ -272,5 +341,43 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
     // the socket's reality (explicit leave / server word), not by cache sweeps.
     expect(useSyncplayStore.getState().currentGroup).not.toBeNull();
     expect(useSyncplayStore.getState().isConnected).toBe(true);
+  });
+
+  it('the swept-store set has zero drift from the cascade source (S-mdata-002)', () => {
+    // The law this step extends: every read-cache store the cascade resets
+    // must be enumerated here, and every enumerated store must actually be
+    // reset in the source. Add a `X.getState().reset()` to serverScope.ts (or
+    // drop one) without updating this list and the two sets diverge — red.
+    // This is what pins the admin/webauthn addition: they cannot silently
+    // leave the sweep again.
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../serverScope.ts'),
+      'utf8'
+    );
+    const inSource = [
+      ...new Set(
+        [...src.matchAll(/(use[A-Za-z0-9]+Store)\.getState\(\)\.reset\(\)/g)].map(
+          (m) => m[1]
+        )
+      ),
+    ].sort();
+    const ENUMERATED = [
+      'useCollectionStore',
+      'useFavoritesStore',
+      'useHubRequestsStore',
+      'useLibraryStore',
+      'useLiveTvStore',
+      'useMusicStore',
+      'usePhotoStore',
+      'useProfileStore',
+      'useSearchStore',
+      'useSharedWithMeStore',
+      'useWatchHistoryStore',
+      // S-mdata-002: the two that joined the sweep.
+      'useAdminStore',
+      'useWebAuthnStore',
+    ].sort();
+    // Set equality (no element only in one side).
+    expect(inSource).toEqual(ENUMERATED);
   });
 });

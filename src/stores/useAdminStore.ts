@@ -261,83 +261,105 @@ interface AdminState {
   enableRelay: () => Promise<RelayToggleResult>;
   disableRelay: () => Promise<RelayToggleResult>;
   pingRelay: () => Promise<RelayPingResult>;
+
+  /**
+   * Drop every cached admin row WITHOUT any server call (S-mdata-002, the
+   * M-MOBILE-18 law in src/store/serverScope.ts): users, nowPlaying, server
+   * settings, backups, logs, metrics and relay state are all addressed to
+   * the ACTIVE server, so a hub server switch must evict them in the same
+   * frame the server identity moves. The screens' loaders re-fire against
+   * the new server; every loading flag returns to false so none of them is
+   * latched behind a stale in-flight.
+   */
+  reset: () => void;
 }
 
-export const useAdminStore = create<AdminState>((set, get) => ({
-  nowPlaying: [],
-  topUsers: [],
-  topMedia: [],
-  storage: [],
-  activity: [],
+/**
+ * S-mdata-002 (finding mobile-data-002): every data/loading/error slot in
+ * one module-level seed, per .claude/rules/zustand-stores.md (the
+ * usePlayerStore.ts pattern), so `reset()` can restore the full initial
+ * state. The rails it seeds are all server-addressed caches — this store
+ * is part of the server-switch sweep (src/store/serverScope.ts).
+ */
+const initialState = {
+  nowPlaying: [] as NowPlayingSession[],
+  topUsers: [] as TopUser[],
+  topMedia: [] as TopMedia[],
+  storage: [] as StorageStat[],
+  activity: [] as ActivityEntry[],
   dashboardLoading: false,
-  dashboardError: null,
+  dashboardError: null as string | null,
 
-  users: [],
+  users: [] as AdminUser[],
   usersLoading: false,
-  usersError: null,
+  usersError: null as string | null,
 
-  libraries: [],
+  libraries: [] as Library[],
   librariesLoading: false,
-  librariesError: null,
+  librariesError: null as string | null,
 
-  plugins: [],
+  plugins: [] as Plugin[],
   pluginsLoading: false,
-  pluginsError: null,
-  catalog: null,
+  pluginsError: null as string | null,
+  catalog: null as CatalogResponse | null,
   catalogLoading: false,
-  catalogError: null,
+  catalogError: null as string | null,
 
-  authProviders: [],
+  authProviders: [] as AuthProvider[],
   authProvidersLoading: false,
-  authProvidersError: null,
+  authProvidersError: null as string | null,
 
-  serverSettings: null,
+  serverSettings: null as ServerSettings | null,
   serverSettingsLoading: false,
-  serverSettingsError: null,
+  serverSettingsError: null as string | null,
 
-  backups: [],
+  backups: [] as Backup[],
   backupsLoading: false,
-  backupsError: null,
-  backupSchedule: null,
+  backupsError: null as string | null,
+  backupSchedule: null as BackupSchedule | null,
   backupScheduleLoading: false,
-  backupScheduleError: null,
+  backupScheduleError: null as string | null,
 
-  logFiles: [],
+  logFiles: [] as LogFile[],
   logFilesLoading: false,
-  logFilesError: null,
-  currentTail: null,
+  logFilesError: null as string | null,
+  currentTail: null as LogTail | null,
   tailLoading: false,
-  tailError: null,
+  tailError: null as string | null,
 
-  fsListing: null,
+  fsListing: null as FsListing | null,
   fsLoading: false,
-  fsError: null,
-  fsPickedPath: null,
+  fsError: null as string | null,
+  fsPickedPath: null as string | null,
 
-  relayHealth: null,
-  networkHealth: null,
+  relayHealth: null as RelayHealth | null,
+  networkHealth: null as NetworkHealth | null,
   healthLoading: false,
-  healthError: null,
+  healthError: null as string | null,
 
-  activeStreams: [],
+  activeStreams: [] as ActiveStream[],
   activeStreamsLoading: false,
-  activeStreamsError: null,
+  activeStreamsError: null as string | null,
 
-  maintenanceTasks: [],
-  maintenanceJobs: [],
+  maintenanceTasks: [] as MaintenanceTaskEntry[],
+  maintenanceJobs: [] as MaintenanceJob[],
   maintenanceLoading: false,
-  maintenanceError: null,
+  maintenanceError: null as string | null,
 
-  metricsSnapshot: null,
-  metricsHistory: [],
-  metricsConnections: [],
-  metricsRoutes: [],
+  metricsSnapshot: null as MetricsSnapshot | null,
+  metricsHistory: [] as MetricsHistoryBucket[],
+  metricsConnections: [] as LiveConnection[],
+  metricsRoutes: [] as RouteStat[],
   metricsLoading: false,
-  metricsError: null,
+  metricsError: null as string | null,
 
-  relayStatus: null,
+  relayStatus: null as RelayStatus | null,
   relayStatusLoading: false,
-  relayStatusError: null,
+  relayStatusError: null as string | null,
+};
+
+export const useAdminStore = create<AdminState>((set, get) => ({
+  ...initialState,
 
   // ── Dashboard ──
   loadDashboard: async () => {
@@ -1115,4 +1137,35 @@ export const useAdminStore = create<AdminState>((set, get) => ({
       throw error;
     }
   },
+
+  // S-mdata-002 (finding mobile-data-002): local eviction only, no server
+  // call — the hub server switch (src/store/serverScope.ts cascade) drops
+  // every admin row addressed to the previous server in the same frame.
+  // S-mdata-026 law: fresh rail per reset — the module-level seed arrays in
+  // initialState are copied by slot, so every array rail is re-allocated
+  // with a literal here and must never be handed out again (syncplayStore.ts
+  // law). The loading flags return to false so no surface is latched behind
+  // a stale in-flight while its screen re-fires the loader against the new
+  // server.
+  reset: () =>
+    set({
+      ...initialState,
+      nowPlaying: [],
+      topUsers: [],
+      topMedia: [],
+      storage: [],
+      activity: [],
+      users: [],
+      libraries: [],
+      plugins: [],
+      authProviders: [],
+      backups: [],
+      logFiles: [],
+      activeStreams: [],
+      maintenanceTasks: [],
+      maintenanceJobs: [],
+      metricsHistory: [],
+      metricsConnections: [],
+      metricsRoutes: [],
+    }),
 }));
