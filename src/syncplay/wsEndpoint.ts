@@ -159,7 +159,24 @@ export function buildDirectSyncPlayWsUrl(
 // its minted token and re-mints before expiry, exactly as the pending-command
 // consumer does. Re-creating it per connect would throw away the cache every
 // reconnect-attempt boundary.
+//
+// S-mdata-029 (finding phlix-mobile-data-030): the map is LRU-capped at
+// {@link RELAY_PROVIDER_MAP_CAP}. Nothing here tracks socket teardown, so an
+// in-session server switch used to leave every stale (hub, server) provider —
+// cached relay token and all — alive forever. Insertion order is the recency
+// order (touch on hit, evict from the head on overflow), so the LIVE key
+// always survives and the oldest idle pair is the one dropped. The whole-map
+// clear on identity change ({@link setHubRelayIdentity}) is a SECURITY law,
+// not a memory law, and stays exactly as it was.
 const relayTokenProviders = new Map<string, () => Promise<string | null>>();
+
+/**
+ * S-mdata-029: hard ceiling on {@link relayTokenProviders}. A hub user with
+ * more than this many servers switches back to an evicted pair and simply
+ * re-mints — a fresh provider costs one minted token, an unbounded cache
+ * costs every credential the session ever touched. Exported for tests.
+ */
+export const RELAY_PROVIDER_MAP_CAP = 8;
 
 // S-data-12 (finding phlix-mobile-data-002): the hub user the shared provider
 // cache is currently keyed for. hubStore PUSHES every identity move here —
@@ -258,7 +275,12 @@ export async function resolveSyncPlayWsEndpoint(source: SyncPlayWsSource): Promi
     }
     const providerKey = `${hubUrl}|${activeServerId}|${hubUserId}`;
     let provider = relayTokenProviders.get(providerKey);
-    if (!provider) {
+    if (provider) {
+      // S-mdata-029: a hit is a touch — delete+re-set moves the key to the
+      // young end, so Map iteration order is least-recently-used first.
+      relayTokenProviders.delete(providerKey);
+      relayTokenProviders.set(providerKey, provider);
+    } else {
       provider = createHubRelayTokenProvider({
         hubUrl,
         getAccessToken: source.getHubAccessToken,
@@ -268,6 +290,15 @@ export async function resolveSyncPlayWsEndpoint(source: SyncPlayWsSource): Promi
         getUserId: () => hubUserIdentity,
       });
       relayTokenProviders.set(providerKey, provider);
+      // S-mdata-029 (finding phlix-mobile-data-030): the map is bounded. A
+      // server switch mid-session used to leave the pair just left cached
+      // forever — stale relay tokens and host pins surviving every switch.
+      // The head of iteration order is the least-recently-used entry; the
+      // key we just touched can never be it.
+      while (relayTokenProviders.size > RELAY_PROVIDER_MAP_CAP) {
+        const lruKey = relayTokenProviders.keys().next().value as string;
+        relayTokenProviders.delete(lruKey);
+      }
     }
     const relayToken = await provider();
     if (!relayToken) {
@@ -364,4 +395,12 @@ export async function resolveSyncPlayWsEndpoint(source: SyncPlayWsSource): Promi
 /** Test seam: drop the cached relay-token providers (module-level cache). */
 export function __resetRelayTokenProvidersForTests(): void {
   relayTokenProviders.clear();
+}
+
+/**
+ * Test seam: current size of the provider map — the S-mdata-029 bound is
+ * observable without exporting the cache itself.
+ */
+export function __relayTokenProviderCountForTests(): number {
+  return relayTokenProviders.size;
 }

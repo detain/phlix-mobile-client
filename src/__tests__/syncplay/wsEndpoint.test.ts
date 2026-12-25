@@ -31,6 +31,12 @@
  *   an unconfirmed cleartext root throws a typed SyncPlayCleartextError and
  *   no endpoint (hence no socket, no JWT) is ever handed to the caller. The
  *   socket lane refuses rather than prompts; wss:// returns are untouched.
+ * - S-mdata-029 (finding phlix-mobile-data-030): the relay provider cache is
+ *   LRU-capped at RELAY_PROVIDER_MAP_CAP — cycling more (hub, server) keys
+ *   than the cap keeps the map bounded, evicts the least-recently-used
+ *   stale pairs (their cached relay tokens no longer survive every in-session
+ *   server switch), and never drops the live key. The whole-map clear on
+ *   identity change (S-data-12) is separate security law and stays.
  */
 
 import Config from 'react-native-config';
@@ -40,9 +46,11 @@ import {
   syncPlayWsPort,
   wsScheme,
   SYNCPLAY_WS_DEFAULT_PORT,
+  RELAY_PROVIDER_MAP_CAP,
   SyncPlayHostPinError,
   SyncPlayCleartextError,
   __resetRelayTokenProvidersForTests,
+  __relayTokenProviderCountForTests,
   setHubRelayIdentity,
   type SyncPlayWsSource,
 } from '../../syncplay/wsEndpoint';
@@ -477,5 +485,95 @@ describe('resolveSyncPlayWsEndpoint — cleartext ws:// gate', () => {
       url: 'wss://hub.example.com:8804/syncplay/srv-9',
       protocols: ['bearer', 'relay-token-1'],
     });
+  });
+});
+
+// ── S-mdata-029 (finding phlix-mobile-data-030): the provider map is bounded ─
+// Every (hub, server, user) triple ever dialed used to keep its provider —
+// cached relay token included — for the life of the process, so an in-session
+// server switch left stale pairs surviving indefinitely. The map is now
+// LRU-capped: a hit touches its key to the young end, an insert past
+// RELAY_PROVIDER_MAP_CAP drops the least-recently-used entry. The live key is
+// by definition just touched, so it always survives; a fully idle pair falls
+// out and simply re-mints when dialed again. The whole-map clear on identity
+// change (S-data-12) is untouched law — pinned again here so a future
+// "cleanup" of the eviction path cannot weaken it.
+describe('relay provider cache — S-mdata-029 LRU bound', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    __resetRelayTokenProvidersForTests();
+    __resetCleartextConfirmForTests();
+    setHubRelayIdentity('user-A');
+  });
+
+  // Each provider mints a token tagged with its serverId, so "which provider
+  // answered" is observable through the returned bearer offer.
+  const taggedProviders = () =>
+    mockCreateProvider.mockImplementation(
+      (options: { serverId: string }) => async () => `tok-${options.serverId}`
+    );
+
+  const dial = (serverId: string) =>
+    resolveSyncPlayWsEndpoint(relaySource({ activeServerId: serverId }));
+
+  it('cycles N>cap keys: the map never exceeds the cap', async () => {
+    taggedProviders();
+    const cycles = RELAY_PROVIDER_MAP_CAP * 3;
+    for (let i = 0; i < cycles; i += 1) {
+      await dial(`srv-${i}`);
+    }
+    expect(__relayTokenProviderCountForTests()).toBe(RELAY_PROVIDER_MAP_CAP);
+  });
+
+  it('the live key survives the cycle — re-dial reuses its provider, no re-mint', async () => {
+    taggedProviders();
+    for (let i = 0; i < RELAY_PROVIDER_MAP_CAP + 2; i += 1) {
+      await dial(`srv-${i}`);
+    }
+    const creates = mockCreateProvider.mock.calls.length;
+
+    // The LAST dialed server is the live one: its provider must still be
+    // cached (same token, no new provider).
+    const live = await dial(`srv-${RELAY_PROVIDER_MAP_CAP + 1}`);
+    expect(live).toEqual({
+      url: `wss://hub.example.com:8804/syncplay/srv-${RELAY_PROVIDER_MAP_CAP + 1}`,
+      protocols: ['bearer', `tok-srv-${RELAY_PROVIDER_MAP_CAP + 1}`],
+    });
+    expect(mockCreateProvider.mock.calls.length).toBe(creates);
+    expect(__relayTokenProviderCountForTests()).toBe(RELAY_PROVIDER_MAP_CAP);
+  });
+
+  it('eviction is LRU, not FIFO — a touched stale key outlives an untouched one', async () => {
+    taggedProviders();
+    // Fill to exactly the cap: srv-0 … srv-(cap-1), oldest first.
+    for (let i = 0; i < RELAY_PROVIDER_MAP_CAP; i += 1) {
+      await dial(`srv-${i}`);
+    }
+    // Touch srv-0 — it moves to the young end, srv-1 becomes least-recently-used.
+    await dial('srv-0');
+    // Overflow insert: the head (srv-1) must be the one dropped, NOT srv-0.
+    await dial('srv-new');
+
+    const creates = mockCreateProvider.mock.calls.length;
+    // srv-0 survived: re-dial reuses it.
+    const survivor = await dial('srv-0');
+    expect(survivor!.protocols).toEqual(['bearer', 'tok-srv-0']);
+    expect(mockCreateProvider.mock.calls.length).toBe(creates);
+
+    // srv-1 was evicted: re-dial re-creates its provider.
+    const evicted = await dial('srv-1');
+    expect(evicted!.protocols).toEqual(['bearer', 'tok-srv-1']);
+    expect(mockCreateProvider.mock.calls.length).toBe(creates + 1);
+  });
+
+  it('identity change still clears the WHOLE map (S-data-12 law untouched by the cap)', async () => {
+    taggedProviders();
+    for (let i = 0; i < RELAY_PROVIDER_MAP_CAP; i += 1) {
+      await dial(`srv-${i}`);
+    }
+    expect(__relayTokenProviderCountForTests()).toBe(RELAY_PROVIDER_MAP_CAP);
+
+    setHubRelayIdentity('user-B');
+    expect(__relayTokenProviderCountForTests()).toBe(0);
   });
 });
