@@ -101,6 +101,20 @@ class PhlixPlayerViewWrapper: UIView {
     private var playerItem: AVPlayerItem?
     private var pipController: AVPictureInPictureController?
 
+    // S-mnative-001 r2 (r1 major): end-of-playback latch. When an item plays to
+    // its end AVPlayer drops rate to 0, so timeControlStatus settles .paused
+    // right beside the AVPlayerItemDidPlayToEndTime notification. JS reads a
+    // 'pause' frame as a DELIBERATE stop — it force-reports paused:true at the
+    // end position and can land that POST behind the completion, for an item the
+    // screen has already moved on from — so the terminal .paused must mint
+    // nothing: the terminal edge stays 'ended'. This is the exclusion Android's
+    // playWhenReady guard implements (PhlixPlayerView.kt:251-269, S-native-02
+    // grammar law: "stall edges stay 'buffering'/'ready' and the terminal edge
+    // stays 'ended'"). Set by playerDidFinishPlaying(), cleared by loadVideo()
+    // so every fresh item starts un-latched, and cleared again if the item ever
+    // starts playing once more.
+    private var didFinishPlaying = false
+
     // Event emitter
     @objc var onPlaybackEvent: RCTDirectEventBlock?
     @objc var onProgress: RCTDirectEventBlock?
@@ -440,6 +454,10 @@ class PhlixPlayerViewWrapper: UIView {
         // Clean up previous player
         cleanup()
 
+        // S-mnative-001 r2 (r1 major): every fresh item starts un-latched —
+        // the end-of-playback suppression below is scoped to THIS load.
+        didFinishPlaying = false
+
         // Create asset and player item
         guard let url = URL(string: src) else {
             onError?(["error": "Invalid URL"])
@@ -587,11 +605,36 @@ class PhlixPlayerViewWrapper: UIView {
             // silent — stall feedback rides isPlaybackBufferEmpty below
             // ('buffering'), the same pass-through Android's playWhenReady
             // guard implements (S-native-02 grammar law).
-            switch player?.timeControlStatus {
+            // S-mnative-001 r2 (r1 info): read the OBSERVED player, not the
+            // live `player?` property — a callback racing cleanup()'s strip
+            // would otherwise be answered with the *new* player's state.
+            guard let observed = object as? AVPlayer else { return }
+            switch observed.timeControlStatus {
             case .playing:
+                // S-mnative-001 r2 (r1 major): playback rolled again (e.g. a
+                // seek-back and re-play after an end), so any earlier
+                // end-of-playback latch no longer describes this life — clear
+                // it and announce the honest start.
+                didFinishPlaying = false
                 onPlaybackEvent?(["event": "play"])
             case .paused:
-                onPlaybackEvent?(["event": "pause"])
+                // S-mnative-001 r2 (r1 major): the terminal .paused of a
+                // finished item is NOT a deliberate stop. When an item plays
+                // to its end AVPlayer drops rate to 0 and timeControlStatus
+                // settles .paused beside the did-finish notification; that
+                // settle must not mint a 'pause' frame next to the 'ended'
+                // edge — JS reads 'pause' as a user stop and force-reports
+                // paused:true, which can land behind the completion for an
+                // item the screen has already moved on from. This is exactly
+                // the exclusion Android's playWhenReady guard implements
+                // (PhlixPlayerView.kt:251-269): "stall edges stay
+                // 'buffering'/'ready' and the terminal edge stays 'ended'".
+                // The latch covers the did-finish-first order; the at-item-end
+                // test covers the reverse order, where the KVO settle beats
+                // the notification (ordering is not contractual).
+                if !didFinishPlaying && !Self.itemEndSettled(observed) {
+                    onPlaybackEvent?(["event": "pause"])
+                }
             default:
                 break
             }
@@ -606,7 +649,26 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
+    // S-mnative-001 r2 (r1 major): "not at item end" test backing the
+    // handler's terminal-pause exclusion for the order in which the terminal
+    // .paused KVO settle beats the did-finish notification. The natural end
+    // sits AT the item duration, so a deliberately tight tolerance cannot
+    // swallow a real user pause — a stop anywhere short of the end still
+    // announces 'pause'. An unknown/indefinite duration (live) is never "at
+    // end", so live streams keep emitting honest stops.
+    private static func itemEndSettled(_ player: AVPlayer) -> Bool {
+        guard let item = player.currentItem, item.status == .readyToPlay else { return false }
+        let duration = CMTimeGetSeconds(item.duration)
+        let position = CMTimeGetSeconds(player.currentTime())
+        guard duration.isFinite, duration > 0, position.isFinite else { return false }
+        return position >= duration - 0.01
+    }
+
     @objc private func playerDidFinishPlaying() {
+        // S-mnative-001 r2 (r1 major): latch the end BEFORE emitting 'ended' —
+        // the terminal .paused settle that follows must mint nothing beside
+        // it (see the handler's guard); the terminal edge stays 'ended'.
+        didFinishPlaying = true
         onPlaybackEvent?(["event": "ended"])
     }
 

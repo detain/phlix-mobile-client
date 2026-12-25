@@ -54,6 +54,17 @@
 //       timeControlStatus != .paused (S-native-04 law intact; their 'pause'
 //       now flows through the handler via pause()).
 //
+// Round-2 legs (r1 major + info cure):
+//   (9) The terminal .paused of a finished item mints no 'pause' — the end
+//       edge stays 'ended' (Android's playWhenReady exclusion mirrored): a
+//       didFinishPlaying latch armed by playerDidFinishPlaying() BEFORE the
+//       'ended' emission, cleared per load and on every honest re-start,
+//       backed by an at-item-end test for the order where the KVO settle
+//       beats the notification (ordering is not contractual).
+//  (10) The handler reads the OBSERVED AVPlayer, not the live `player?`
+//       property (r1 info hardening: a callback racing cleanup()'s strip
+//       must not be answered with the new player's state).
+//
 // The JS-side consumption contract this grammar leans on (the 'pause' arm
 // force-reporting paused:true and the progress mirror keying off isPlaying)
 // is behavior-pinned in src/screens/__tests__/PlayerScreen.test.tsx
@@ -214,5 +225,63 @@ describe('PhlixPlayerView.swift — timeControlStatus owns the play/pause edges 
     );
     expect(route).toContain('player.timeControlStatus != .paused');
     expect(route).toContain('pause()');
+  });
+
+  it('(9) the terminal .paused of a finished item mints no \'pause\' — the end edge stays \'ended\' (r1 major)', () => {
+    const s = code();
+    // The latch exists and is scoped per-load: declared false, cleared at the
+    // head of loadVideo, armed by playerDidFinishPlaying BEFORE the 'ended'
+    // emission, and cleared again on every honest '.playing' re-start.
+    expect(s).toContain('private var didFinishPlaying = false');
+    const load = slice(s, 'private func loadVideo()', 'override func observeValue', 'loadVideo');
+    expect(load).toContain('didFinishPlaying = false');
+    const finish = slice(s, 'func playerDidFinishPlaying()', '#if os(iOS)', 'playerDidFinishPlaying');
+    const latchIdx = finish.indexOf('didFinishPlaying = true');
+    const endedIdx = finish.indexOf('onPlaybackEvent?(["event": "ended"])');
+    expect(latchIdx).toBeGreaterThan(-1);
+    expect(latchIdx).toBeLessThan(endedIdx); // latched before JS moves on
+    const handler = slice(
+      s,
+      'keyPath == "timeControlStatus"',
+      'keyPath == "isPlaybackBufferEmpty"',
+      'timeControlStatus handler',
+    );
+    // '.playing' un-latches: a re-start after an end must announce again.
+    const playingIdx = handler.indexOf('case .playing:');
+    const clearIdx = handler.indexOf('didFinishPlaying = false', playingIdx);
+    const playEmitIdx = handler.indexOf('onPlaybackEvent?(["event": "play"])', playingIdx);
+    expect(clearIdx).toBeGreaterThan(playingIdx);
+    expect(clearIdx).toBeLessThan(playEmitIdx);
+    // '.paused' is guarded: the emission sits inside a condition that tests
+    // BOTH the latch and the at-item-end helper (the two settle orders).
+    const pausedIdx = handler.indexOf('case .paused:');
+    const pauseEmitIdx = handler.indexOf('onPlaybackEvent?(["event": "pause"])', pausedIdx);
+    expect(pauseEmitIdx).toBeGreaterThan(pausedIdx);
+    const guard = handler.slice(pausedIdx, pauseEmitIdx);
+    expect(guard).toContain('!didFinishPlaying');
+    expect(guard).toContain('!Self.itemEndSettled(observed)');
+    // The helper itself: bounded only by a real ready item at its end — an
+    // unknown/live duration never counts as "at end".
+    const helper = slice(s, 'private static func itemEndSettled', 'func playerDidFinishPlaying', 'itemEndSettled');
+    expect(helper).toContain('item.status == .readyToPlay');
+    expect(helper).toContain('duration.isFinite');
+    expect(helper).toContain('duration > 0');
+    expect(helper).toContain('position >= duration - 0.01');
+    // Nothing else in the file may write the latch.
+    expect((s.match(/didFinishPlaying = (true|false)/g) ?? []).length).toBe(4);
+  });
+
+  it('(10) the handler reads the observed AVPlayer, not the live player? property (r1 info)', () => {
+    const handler = slice(
+      codeLines(read('PhlixPlayerView.swift', SWIFT)),
+      'keyPath == "timeControlStatus"',
+      'keyPath == "isPlaybackBufferEmpty"',
+      'timeControlStatus handler',
+    );
+    // A callback racing cleanup()'s strip must not be answered with the NEW
+    // player's state — the switch is on the object KVO handed us.
+    expect(handler).toContain('object as? AVPlayer');
+    expect(handler).toContain('switch observed.timeControlStatus');
+    expect(handler).not.toContain('switch player?.timeControlStatus');
   });
 });
