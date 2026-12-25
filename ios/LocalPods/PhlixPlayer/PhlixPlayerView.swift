@@ -483,7 +483,30 @@ class PhlixPlayerViewWrapper: UIView {
     }
 
     private func loadVideo() {
-        guard !src.isEmpty else { return }
+        // S-mnative-017 (finding mobile-native-018): an empty src is a
+        // RELEASE, not a no-op. The old `guard !src.isEmpty else { return }`
+        // early-returned over the live pipeline: a logout/reset that clears
+        // the src prop left the previous title's player running (background
+        // audio on the .playback session), its time/KVO/NotificationCenter
+        // observers armed, and the PiP controller live. Android's mirror
+        // never had this hole — setSrc() runs releasePlayer() BEFORE its
+        // src.isEmpty() return (PhlixPlayerView.kt). The empty arm now runs
+        // the same full release through teardown(): cleanup() pauses,
+        // strips every observer and drops player/item, and the terminal legs
+        // stop PiP, detach the layer's retain edge, restore brightness and
+        // deactivate the audio session — so neither audio nor an observer
+        // outlives the media. Guarded on actually holding media: a fresh
+        // view whose src merely settled "" never claimed the app-global
+        // session and must not touch it (S-mnative-031 discipline);
+        // teardown() is idempotent by construction, so repeat settles are
+        // safe. No 'pause' frame is minted — release paths stay silent per
+        // the S-native-04 law, and the logout/reset lane owns JS state.
+        if src.isEmpty {
+            if player != nil || playerItem != nil {
+                teardown()
+            }
+            return
+        }
 
         // Clean up previous player
         cleanup()
