@@ -652,6 +652,12 @@ const PlayerScreen: React.FC = () => {
   const [transcodeProgress, setTranscodeProgress] = useState(0);
   // Guards against falling back to transcode more than once per load.
   const transcodeAttempted = useRef(false);
+  // S-mnative-034 (finding mobile-native-036): one signed-URL re-mint retry
+  // per error generation (a generation spans one load — reset alongside
+  // transcodeAttempted in loadPlaybackInfo). The first direct-play failure
+  // re-mints via the resolveStreamUrl seam and retries once; the transcode
+  // fallback is only spent after that retry fails.
+  const remintAttempted = useRef(false);
   // Active prepare handle so we can cancel polling on unmount / re-load.
   const prepareHandleRef = useRef<PrepareHandle | null>(null);
 
@@ -1266,6 +1272,7 @@ const PlayerScreen: React.FC = () => {
       prepareHandleRef.current?.cancel();
       prepareHandleRef.current = null;
       transcodeAttempted.current = false;
+      remintAttempted.current = false;
       setPreparingTranscode(false);
       setTranscodeProgress(0);
       // S407: every load starts from empty rails; playback-info (loadMarkers)
@@ -2022,12 +2029,62 @@ const PlayerScreen: React.FC = () => {
     }
   }, [duration, isLiveStream, itemId, playerSetDuration, publishPosition]);
 
+  /**
+   * S-mnative-034 (finding mobile-native-036): re-mint the signed direct-play
+   * URL through the resolveStreamUrl seam (`castSourceUrl` over the
+   * `playbackManager.getStreamUrl` mint — the same choke point the cast
+   * handoff uses; the error gate guarantees the direct-play arm of it) and
+   * swap the player onto the fresh bytes. A mid-play direct-play failure is
+   * most often the short-lived HMAC signature going stale (an expired-URL
+   * 401), and a fresh mint costs one GET — so it is spent BEFORE the
+   * transcode fallback. The swap obeys the same G3 finding-1 resume law as
+   * startTranscodeFallback: native players restart the item from
+   * `startPosition` on a `src` change, so the LIVE position is re-pointed
+   * first. When the mint rejects, yields nothing, or hands back the very URL
+   * that just errored, there are no fresh bytes to retry — the transcode
+   * fallback engages there and then.
+   */
+  const remintDirectPlayRetry = useCallback(
+    async (failedUrl: string) => {
+      try {
+        const freshUrl = await castSourceUrl(streamInfo, () =>
+          playbackManager.getStreamUrl(itemId),
+        );
+        if (!freshUrl || freshUrl === failedUrl) {
+          // eslint-disable-next-line no-void -- intentional fire-and-forget; the fn owns its errors
+          void startTranscodeFallback();
+          return;
+        }
+        const resumeAt = Math.max(0, currentPositionRef.current || 0);
+        setPlayerStartPosition(resumeAt);
+        const retryStreamInfo: StreamInfo = {
+          url: freshUrl,
+          stream_url: freshUrl,
+          protocol: 'http',
+          container: '',
+          size: 0,
+          bitrate: 0,
+          duration_seconds: 0,
+        };
+        setStreamInfo(retryStreamInfo);
+        setPlayerStreamInfo(retryStreamInfo);
+      } catch {
+        // eslint-disable-next-line no-void -- intentional fire-and-forget; the fn owns its errors
+        void startTranscodeFallback();
+      }
+    },
+    [itemId, streamInfo, startTranscodeFallback, setPlayerStreamInfo],
+  );
+
   const handlePlayerError = useCallback((event: NativeSyntheticEvent<{ error: string }>) => {
     const { error: errorMessage } = event.nativeEvent;
-    // First direct-play failure → fall back to a server-side transcode rather
-    // than surfacing the error. Subsequent failures (or transcode failures)
-    // bubble up via startTranscodeFallback's own error handling. Live streams
-    // (E8) have no itemId transcode path, so errors surface directly.
+    // First direct-play failure of an error generation re-mints the signed
+    // URL and retries once (S-mnative-034: an expired-HMAC 401 is cured by
+    // fresh bytes, not by a server transcode); the retry's own failure
+    // re-enters this arm with the token spent and lands on the transcode
+    // fallback. Subsequent failures (or transcode failures) bubble up via
+    // startTranscodeFallback's own error handling. Live streams (E8) have no
+    // itemId transcode path, so errors surface directly.
     // S-ui-18 (phlix-mobile-ui-022): local downloads are excluded as well —
     // the local synthesis carries protocol 'http' (the union has no local
     // value), so before the isLocal marker a failing disk file satisfied this
@@ -2038,12 +2095,18 @@ const PlayerScreen: React.FC = () => {
       !isLocalStreamInfo(streamInfo) &&
       streamInfo?.protocol === 'http'
     ) {
+      if (!remintAttempted.current) {
+        remintAttempted.current = true;
+        // eslint-disable-next-line no-void -- intentional fire-and-forget; the fn owns its errors
+        void remintDirectPlayRetry(streamInfo.url);
+        return;
+      }
       // eslint-disable-next-line no-void -- intentional fire-and-forget; the fn owns its errors
       void startTranscodeFallback();
       return;
     }
     setError(errorMessage || 'Playback error');
-  }, [isLiveStream, startTranscodeFallback, streamInfo]);
+  }, [isLiveStream, startTranscodeFallback, streamInfo, remintDirectPlayRetry]);
 
   // MOB-15: a grouped member's pause/play is LOCAL only; say so at the
   // button (mirrors the seek bar's member hint) for a few seconds.

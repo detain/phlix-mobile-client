@@ -3475,6 +3475,104 @@ describe('PlayerScreen — local download never satisfies the transcode-fallback
   });
 });
 
+// S-mnative-034 (finding mobile-native-036): a first direct-play failure of a
+// signed URL is most often the short-lived HMAC going stale (an expired-URL
+// 401). The error arm now re-mints via the resolveStreamUrl seam (the same
+// castSourceUrl-over-getStreamUrl choke point the cast handoff uses) and
+// retries ONCE before the transcode fallback is spent — exactly one retry per
+// error generation. Transcode is reached only after the retry fails, or when
+// the mint cannot produce fresh bytes (rejects / echoes the errored URL).
+describe('PlayerScreen — signed-URL re-mint retry precedes the transcode fallback (S-mnative-034)', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  const firePlayerError = (
+    h: { host: HookHost; rerender: () => unknown },
+    message: string,
+  ) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onError as (e: unknown) => void)({
+      nativeEvent: { error: message },
+    });
+    h.rerender();
+  };
+
+  const EXPIRED_401 = 'HTTP 401 Unauthorized (signed URL expired)';
+
+  it('first expired-HMAC failure re-mints and retries on the fresh URL; transcode is NOT reached', async () => {
+    const h = await bootDirectPlay();
+    // The remint (second getStreamUrl call of the generation) yields fresh
+    // bytes; the load mint consumed the beforeEach default already.
+    mockPlaybackManager.getStreamUrl.mockResolvedValueOnce('https://cdn/fresh.mp4');
+
+    firePlayerError(h, EXPIRED_401);
+    await flush();
+    h.rerender();
+
+    // The seam is reused, not a new resolution path: load mint + retry mint.
+    expect(mockPlaybackManager.getStreamUrl).toHaveBeenCalledTimes(2);
+    // The player is re-pointed at the fresh URL…
+    const player = findPlayer(h.host.tree);
+    expect(player!.props.src).toBe('https://cdn/fresh.mp4');
+    // …the fallback stays unspent, and no error UI surfaced.
+    expect(mockTranscodeManager.prepare).not.toHaveBeenCalled();
+    expect(findEl(h.host.tree, (el) => el.type === ErrorView)).toBeNull();
+  });
+
+  it('exactly one retry per error generation: the retry error reaches the transcode', async () => {
+    const h = await bootDirectPlay();
+    mockPlaybackManager.getStreamUrl.mockResolvedValueOnce('https://cdn/fresh.mp4');
+
+    firePlayerError(h, EXPIRED_401);
+    await flush();
+    h.rerender();
+    expect(mockTranscodeManager.prepare).not.toHaveBeenCalled();
+
+    // The retried bytes fail too (token spent) → transcode, no third mint.
+    firePlayerError(h, EXPIRED_401);
+    await flush();
+    h.rerender();
+
+    expect(mockPlaybackManager.getStreamUrl).toHaveBeenCalledTimes(2);
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it('a re-mint that rejects (the mint itself 401s) falls through to the transcode', async () => {
+    const h = await bootDirectPlay();
+    mockPlaybackManager.getStreamUrl.mockRejectedValueOnce({
+      response: { status: 401, data: { error: 'Unauthorized' } },
+    });
+
+    firePlayerError(h, EXPIRED_401);
+    await flush();
+    h.rerender();
+
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+    // The fallback ran to completion (the beforeEach ladder resolves): the
+    // player ends on the HLS master — the retry never moved src, the
+    // transcode did.
+    const player = findPlayer(h.host.tree);
+    expect(player!.props.src).toBe('https://cdn/master.m3u8');
+  });
+
+  it('a re-mint that echoes the SAME expired URL is no retry: transcode engages immediately', async () => {
+    const h = await bootDirectPlay();
+    // The beforeEach default resolves the very URL that just errored — a
+    // stale echo, not fresh bytes; retrying identical bytes would loop.
+    firePlayerError(h, EXPIRED_401);
+    await flush();
+    h.rerender();
+
+    expect(mockPlaybackManager.getStreamUrl).toHaveBeenCalledTimes(2);
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+    // No retry swap happened; the src change below is the transcode's own.
+    const player = findPlayer(h.host.tree);
+    expect(player!.props.src).toBe('https://cdn/master.m3u8');
+  });
+});
+
 // S-mobile-once-12 (finding phlix-mobile-once-012): playback speed UI tests.
 // Same component-props idiom as the S407 picker tests: jest.setup's UIManager
 // stub makes dispatchPlayerCommand a no-op, so the NATIVE rate change is NOT
