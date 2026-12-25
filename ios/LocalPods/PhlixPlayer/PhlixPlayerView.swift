@@ -115,6 +115,18 @@ class PhlixPlayerViewWrapper: UIView {
     // starts playing once more.
     private var didFinishPlaying = false
 
+    // S-mnative-031 (finding mobile-native-033): the audio-session dirty
+    // flag. ensureAudioSession() used to run setCategory/setActive — two
+    // system round-trips into the app-global AVAudioSession — on EVERY play
+    // command (the autoplay settle, the load arm, the explicit play()). The
+    // session is process-wide and its config is stable, so it is now armed
+    // once and re-checked only when something can have invalidated the claim:
+    // an interruption, a background transition, or our own teardown
+    // deactivation. True at init so the first play arms; cleared only on a
+    // successful configure; a failed configure leaves it set so the next
+    // play retries.
+    private var audioSessionDirty = true
+
     // Event emitter
     @objc var onPlaybackEvent: RCTDirectEventBlock?
     @objc var onProgress: RCTDirectEventBlock?
@@ -573,6 +585,18 @@ class PhlixPlayerViewWrapper: UIView {
             name: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance()
         )
+        // S-mnative-031 (finding mobile-native-033): the third event that can
+        // invalidate the session claim. Backgrounding hands the shared session
+        // to whatever plays next; on the return the claim must be re-armed at
+        // the next play() instead of every play() re-running it. Registered
+        // per load like the pair above — cleanup() strips it on src switch
+        // and teardown.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidEnterBackground(_:)),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
         #endif
     }
 
@@ -697,6 +721,10 @@ class PhlixPlayerViewWrapper: UIView {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            // S-mnative-031: the interruption can revoke our claim on the
+            // shared session, so the next play() must re-arm it — this is
+            // one of the events that flags the dirty latch.
+            audioSessionDirty = true
             if let player, player.timeControlStatus != .paused {
                 pause()
             }
@@ -724,6 +752,18 @@ class PhlixPlayerViewWrapper: UIView {
             pause()
         }
     }
+
+    // S-mnative-031 (finding mobile-native-033): backgrounding flags the
+    // session claim dirty — the system may hand the shared session to another
+    // app while we are suspended, so the next play()'s ensureAudioSession()
+    // re-runs setCategory/setActive. This is the only cost of moving those
+    // calls off the play hot path: correctness after a background round-trip
+    // rides the flag, not a per-command re-arm. No pause is minted here —
+    // background playback is the whole point of the .playback category
+    // (M-MOBILE-02); the interruption/route arms above own the stop edges.
+    @objc private func handleAppDidEnterBackground(_ notification: Notification) {
+        audioSessionDirty = true
+    }
     #endif
 
     // M-MOBILE-02 (review mobile__casualgamer): a .playback-category audio
@@ -732,14 +772,25 @@ class PhlixPlayerViewWrapper: UIView {
     // silences the moment the app backgrounds — the "music in pocket" path
     // died here. Fail-soft: a session that refuses to configure must never
     // block the video itself; only the background promise degrades.
+    // S-mnative-031 (finding mobile-native-033): guarded by the once-per-
+    // session dirty flag. setCategory/setActive are two synchronous calls
+    // into the app-global audio stack; the play hot path used to pay them on
+    // every play command. The config is stable once claimed, so a clean
+    // session short-circuits here, and the flag is re-set by the three
+    // events that can invalidate the claim — an interruption, a background
+    // transition, or our own teardown deactivation. A failed configure
+    // leaves the flag set, so the next play retries (fail-soft preserved).
     private func ensureAudioSession() {
         #if os(iOS)
+        guard audioSessionDirty else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback)
             try session.setActive(true)
+            audioSessionDirty = false
         } catch {
-            // Foreground playback continues; nothing else to do.
+            // Foreground playback continues; nothing else to do. The flag
+            // stays dirty and the next play() re-arms.
         }
         #endif
     }
@@ -756,8 +807,13 @@ class PhlixPlayerViewWrapper: UIView {
     // than silently true. Fail-soft: deactivating while another holder is
     // mid-claim can transiently refuse — the next ensureAudioSession re-claims
     // at the next play(), so nothing actionable is lost.
+    // S-mnative-031: every release path re-flags the dirty latch (whatever the
+    // deactivation's outcome — a refusal leaves the claim in doubt too), so a
+    // recycled view's next play() re-arms the session instead of trusting a
+    // stale clean flag.
     private func deactivateAudioSession() {
         #if os(iOS)
+        audioSessionDirty = true
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
