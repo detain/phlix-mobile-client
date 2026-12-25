@@ -48,6 +48,22 @@
 // is absent or restricted now rejects with its own `provider_unavailable` code
 // and UI-explainable wording instead of dissolving into generic
 // `ceremony_failed`.
+//
+// S-mnative-009 (finding phlix-mobile-native-009): registration HONORS the
+// server's authenticatorSelection and excludeCredentials. Android has always
+// handed the options JSON verbatim to Credential Manager, which consumes both;
+// the manual iOS parse took only rp.id / challenge / user.*, silently dropping
+// the resident-key and user-verification policy and every credential
+// exclusion — duplicate passkeys could be minted and UV levels downgraded
+// without the server knowing. register now maps residentKey -> request
+// .residentKey + .requireResidentKey (RK/crk semantics, with the legacy
+// requireResidentKey boolean honored when residentKey is absent) and
+// userVerification -> the ASAuthorizationPublicKeyCredentialUV* constants
+// (spec default "preferred"; an unknown value is refused fail-closed, never
+// guessed), and turns excludeCredentials into a descriptor list carrying the
+// SAME law the assertion-side allowCredentials arm learned in S-native-14: an
+// all-undecodable list is a corrupt request -> refusal, not a silently
+// unconstrained ceremony.
 import Foundation
 import React
 import AuthenticationServices
@@ -274,6 +290,106 @@ class PhlixWebAuthn: NSObject {
             name: userName,
             userID: userId
         )
+
+        // S-mnative-009 (finding phlix-mobile-native-009): the server's
+        // authenticatorSelection policy is CONSUMED, not dropped. Android has
+        // always handed the options JSON verbatim to Credential Manager, which
+        // reads residentKey / userVerification / excludeCredentials itself;
+        // this manual parse ignored them, so duplicate passkeys could be
+        // minted and UV levels downgraded without the server knowing.
+        //
+        // authenticatorAttachment is deliberately NOT mapped: this bridge is
+        // platform-only (ASAuthorizationPlatformPublicKeyCredentialProvider),
+        // so the attachment is platform by construction — setting it would be
+        // theater, and refusing a server that asked for "cross-platform" here
+        // would diverge from the Android provider lane, which answers that
+        // request with its own capability rules.
+        if let selection = options["authenticatorSelection"] as? [String: Any] {
+            // residentKey -> requireResidentKey/crk semantics. The spec makes
+            // residentKey outrank the legacy boolean and equates "required"
+            // with requireResidentKey=true, so BOTH halves of the Apple
+            // request carry the same answer.
+            if let residentKey = selection["residentKey"] as? String {
+                switch residentKey {
+                case "required":
+                    request.residentKey = .required
+                    request.requireResidentKey = true
+                case "preferred":
+                    request.residentKey = .preferred
+                    request.requireResidentKey = false
+                case "discouraged":
+                    request.residentKey = .discouraged
+                    request.requireResidentKey = false
+                default:
+                    // An unrecognized value is a corrupt policy, not a licence
+                    // to guess — refuse before any sheet appears.
+                    reject(
+                        "authenticator_selection_invalid",
+                        "The server's authenticatorSelection carries an unrecognized residentKey value; refusing to guess.",
+                        nil
+                    )
+                    return
+                }
+            } else if let legacy = selection["requireResidentKey"] as? Bool {
+                // Legacy-only request (no residentKey): the spec equates
+                // requireResidentKey=true with residentKey "required", so the
+                // crk flag carries to both halves for modern authenticators.
+                request.requireResidentKey = legacy
+                if legacy {
+                    request.residentKey = .required
+                }
+            }
+            // userVerification -> the ASAuthorizationPublicKeyCredential
+            // user-verification constants. Absent means the spec default
+            // ("preferred"), which is also Apple's default — so leaving the
+            // property unset honors the policy rather than dropping it. An
+            // unrecognized value is refused, never silently downgraded.
+            if let uv = selection["userVerification"] as? String {
+                switch uv {
+                case "required":
+                    request.userVerificationRequirement = .required
+                case "preferred":
+                    request.userVerificationRequirement = .preferred
+                case "discouraged":
+                    request.userVerificationRequirement = .discouraged
+                default:
+                    reject(
+                        "authenticator_selection_invalid",
+                        "The server's authenticatorSelection carries an unrecognized userVerification value; refusing to guess.",
+                        nil
+                    )
+                    return
+                }
+            }
+        }
+
+        // excludeCredentials -> descriptor list, with the SAME fail-closed law
+        // the assertion-side allowCredentials arm learned in S-native-14: the
+        // server NAMING credentials and every listed id failing base64url
+        // decode is a corrupt request, not an absent constraint — falling
+        // through there would mint a passkey the server explicitly excluded.
+        // Only a missing or empty array means "no exclusion".
+        if let exclude = options["excludeCredentials"] as? [[String: Any]],
+           !exclude.isEmpty {
+            let descriptors = exclude.compactMap { entry -> ASAuthorizationPlatformPublicKeyCredentialDescriptor? in
+                guard
+                    let idStr = entry["id"] as? String,
+                    let idData = PhlixWebAuthn.dataFromBase64url(idStr)
+                else { return nil }
+                return ASAuthorizationPlatformPublicKeyCredentialDescriptor(
+                    credentialID: idData
+                )
+            }
+            if descriptors.isEmpty {
+                reject(
+                    "exclude_credentials_invalid",
+                    "The server's excludeCredentials list carried no decodable credential id; refusing to run a ceremony that could mint a duplicate.",
+                    nil
+                )
+                return
+            }
+            request.excludeCredentials = descriptors
+        }
 
         runCeremony(request: request, isRegistration: true, resolve: resolve, reject: reject)
     }
