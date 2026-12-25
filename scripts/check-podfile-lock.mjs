@@ -29,10 +29,12 @@
 // declared name and require it as a top-level PODS entry in the lock.
 //
 // The check is host-agnostic on purpose: node only — no CocoaPods, no
-// Xcode, no macOS. It asserts ENTRY PRESENCE (the shape of the convicted
-// drift), not version equality (re-resolution of transitive versions is the
-// lock's business). A missing entry fails loud with the regeneration
-// command printed verbatim:
+// Xcode, no macOS. It asserts two things: ENTRY PRESENCE (the shape of the
+// convicted drift), and — since S-monce-006 (review mobile-once-004/039) —
+// REACT-CORE VERSION EQUALITY between node_modules/react-native and every
+// React-Core entry in the lock (transitive re-resolution of OTHER pod
+// versions stays the lock's business). A missing entry or a version skew
+// fails loud with the regeneration command printed verbatim:
 //
 //     bundle install
 //     bundle exec pod install --project-directory=ios   # repo root, macOS box with Xcode
@@ -64,6 +66,28 @@ function parseLockPodNames(lockText, lockPath) {
     if (match) names.add(match[1]);
   }
   return names;
+}
+
+/**
+ * Every version the lock pins for the React-Core pod — top-level
+ * `React-Core (x.y.z)` entries, its `React-Core/subspec (x.y.z)` children,
+ * and the `React-Core (= x.y.z)` dependency edges, subspecs included.
+ * S-monce-006 (review mobile-once-004): the presence arm cannot see a
+ * version skew — the caret on `react-native` let `npm` resolve 0.88.2 in
+ * node_modules while the committed lock stayed at 0.88.1, every Linux gate
+ * stayed green, and only a real CocoaPods run (build-ios.yml, both macOS
+ * jobs down) could discover it. React-Core-prebuilt / React-CoreModules /
+ * React-RCT* are NOT matched here: the law is about the React-Core pod. The
+ * version capture must start with a digit so `- React-Core (from
+ * node_modules/...)` lines in the DEPENDENCIES section cannot masquerade as
+ * versions.
+ */
+function parseLockReactCoreVersions(lockText) {
+  const versions = new Set();
+  const re = /^ +- React-Core(?:\/[^ (]+)? \((?:= )?([0-9][^)]+)\)/gm;
+  let match;
+  while ((match = re.exec(lockText)) !== null) versions.add(match[1]);
+  return versions;
 }
 
 /** The auto-linked iOS pods, as the Podfile itself will see them. */
@@ -104,7 +128,8 @@ function linkedIosPods() {
 }
 
 const lockPath = join(repoRoot, 'ios', 'Podfile.lock');
-const lockNames = parseLockPodNames(readFileSync(lockPath, 'utf8'), lockPath);
+const lockText = readFileSync(lockPath, 'utf8');
+const lockNames = parseLockPodNames(lockText, lockPath);
 const linked = linkedIosPods();
 const missing = linked.filter(({ pod }) => !lockNames.has(pod));
 
@@ -127,7 +152,53 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
+// S-monce-006 (review mobile-once-004/039) — the version-equality arm.
+// Presence alone cannot see the skew that turned the iOS pipeline red:
+// package-lock resolved react-native 0.88.2 while the committed lock still
+// described React-Core 0.88.1, and the Linux leg stayed green because the
+// pod SET matched. The RN family is exact-pinned in package.json precisely
+// so this comparison is decidable: the installed react-native version must
+// EQUAL every version the lock pins for React-Core.
+let installedRn;
+try {
+  installedRn = require(join(repoRoot, 'node_modules', 'react-native', 'package.json')).version;
+} catch (error) {
+  console.error(`SETUP ERROR: cannot read node_modules/react-native/package.json (${error.message}).`);
+  console.error('Run npm ci --allow-git=all first — this arm compares the lock against the installed tree.');
+  process.exit(1);
+}
+const lockRnVersions = parseLockReactCoreVersions(lockText);
+const skew = [...lockRnVersions].filter((v) => v !== installedRn);
+
+if (lockRnVersions.size === 0) {
+  console.error(
+    `PODFILE.LOCK DRIFT: ios/Podfile.lock carries NO React-Core version entry, so the\n` +
+      `installed react-native ${installedRn} cannot be cross-checked against it (mobile-once-004).\n` +
+      'Cure on a macOS box with Xcode, from the repo root:\n' +
+      '    bundle install && bundle exec pod install --project-directory=ios\n' +
+      'then commit the regenerated ios/Podfile.lock and re-run: npm run check:podfile-lock',
+  );
+  process.exit(1);
+}
+if (skew.length > 0) {
+  console.error(
+    `PODFILE.LOCK VERSION SKEW: node_modules/react-native is ${installedRn} but ` +
+      'ios/Podfile.lock pins React-Core at ' +
+      [...lockRnVersions].map((v) => `'${v}'`).join(', ') +
+      ' — the pod lock no longer describes the installed JS tree.',
+  );
+  console.error(
+    'A real `pod install`/`pod install --deployment` resolves React-Core from the lock,\n' +
+      'so the build either fails ("CocoaPods could not find compatible versions") or ships\n' +
+      'JS/native at different versions. Cure on a macOS box with Xcode, from the repo root:\n' +
+      '    bundle install && bundle exec pod install --project-directory=ios\n' +
+      'then commit the regenerated ios/Podfile.lock and re-run: npm run check:podfile-lock',
+  );
+  process.exit(1);
+}
+
 console.log(
   `Podfile.lock is in sync: all ${linked.length} auto-linked native pod(s) ` +
-    `(${linked.map(({ pod }) => pod).join(', ')}) are present in PODS.`,
+    `(${linked.map(({ pod }) => pod).join(', ')}) are present in PODS, and React-Core ` +
+    `is version-pinned at the installed react-native ${installedRn}.`,
 );

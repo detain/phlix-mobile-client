@@ -300,9 +300,18 @@ produces a zero diff once every file is stamped. `npm run check:podfile-lock`
 lock law<!-- M-MOBILE-09 -->: the committed `ios/Podfile.lock` must carry a top-level
 PODS entry for every native pod the current dependency set auto-links (source
 of truth: `react-native config` — the same command the Podfile's
-`use_native_modules!` shells out to). It is host-agnostic (node only — no
-CocoaPods/Xcode/macOS needed) and fails loud with the regeneration command
-when an entry is missing; run `bundle install` once, then
+`use_native_modules!` shells out to). Since S-monce-006 (reviews
+mobile-once-004/039) it ALSO asserts version equality: the installed
+`react-native` version must equal every `React-Core` version the lock pins —
+the caret drift that left the pod lock at 0.88.1 while npm resolved 0.88.2 is
+now caught on Linux, not only by a macOS `pod install`. For that comparison to
+be decidable the RN family (`react-native`, `@react-native-community/cli` +
+its platform/server-api siblings, the five `@react-native/*` presets) is
+exact-pinned in `package.json` (RN template law): a patch bump is an explicit
+reviewed action carrying a regenerated `ios/Podfile.lock` in the same commit.
+The check is host-agnostic (node only — no CocoaPods/Xcode/macOS needed) and
+fails loud with the regeneration command when an entry is missing or a version
+skews; run `bundle install` once, then
 `bundle exec pod install --project-directory=ios` from the repo root (the
 canonical bundler-pinned form — see Prerequisites) and commit the refreshed
 `Podfile.lock` after adding or removing a native dependency.

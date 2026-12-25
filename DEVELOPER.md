@@ -675,7 +675,7 @@ infrastructure, not an app layer.
 2. Run `bundle exec pod install --project-directory=ios` from the repo root (after `bundle install`)
 3. Clean and rebuild: `xcodebuild -workspace ios/PhlixMobile.xcworkspace -scheme PhlixMobile clean`
 4. Verify in Xcode that changes compile
-5. If the change added/removed a native pod (a new dependency with an iOS podspec, not just an edit to existing pod sources), commit the regenerated `ios/Podfile.lock` — CI's `npm run check:podfile-lock` leg (`scripts/check-podfile-lock.mjs`, M-MOBILE-09) fails loud when the committed lock no longer names every auto-linked pod; the gate needs no macOS, so run it locally before pushing
+5. If the change added/removed a native pod (a new dependency with an iOS podspec, not just an edit to existing pod sources), commit the regenerated `ios/Podfile.lock` — CI's `npm run check:podfile-lock` leg (`scripts/check-podfile-lock.mjs`, M-MOBILE-09) fails loud when the committed lock no longer names every auto-linked pod; the gate needs no macOS, so run it locally before pushing. Since S-monce-006 (reviews mobile-once-004/039) the same leg ALSO fails loud when the installed `react-native` version differs from any `React-Core` version the lock pins — the RN family is exact-pinned in `package.json` (template law), so a `react-native` bump must carry a regenerated `ios/Podfile.lock` (macOS `bundle exec pod install --project-directory=ios`) in the same commit
 
 #### Android Native Module Updates
 
