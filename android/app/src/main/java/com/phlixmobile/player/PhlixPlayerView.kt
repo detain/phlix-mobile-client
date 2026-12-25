@@ -442,10 +442,11 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
      * always two drop-outs); a pick equal to the prepared sidecar re-enables
      * it; a pick carrying a positional ordinal that indexes an existing text
      * group (muxed/manifest renditions) is a live TrackSelectionOverride.
-     * Both the off and equality arms clear the text override first —
-     * buildUpon() preserves an existing TRACK_TYPE_TEXT override, and a
-     * stale one would silently mis-render the very switches that report
-     * success (r1 major).
+     * All three arms clear the text override first — buildUpon() preserves
+     * an existing TRACK_TYPE_TEXT override and setOverrideForType replaces
+     * only an override for the SAME group, so a stale one (from another arm,
+     * or from another group on a multi-text-group period) would silently
+     * mis-render the very switches that report success (r1 major, r2 minor).
      *
      * Disclosed behavior change: "" is now an ENFORCEMENT, not merely "no
      * sidecar passed". Disabling TRACK_TYPE_TEXT on the stored intent means
@@ -529,6 +530,13 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         val group = p.currentTracks.groups.firstOrNull {
             it.type == C.TRACK_TYPE_TEXT && it.isSupported && ordinal < it.length
         } ?: return false
+        // r2 minor: setOverrideForType replaces only an override for the SAME
+        // group, so on a period carrying multiple text groups of differing
+        // lengths a straddling pick (an ordinal the scanned group can no
+        // longer hold) would park BOTH forced tracks on the parameters at
+        // once. Clear first — the same hygiene the off and equality arms
+        // carry.
+        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
         builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, ordinal))
         p.setTrackSelectionParameters(builder.build())
         return true

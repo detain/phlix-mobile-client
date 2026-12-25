@@ -15,7 +15,10 @@
 // any existing TRACK_TYPE_TEXT override, so the equality arm (re-pick of the
 // prepared sidecar) and the off arm must clearOverridesOfType(TEXT) before
 // writing parameters back — otherwise a stale ordinal override keeps
-// rendering the wrong rendition while the switch reports success.
+// rendering the wrong rendition while the switch reports success. The r2
+// verdict extends the same hygiene to the ordinal arm: setOverrideForType
+// replaces only an override for the SAME group, so a straddling pick on a
+// multi-text-group period must clear first or both renditions get forced.
 //
 // Swift and Kotlin are un-runnable in this venue (E3-native law: no device/
 // emulator or Android-SDK build in CI), so, following the S-mnative-008/-009/
@@ -38,7 +41,11 @@
 //       mirrored at BOTH prepare sites (setSrc and the last-resort arm).
 //   (5) Ordinal arm — the group search folds the ordinal bound into the scan
 //       (a too-short leading text group is skipped, the divergence from the
-//       audio arm disclosed in the comment) and the override is written.
+//       audio arm disclosed in the comment), the arm clears the text
+//       overrides before writing (r2 minor: setOverrideForType replaces only
+//       a same-group override, so a straddling pick on a multi-text-group
+//       period would otherwise force two renditions at once), and the
+//       override is written before the parameters go back.
 //   (6) subtitleOrdinal parser — markers, backwards search, digit run, query
 //       stripped.
 //   (7) Re-arm law — onTracksChanged re-applies both arms as bare statements
@@ -172,7 +179,7 @@ describe('PhlixPlayerView.kt — live subtitle selection (S-mnative-012)', () =>
     expect((s.match(/preparedSubtitleUrl = currentSubtitleUrl/g) ?? []).length).toBe(2);
   });
 
-  it('(5) ordinal arm folds the bound into the text-group scan and writes the override', () => {
+  it('(5) ordinal arm folds the bound into the text-group scan, clears the overrides, then writes', () => {
     const arm = slice(
       code(),
       'val ordinal = subtitleOrdinal(currentSubtitleUrl) ?: return false',
@@ -180,9 +187,20 @@ describe('PhlixPlayerView.kt — live subtitle selection (S-mnative-012)', () =>
       'ordinal arm',
     );
     expect(arm).toContain('it.type == C.TRACK_TYPE_TEXT && it.isSupported && ordinal < it.length');
-    expect(arm).toContain(
+    // r2 minor: setOverrideForType replaces only an override for the SAME
+    // group, so a straddling pick (the scan lands on a different group than
+    // the parked override) would force BOTH text tracks. The clear must sit
+    // between the group scan and the override write.
+    const clear = arm.indexOf('builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)');
+    expect(clear).toBeGreaterThan(-1);
+    const scan = arm.indexOf('it.type == C.TRACK_TYPE_TEXT && it.isSupported && ordinal < it.length');
+    expect(clear).toBeGreaterThan(scan);
+    const override = arm.indexOf(
       'builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, ordinal))',
     );
+    expect(override).toBeGreaterThan(clear);
+    const write = arm.indexOf('p.setTrackSelectionParameters(builder.build())');
+    expect(write).toBeGreaterThan(override);
     expect(arm).toContain('return true');
   });
 
