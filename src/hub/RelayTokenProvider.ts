@@ -28,6 +28,7 @@
 import { secureStorage } from '../services/SecureStorage';
 import { hostOf } from '../utils/serverHost';
 import { useConnectionSecurityStore } from '../stores/useConnectionSecurityStore';
+import { confirmCleartextCredentialTarget } from './HubAuthService';
 
 interface MintResponse {
   token: string;
@@ -136,6 +137,21 @@ export function createHubRelayTokenProvider(
         invalidate();
         return null;
       }
+      // S-mdata-001 (finding mobile-data-001): the mint carries the hub
+      // session JWT as bearer — a credential-bearing POST, and the ONE hub
+      // leg that rides a raw fetch BEYOND the axios lanes (review
+      // mobile__exploiter M6 made an http:// hubUrl merely VISIBLE through
+      // the banner; it never stopped the dial). Run the same shared MOB-31
+      // gate before dispatching. It sits AFTER the MOB-8 pin refusal above
+      // (a mismatched host is a hard security reject — it must never reach a
+      // prompt) and rides this try's existing failure arm: a declined
+      // prompt or a missing confirmer throws with ZERO fetch dispatches and
+      // resolves null — the provider's never-throws law, the consumer keeps
+      // the socket closed, and the reconnect ladder re-reads later. The gate
+      // honors the process-wide accept memo, so a hub the user already
+      // cleared at sign-in mints without a second prompt; https:// returns
+      // from the gate untouched.
+      await confirmCleartextCredentialTarget(hubUrl, 'Relay token mint', 'hub');
       // Review mobile__asphp M12: bound the mint — see MINT_TIMEOUT_MS.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), MINT_TIMEOUT_MS);

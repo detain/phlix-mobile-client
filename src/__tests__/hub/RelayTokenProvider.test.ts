@@ -16,11 +16,29 @@
  * every reconnect.
  */
 import { createHubRelayTokenProvider } from '../../hub/RelayTokenProvider';
+import {
+  setCleartextConfirmer,
+  __resetCleartextConfirmForTests,
+} from '../../hub/HubAuthService';
 
 describe('createHubRelayTokenProvider', () => {
   const HUB_URL = 'http://127.0.0.1:8800';
   const SERVER_ID = 'srv-abc';
   const ACCESS_TOKEN = 'hub-session-jwt';
+
+  // S-mdata-001 (finding mobile-data-001): the mint is a credential-bearing
+  // POST (Bearer hub JWT) and now runs the shared MOB-31 gate before
+  // dispatching. HUB_URL here is http://, so every pre-existing mint pin
+  // needs the target pre-accepted: install an auto-approve confirmer and
+  // clear the process-wide accept memo before each test (the gate legs below
+  // re-install their own). The dedicated pins below prove the refusal arms.
+  beforeEach(() => {
+    __resetCleartextConfirmForTests();
+    setCleartextConfirmer(async () => true);
+  });
+  afterAll(() => {
+    __resetCleartextConfirmForTests();
+  });
 
   const mintResponse = (over: Partial<{ token: string; expires_at: number }> = {}) => ({
     token: 'relay-token-1',
@@ -228,6 +246,111 @@ describe('createHubRelayTokenProvider', () => {
       expect(await provider()).toBeNull();
       expect(calls).toHaveLength(0);
     }
+  });
+
+  // ── S-mdata-001 (finding mobile-data-001): the MOB-31 cleartext gate ──────
+  //
+  // The mint carries `Authorization: Bearer <hub JWT>` on a raw fetch BEYOND
+  // the axios lanes — pre-cure an explicit http:// hubUrl was merely made
+  // VISIBLE by the banner (review mobile__exploiter M6) and the bearer still
+  // rode cleartext with zero prompt. It now runs the shared
+  // confirmCleartextCredentialTarget gate before dispatching, riding mint()'s
+  // never-throws arm: every refusal resolves null (consumer keeps the socket
+  // closed) with ZERO fetch dispatches.
+  describe('cleartext mint gate (S-mdata-001)', () => {
+    it('declined prompt: resolves null with ZERO fetch dispatches', async () => {
+      const confirm = jest.fn().mockResolvedValue(false);
+      setCleartextConfirmer(confirm);
+      const { fetchImpl, calls } = makeFetch([mintResponse()]);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => 1_900_000_000,
+      });
+
+      await expect(provider()).resolves.toBeNull();
+      expect(confirm).toHaveBeenCalledWith('http://127.0.0.1:8800');
+      expect(calls).toHaveLength(0);
+    });
+
+    it('no confirmer installed: fails closed — null with ZERO fetch dispatches', async () => {
+      setCleartextConfirmer(null);
+      const { fetchImpl, calls } = makeFetch([mintResponse()]);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => 1_900_000_000,
+      });
+
+      await expect(provider()).resolves.toBeNull();
+      expect(calls).toHaveLength(0);
+    });
+
+    it('https hub never prompts and the mint rides through', async () => {
+      const confirm = jest.fn().mockResolvedValue(false);
+      setCleartextConfirmer(confirm);
+      const { fetchImpl, calls } = makeFetch([mintResponse()]);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: 'https://hub.example.com',
+        getIssuedHubHost: async () => 'hub.example.com',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => 1_900_000_000,
+      });
+
+      expect(await provider()).toBe('relay-token-1');
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+    });
+
+    it('ordering teeth: the MOB-8 pin refusal precedes the gate — a foreign host never reaches a prompt', async () => {
+      const confirm = jest.fn().mockResolvedValue(true);
+      setCleartextConfirmer(confirm);
+      const { fetchImpl, calls } = makeFetch([mintResponse()]);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => 'evil.example.net',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => 1_900_000_000,
+      });
+
+      expect(await provider()).toBeNull();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(0);
+    });
+
+    it('an accepted http target stays accepted: no second prompt across mints', async () => {
+      const confirm = jest.fn().mockResolvedValue(true);
+      setCleartextConfirmer(confirm);
+      let nowSec = 1_900_000_000;
+      const { fetchImpl, calls } = makeFetch([
+        mintResponse({ token: 'relay-token-1', expires_at: 1_940_000_000 }),
+        mintResponse({ token: 'relay-token-2', expires_at: 2_040_000_000 }),
+      ]);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => nowSec,
+      });
+
+      expect(await provider()).toBe('relay-token-1');
+      nowSec = 1_950_000_000; // past expiry — second mint, same target
+      expect(await provider()).toBe('relay-token-2');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveLength(2);
+    });
   });
 
   it('S-data-12: identity switch drops the cached token and re-mints for B', async () => {

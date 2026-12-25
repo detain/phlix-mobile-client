@@ -2079,6 +2079,48 @@ describe('hub access-token refresh wiring (S-data-08)', () => {
     expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
   });
 
+  // S-mdata-001 (finding mobile-data-001): PROMPT-OR-DIE contract for the two
+  // hubStore refresh callers. The MOB-31 gate now lives inside
+  // HubAuthService.refresh (src/hub/HubAuthService.ts) and throws a SHAPELESS
+  // Error ('… cancelled/refused: … not encrypted') with ZERO POSTs when the
+  // cleartext prompt is declined or no confirmer is installed. HubAuthService
+  // is fully mocked in this file, so what these pins own is the STORE half of
+  // the law: such a throw — no `response`, no transport `code` — falls into
+  // hubRefreshProvesDeath's fail-closed arm, and BOTH heal callers treat it
+  // as session death. Pre-cure the same http:// hubUrl rode refresh silently
+  // in cleartext; the honest cure is refusal, and a refusal must never leave
+  // a live-looking session behind.
+  const gateRefusal = () =>
+    new Error('Token refresh cancelled: the hub connection is not encrypted.');
+
+  it('S-mdata-001: a cleartext-gate refusal in refreshHubSession disposes the pair (prompt-or-die)', async () => {
+    useHubStore.setState({ hubUrl: 'http://hub.lan:8800', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(gateRefusal());
+
+    await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow(/not encrypted/);
+
+    // Shapeless throw = fail-closed death: the pair is gone and the teardown
+    // fired — a declined cleartext prompt can never read as a transport blip
+    // (which would keep the session for a silent retry over http).
+    expect(useHubStore.getState().session).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('S-mdata-001: a cleartext-gate refusal at boot revive sweeps marker and vault (prompt-or-die)', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(expiredMarker());
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(gateRefusal());
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    // Death-class sweep, exactly like the 4xx arm above: nothing survives to
+    // be re-offered over the unencrypted lane on the next boot.
+    expect(useHubStore.getState().session).toBeNull();
+    expect(AsyncStorage.removeItem).toHaveBeenCalledWith('phlix_hub_session');
+    expect(await secureStorage.getHubAccessToken()).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+  });
+
   it('refreshHubSession: concurrent heals ride ONE wire (single-flight memo)', async () => {
     // Two triggers at the same instant (e.g. a mint failure and a foreground
     // wake) must NOT double-POST /auth/refresh: token rotation kills the

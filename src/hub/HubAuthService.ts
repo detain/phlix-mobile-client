@@ -603,6 +603,18 @@ export class HubAuthService {
   async refresh(hubUrl: string, refreshToken: string): Promise<HubSession> {
     const normalizedUrl = this.normalizeHubUrl(hubUrl);
 
+    // S-mdata-001 (finding mobile-data-001): this leg POSTs the hub refresh
+    // token — a credential — and used to dial an explicit http:// hubUrl with
+    // zero prompt, the exact class the direct lane closed at
+    // src/api/client.ts's 'Token refresh' gate (S-data-25). Run the SAME
+    // shared MOB-31 gate before the dispatch: a declined prompt (or no
+    // confirmer installed) throws with ZERO POSTs, and both hubStore callers
+    // — the cold-boot revive arm and the expired-envelope heal — already route
+    // a shapeless local throw through hubRefreshProvesDeath's fail-closed arm,
+    // so a refusal is prompt-or-die: the pair is disposed, never shipped
+    // cleartext. https:// returns from the gate untouched.
+    await confirmCleartextCredentialTarget(normalizedUrl, 'Token refresh', 'hub');
+
     const response = await this.client.post<SignInResponse>(
       `${normalizedUrl}/api/v1/auth/refresh`,
       {
@@ -799,6 +811,14 @@ export class HubAuthService {
   async signOut(hubUrl: string, session: HubSession): Promise<void> {
     const normalizedUrl = this.normalizeHubUrl(hubUrl);
     try {
+      // S-mdata-001 (finding mobile-data-001): the revoke leg carries the
+      // refresh token in its body and the access JWT as bearer — a
+      // credential-bearing POST like refresh(). Gate it with the same law.
+      // INSIDE the try on purpose: a declined prompt throws before the
+      // dispatch (zero POSTs — the point of the gate) and is swallowed like
+      // every other revoke-leg failure, so the caller's vault wipe still
+      // proceeds; only the wire leg is skipped.
+      await confirmCleartextCredentialTarget(normalizedUrl, 'Sign-out', 'hub');
       await this.client.post(
         `${normalizedUrl}/api/v1/auth/logout`,
         { refresh_token: session.refreshToken },

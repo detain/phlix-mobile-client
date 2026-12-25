@@ -27,6 +27,11 @@ describe('HubAuthService', () => {
   beforeEach(() => {
     service = new HubAuthService();
     jest.clearAllMocks();
+    // S-mdata-001 (finding mobile-data-001): refresh() and signOut() now run
+    // the shared MOB-31 gate too, so the process-wide accept memo is live on
+    // every leg in this file. Reset it (and the confirmer) before each test
+    // so no test inherits a cleartext accept made by an earlier one.
+    __resetCleartextConfirmForTests();
   });
 
   describe('cleartext confirm (MOB-31)', () => {
@@ -58,6 +63,90 @@ describe('HubAuthService', () => {
       setCleartextConfirmer(confirm);
       mockPost.mockResolvedValue(okResponse);
       await service.signIn('https://hub.example.com', 'u', 'p');
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    // S-mdata-001 (finding mobile-data-001): the two credential legs that
+    // used to dial an explicit http:// hubUrl ungated. Pre-cure, only
+    // signIn() ran the MOB-31 gate here — refresh() POSTed the hub refresh
+    // token and signOut() POSTed the refresh token plus bearer JWT to the
+    // same cleartext target with zero prompt, while the direct lane's live
+    // refresh dial (src/api/client.ts 'Token refresh', S-data-25) was
+    // gated. One law for both hosts: the gate docblock's 'Token refresh'
+    // subject now fires on the hub lane too.
+
+    it('refresh declined: throws and sends NO refresh-token POST on an http hub', async () => {
+      const confirm = jest.fn().mockResolvedValue(false);
+      setCleartextConfirmer(confirm);
+      await expect(service.refresh('http://hub.lan:8800', 'r')).rejects.toThrow(/not encrypted/);
+      expect(confirm).toHaveBeenCalledWith('http://hub.lan:8800');
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('refresh with NO confirmer installed fails closed (zero POSTs)', async () => {
+      setCleartextConfirmer(null);
+      await expect(service.refresh('http://hub.lan:8800', 'r')).rejects.toThrow(
+        /no cleartext confirmation prompt is installed/
+      );
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('refresh accepted: posts once and remembers the target (no second prompt)', async () => {
+      const confirm = jest.fn().mockResolvedValue(true);
+      setCleartextConfirmer(confirm);
+      mockPost.mockResolvedValue(okResponse);
+      await service.refresh('http://hub.lan:8800', 'r');
+      await service.refresh('http://hub.lan:8800', 'r');
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(2);
+    });
+
+    it('signOut declined: revoke leg skipped with ZERO POSTs, sign-out still resolves', async () => {
+      const confirm = jest.fn().mockResolvedValue(false);
+      setCleartextConfirmer(confirm);
+      // The gate throw sits INSIDE signOut's swallow-by-design try: the
+      // cleartext wire leg is skipped, but the caller's vault wipe (in
+      // hubStore.signOutOfHub) must never be blocked by it.
+      await expect(
+        service.signOut('http://hub.lan:8800', {
+          accessToken: 'a',
+          refreshToken: 'r',
+          expiresAt: 1,
+          userId: 'u',
+        })
+      ).resolves.toBeUndefined();
+      expect(confirm).toHaveBeenCalledWith('http://hub.lan:8800');
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('signOut accepted: posts the revoke leg with the credentials', async () => {
+      const confirm = jest.fn().mockResolvedValue(true);
+      setCleartextConfirmer(confirm);
+      mockPost.mockResolvedValue({ status: 204 });
+      await service.signOut('http://hub.lan:8800', {
+        accessToken: 'hub-access',
+        refreshToken: 'hub-refresh',
+        expiresAt: 1,
+        userId: 'u',
+      });
+      expect(mockPost).toHaveBeenCalledWith(
+        'http://hub.lan:8800/api/v1/auth/logout',
+        { refresh_token: 'hub-refresh' },
+        { headers: { Authorization: 'Bearer hub-access' } }
+      );
+    });
+
+    it('refresh and signOut over https never prompt', async () => {
+      const confirm = jest.fn().mockResolvedValue(false);
+      setCleartextConfirmer(confirm);
+      mockPost.mockResolvedValue(okResponse);
+      await service.refresh('https://hub.example.com', 'r');
+      await service.signOut('https://hub.example.com', {
+        accessToken: 'a',
+        refreshToken: 'r',
+        expiresAt: 1,
+        userId: 'u',
+      });
       expect(confirm).not.toHaveBeenCalled();
     });
   });
