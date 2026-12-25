@@ -177,8 +177,25 @@ export function createHubRelayTokenProvider(
         invalidate();
         return null;
       }
+      // S-mdata-007 (finding phlix-mobile-data-007): the hub-supplied
+      // `expires_at` is a claim, not a fact. A far-future stamp (misconfigured
+      // or hostile hub) parked a revocable token in this cache for years —
+      // outliving any revocation the hub might issue — while 0/negative/absent
+      // values made the fresh-cache check fail on EVERY resolve, spinning a
+      // mint POST per reconnect attempt on the hot path. Accept the claim only
+      // when it is finite AND outlives the re-mint lead, clamped to
+      // MAX_TTL_SECONDS so a revoked-capable token can never be presented
+      // longer than one hub default lifetime past its mint. Anything else
+      // takes the short fallback instead of the old silent 3600s default:
+      // long enough that the cache absorbs the reconnect ladder, short enough
+      // that an unstated true lifetime is re-probed within minutes.
+      const claimedExpiresAt = body.expires_at;
       cachedToken = body.token;
-      cachedExpiresAt = typeof body.expires_at === 'number' ? body.expires_at : nowSec + DEFAULT_TTL_SECONDS;
+      cachedExpiresAt =
+        Number.isFinite(claimedExpiresAt) &&
+        claimedExpiresAt > nowSec + RE_MINT_LEAD_SECONDS
+          ? Math.min(claimedExpiresAt, nowSec + MAX_TTL_SECONDS)
+          : nowSec + FALLBACK_TTL_SECONDS;
       cachedForUserId = mintedFor;
       return cachedToken;
     } catch {
@@ -247,5 +264,19 @@ export function createHubRelayTokenProvider(
 /** Re-mint this many seconds before the cached token's `expires_at`. */
 const RE_MINT_LEAD_SECONDS = 60;
 
-/** Fallback lifetime when the mint response carries no `expires_at`. */
-const DEFAULT_TTL_SECONDS = 3600;
+/**
+ * S-mdata-007: ceiling on any hub-claimed token lifetime. Matches the hub's
+ * `ClientRelayTokenService::DEFAULT_TTL_SECONDS` — the longest lifetime the
+ * honest hub hands out today — so a claimed stamp can never park a
+ * revocable token in this cache past one default lifetime from its mint.
+ */
+const MAX_TTL_SECONDS = 3600;
+
+/**
+ * S-mdata-007: short-TTL fallback when the mint response carries no usable
+ * `expires_at` (missing, 0, negative, non-finite, or inside the re-mint
+ * lead). Long enough that the cache still absorbs a reconnect-ladder burst
+ * (the S-data-13 hot path) yet short enough that an unstated true lifetime
+ * is re-probed in minutes instead of the old silent hour.
+ */
+const FALLBACK_TTL_SECONDS = 300;

@@ -87,7 +87,7 @@ describe('createHubRelayTokenProvider', () => {
 
   it('serves the cached token without re-minting while fresh', async () => {
     let nowSec = 1_900_000_000;
-    const { fetchImpl, calls } = makeFetch([mintResponse({ expires_at: 2_000_000_000 })]);
+    const { fetchImpl, calls } = makeFetch([mintResponse({ expires_at: 1_900_003_600 })]);
     const provider = createHubRelayTokenProvider({
       hubUrl: HUB_URL,
       getIssuedHubHost: async () => '127.0.0.1',
@@ -98,7 +98,7 @@ describe('createHubRelayTokenProvider', () => {
     });
 
     await provider();
-    nowSec = 1_990_000_000; // still 10s+ of lead time before expiry
+    nowSec = 1_900_003_500; // still 10s+ of lead time before expiry
     expect(await provider()).toBe('relay-token-1');
     expect(calls).toHaveLength(1);
   });
@@ -211,7 +211,7 @@ describe('createHubRelayTokenProvider', () => {
     await expect(provider()).resolves.toBeNull();
   });
 
-  it('falls back to a 1h lifetime when the response carries no expires_at', async () => {
+  it('S-mdata-007: a missing expires_at takes the short fallback, not the silent hour', async () => {
     let nowSec = 1_900_000_000;
     const { fetchImpl, calls } = makeFetch([{ token: 'relay-token-1' }]);
     const provider = createHubRelayTokenProvider({
@@ -224,10 +224,13 @@ describe('createHubRelayTokenProvider', () => {
     });
 
     expect(await provider()).toBe('relay-token-1');
-    nowSec = 1_900_000_000 + 3500; // just inside the 1h fallback
+    // FALLBACK_TTL_SECONDS = 300, RE_MINT_LEAD_SECONDS = 60 → fresh below
+    // now + 240. The cache still absorbs the reconnect-ladder burst…
+    nowSec = 1_900_000_000 + 239;
     expect(await provider()).toBe('relay-token-1');
     expect(calls).toHaveLength(1);
-    nowSec = 1_900_000_000 + 3600; // past the fallback lifetime
+    // …but the unstated lifetime is re-probed in minutes, not the old silent hour.
+    nowSec = 1_900_000_000 + 240;
     await provider();
     expect(calls).toHaveLength(2);
   });
@@ -527,6 +530,92 @@ describe('createHubRelayTokenProvider', () => {
     // Both bindings landed; a same-identity consumer is served from cache.
     expect(await provider()).toBe('relay-token-B');
     expect(calls).toHaveLength(2);
+  });
+
+  // ── S-mdata-007 (finding phlix-mobile-data-007): clamp hub-supplied expires_at ──
+  //
+  // Pre-cure the cache wrote `body.expires_at` through verbatim: a far-future
+  // stamp (misconfigured or hostile hub) parked a revocable token for years,
+  // while 0/negative/missing values made the fresh-cache check fail on EVERY
+  // resolve — a mint POST per reconnect attempt on the hot path. The cache
+  // write now accepts the claim only when finite AND > now + RE_MINT_LEAD,
+  // clamped to now + MAX_TTL_SECONDS; anything else takes the short fallback.
+  describe('expires_at clamp (S-mdata-007)', () => {
+    const makeClampProvider = (
+      expiresAt: unknown,
+      clock: { nowSec: number }
+    ) => {
+      const responses: unknown[] = [
+        { token: 'relay-token-1', expires_at: expiresAt },
+        { token: 'relay-token-2', expires_at: expiresAt },
+      ];
+      const { fetchImpl, calls } = makeFetch(responses);
+      const provider = createHubRelayTokenProvider({
+        hubUrl: HUB_URL,
+        getIssuedHubHost: async () => '127.0.0.1',
+        serverId: SERVER_ID,
+        getAccessToken: () => ACCESS_TOKEN,
+        fetchImpl,
+        now: () => clock.nowSec,
+      });
+      return { provider, calls };
+    };
+
+    it('far-future expires_at is clamped to now + MAX_TTL — a revocable token cannot outlive one default lifetime', async () => {
+      const clock = { nowSec: 1_900_000_000 };
+      const { provider, calls } = makeClampProvider(9_999_999_999, clock);
+
+      expect(await provider()).toBe('relay-token-1');
+      // Clamped expiry = now + 3600; fresh below now + 3600 - 60.
+      clock.nowSec = 1_900_000_000 + 3539;
+      expect(await provider()).toBe('relay-token-1');
+      expect(calls).toHaveLength(1);
+      // One second past the lead window the clamp forces a re-mint — the
+      // year-long claim never survives past MAX_TTL.
+      clock.nowSec = 1_900_000_000 + 3540;
+      expect(await provider()).toBe('relay-token-2');
+      expect(calls).toHaveLength(2);
+    });
+
+    it.each([
+      ['0', 0],
+      ['negative', -5_000],
+      ['NaN', Number.NaN],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['a string', '2000000000'],
+      ['inside the re-mint lead', 1_900_000_060],
+    ])('untrusted expires_at (%s) takes the short fallback and never spins per-resolve mints', async (_label, expiresAt) => {
+      const clock = { nowSec: 1_900_000_000 };
+      const { provider, calls } = makeClampProvider(expiresAt, clock);
+
+      expect(await provider()).toBe('relay-token-1');
+      // Pre-cure: 0/negative made the fresh-cache check fail instantly, so
+      // EVERY reconnect resolve POSTed a mint. Now the fallback TTL absorbs
+      // the ladder.
+      expect(await provider()).toBe('relay-token-1');
+      expect(await provider()).toBe('relay-token-1');
+      expect(calls).toHaveLength(1);
+      // Fallback is short: re-probed at now + 300 - 60.
+      clock.nowSec = 1_900_000_000 + 240;
+      expect(await provider()).toBe('relay-token-2');
+      expect(calls).toHaveLength(2);
+    });
+
+    it('a short honest server TTL is accepted verbatim and re-mints cleanly instead of surfacing WS dial errors', async () => {
+      const clock = { nowSec: 1_900_000_000 };
+      const { provider, calls } = makeClampProvider(1_900_000_120, clock);
+
+      expect(await provider()).toBe('relay-token-1');
+      // 120s TTL > 60s lead: trusted, not clamped, cache serves inside the lead.
+      clock.nowSec = 1_900_000_059;
+      expect(await provider()).toBe('relay-token-1');
+      expect(calls).toHaveLength(1);
+      // Past the lead the provider re-mints and serves the fresh token —
+      // the socket lane keeps a valid credential rather than dial-failing.
+      clock.nowSec = 1_900_000_060;
+      expect(await provider()).toBe('relay-token-2');
+      expect(calls).toHaveLength(2);
+    });
   });
 
   // ── S-data-30: stalled mint → abort (MINT_TIMEOUT_MS anti-hang leg) ────────
