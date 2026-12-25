@@ -43,6 +43,12 @@ internal object PhlixDownloadRegistry {
     internal const val EVENT_COMPLETE = "PhlixDownloadComplete"
     internal const val EVENT_ERROR = "PhlixDownloadError"
     internal const val EVENT_PAUSED = "PhlixDownloadPaused"
+    // S-mnative-005 (finding mobile-native-005, RN-003 facet): the explicit
+    // constraint channel. A failed foreground promotion used to be a silent
+    // swallow (then log-only, S-mnative-033); it now rides a named frame JS
+    // can observe. iOS DECLARED this name in supportedEvents but never
+    // emits it — a background URLSession has no promotion step.
+    internal const val EVENT_CONSTRAINT = "PhlixDownloadConstraint"
 
     class Control {
         @Volatile var cancelled = false
@@ -80,9 +86,29 @@ internal object PhlixDownloadRegistry {
     // (ios/LocalPods/PhlixPlayer/PhlixDownloader.swift). RN's
     // NativeEventEmitter calls addListener(eventName) once per JS
     // subscription and removeListeners(count) as subscriptions are torn
-    // down; counting them here yields the same hasListeners semantics, so
-    // EVENT_* emits stay gated identically on both platforms.
+    // down; counting them here yields the same hasListeners semantics.
+    //
+    // S-mnative-005 (finding mobile-native-005): the gate stays for
+    // ADVISORY frames (progress/paused/constraint) — those are superseded
+    // by the next frame or are genuinely transient. TERMINAL frames
+    // (COMPLETE/ERROR) no longer die here: emitTerminal() queues them in
+    // `pendingTerminals` BEFORE the gated live delivery, and addListener()
+    // replays every un-acked frame the moment JS attaches. The drop window
+    // (worker settles a row while no JS listener exists — cold boot, or a
+    // headless re-drive) used to strand the row 'downloading' forever; an
+    // un-acked frame is now un-delivered, not lost. In-memory by the same
+    // law as pendingPauses: nothing here survives process death, and after
+    // a restart the JS boot reconcile (destination-file existence) owns
+    // row truth — the durable half of this finding.
     private val listenerCount = AtomicInteger(0)
+
+    // taskId -> the un-acked terminal frame for it. One frame per taskId:
+    // a task settles once (the store's terminal-settle door enforces the
+    // same law on the JS side). Replays are idempotent — a redelivered
+    // COMPLETE/ERROR lands on an already-settled row and is dropped there.
+    private val pendingTerminals = ConcurrentHashMap<String, PendingTerminal>()
+
+    class PendingTerminal(val name: String, val body: WritableMap)
 
     // The bridge this registry emits through. Set by the module constructor;
     // emits before any ReactContext exists (a headless worker running while
@@ -97,6 +123,18 @@ internal object PhlixDownloadRegistry {
 
     fun addListener() {
         listenerCount.incrementAndGet()
+        // S-mnative-005: the replay-on-attach leg. Every JS subscription
+        // re-offers the un-acked ledger — an over-replay is harmless (the
+        // settle door), a missed one is the bug this closes.
+        if (listenerCount.get() > 0) {
+            replayPendingTerminals()
+        }
+    }
+
+    private fun replayPendingTerminals() {
+        for ((_, frame) in pendingTerminals) {
+            emit(frame.name, frame.body)
+        }
     }
 
     fun removeListeners(count: Int) {
@@ -107,8 +145,10 @@ internal object PhlixDownloadRegistry {
 
     fun emit(name: String, body: WritableMap) {
         // Contract symmetry with iOS (PhlixDownloader.swift emit helper:
-        // `guard hasListeners else { return }`). Frames produced while no JS
-        // listener is observing are dropped on both platforms.
+        // `guard hasListeners else { return }`). Advisory frames produced
+        // while no JS listener is observing are dropped on both platforms;
+        // terminal frames reach this only THROUGH emitTerminal, which has
+        // already queued them for replay.
         if (listenerCount.get() <= 0) {
             return
         }
@@ -116,6 +156,57 @@ internal object PhlixDownloadRegistry {
         context
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit(name, body)
+    }
+
+    /**
+     * S-mnative-005 (finding mobile-native-005): the TERMINAL emit path.
+     * Queue the COMPLETE/ERROR frame (keyed by its taskId — a frame with no
+     * taskId cannot be acked and is never queued) BEFORE the gated live
+     * delivery, then attempt delivery exactly like a normal emit. The frame
+     * is retired only by [acknowledgeTerminal], which JS calls after the
+     * store has settled the row.
+     */
+    fun emitTerminal(name: String, body: WritableMap) {
+        // Frames this function accepts are built by Arguments.createMap()
+        // with a string "taskId" slot; WritableMap extends ReadableMap, so
+        // the key reads directly. A frame without a taskId cannot be acked
+        // — it skips the queue and keeps its live delivery attempt
+        // (queueing is a belt, not a precondition).
+        val taskId = body.getString("taskId")
+        if (taskId.isNullOrEmpty()) {
+            emit(name, body)
+            return
+        }
+        pendingTerminals[taskId] = PendingTerminal(name, body)
+        emit(name, body)
+    }
+
+    /**
+     * S-mnative-005: the ack boundary — JS (DownloadService) calls this
+     * once a COMPLETE/ERROR frame has settled the store row. Only then does
+     * the frame leave the replay ledger.
+     */
+    fun acknowledgeTerminal(taskId: String) {
+        pendingTerminals.remove(taskId)
+    }
+
+    /**
+     * S-mnative-005 (RN-003 facet): the constraint emit — advisory by
+     * design, NOT queued: a promotion failure with no JS listener means
+     * the download may hit background limits, and whichever outcome it
+     * reaches (success or a terminal error) is carried durably by the
+     * terminal lane above. The frame's job is to make the degradation
+     * visible while it matters, not to haunt the replay ledger.
+     */
+    fun emitConstraint(taskId: String, constraint: String, detail: String) {
+        emit(
+            EVENT_CONSTRAINT,
+            Arguments.createMap().apply {
+                putString("taskId", taskId)
+                putString("constraint", constraint)
+                putString("detail", detail)
+            }
+        )
     }
 
     /**
@@ -127,7 +218,9 @@ internal object PhlixDownloadRegistry {
      * row failed, exactly as before; only the eviction was a bug.
      */
     fun emitError(taskId: String, message: String) {
-        emit(EVENT_ERROR, Arguments.createMap().apply {
+        // S-mnative-005: a refusal settles the row (JS handleNativeError
+        // marks it failed), so it rides the durable terminal lane.
+        emitTerminal(EVENT_ERROR, Arguments.createMap().apply {
             putString("taskId", taskId)
             putString("error", message)
         })
@@ -207,7 +300,9 @@ internal object PhlixDownloadRegistry {
         if (!removeIfOwned(taskId, control)) {
             return
         }
-        emit(EVENT_ERROR, Arguments.createMap().apply {
+        // S-mnative-005: terminal verdict — queued for replay until JS
+        // acks it, then delivered like every gated frame before.
+        emitTerminal(EVENT_ERROR, Arguments.createMap().apply {
             putString("taskId", taskId)
             putString("error", message)
         })

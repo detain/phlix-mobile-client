@@ -197,6 +197,35 @@ class PhlixDownloaderModule(
         }
     }
 
+    /**
+     * S-mnative-005 (finding mobile-native-005): the terminal-frame ack.
+     * JS (DownloadService) calls it once a COMPLETE/ERROR frame has settled
+     * the store row; only then does the registry retire the frame from its
+     * replay queue. Signature-parity law with the iOS
+     * `acknowledgeTerminal:` export and src/native/types.ts.
+     */
+    @ReactMethod
+    fun acknowledgeTerminal(taskId: String) {
+        PhlixDownloadRegistry.acknowledgeTerminal(taskId)
+    }
+
+    /**
+     * S-mnative-005: the boot-reconcile probe — does the destination file
+     * exist? The cold-boot zombie sweep consults it before re-queuing, so a
+     * finished-but-unacked download settles from disk instead of streaming
+     * again from zero. Same containment law as deleteFile; an escaping path
+     * resolves false (never an escape), an absent file resolves false.
+     */
+    @ReactMethod
+    fun fileExists(localPath: String, promise: Promise) {
+        val file = PhlixDownloadRegistry.containedDestination(reactContext.filesDir, localPath)
+        if (file == null) {
+            promise.resolve(false)
+            return
+        }
+        promise.resolve(file.exists())
+    }
+
     // Required for RN's NativeEventEmitter on Android. These are the
     // module-side hooks equivalent to iOS RCTEventEmitter's
     // startObserving/stopObserving overrides: the JS layer (DownloadService

@@ -51,6 +51,10 @@ interface NativeDownloaderMock {
   resumeDownload: jest.Mock;
   cancelDownload: jest.Mock;
   deleteFile: jest.Mock;
+  // S-mnative-005 (finding mobile-native-005): the terminal-frame ack and
+  // the boot-reconcile probe ride the same bridge surface.
+  acknowledgeTerminal: jest.Mock;
+  fileExists: jest.Mock;
   documentsPath: string;
 }
 
@@ -78,6 +82,8 @@ function loadService(opts: { withNative: boolean }): {
         resumeDownload: jest.fn(),
         cancelDownload: jest.fn(),
         deleteFile: jest.fn().mockResolvedValue(true),
+        acknowledgeTerminal: jest.fn(),
+        fileExists: jest.fn().mockResolvedValue(false),
         documentsPath: '/Documents',
       }
     : null;
@@ -308,6 +314,46 @@ describe('DownloadService', () => {
       expect(task.localPath).toBe('/Documents/item-1.mp4');
     });
 
+    // S-mnative-005 (finding mobile-native-005): a terminal frame that has
+    // settled the store row must ACK itself — both native modules queue every
+    // complete/error frame until this ack (replay-on-attach closes the
+    // no-listener drop window; on iOS the ack is what prunes the retained
+    // destinations ledger anchor).
+    it('handleNativeComplete acks the terminal frame after the row settles', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      service.handleNativeComplete(taskId, '/Documents/item-1.mp4');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('completed');
+      expect(native?.acknowledgeTerminal).toHaveBeenCalledWith(taskId);
+    });
+
+    it('handleNativeError acks the terminal frame after the row settles', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      service.handleNativeError(taskId, 'HTTP 503');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('failed');
+      expect(native?.acknowledgeTerminal).toHaveBeenCalledWith(taskId);
+    });
+
+    it('a module without the ack method (pre-ack build) never crashes the settle', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      // Optional-call law: strip the method the way an OLD registered module
+      // presents it — the settle must still complete, silently.
+      const NativeModules = require('react-native').NativeModules;
+      delete (NativeModules.PhlixDownloader as { acknowledgeTerminal?: unknown }).acknowledgeTerminal;
+      service.handleNativeComplete(taskId, '/Documents/item-1.mp4');
+      expect(useDownloadStore.getState().tasks[taskId].status).toBe('completed');
+    });
+
     // Review mobile__crossfe M3: the completion lane must reach the user.
     // handleNativeComplete is the one real production call site of the whole
     // NotificationService subsystem; the enableNotifications gate is what
@@ -373,11 +419,14 @@ describe('DownloadService', () => {
   });
 
   describe('native event-emitter subscription', () => {
-    it('subscribes to all 4 event names when the module is present', () => {
+    it('subscribes to all 5 event names when the module is present', () => {
       // S-native-22 (finding phlix-mobile-native-024): subscription moved from
       // import time to ensureStarted() — arm the service, then read the
       // registrations. The lazy half of this law is pinned separately in the
       // 'lazy boot law' block below.
+      // S-mnative-005 (finding mobile-native-005): the roster grew the
+      // constraint channel (PhlixDownloadConstraint) — the Android
+      // foreground-promotion failure made observable to JS.
       const { service, emitter } = loadService({ withNative: true });
       service.ensureStarted();
       const names = emitter.addListener.mock.calls.map((c) => c[0]);
@@ -387,6 +436,7 @@ describe('DownloadService', () => {
           'PhlixDownloadComplete',
           'PhlixDownloadError',
           'PhlixDownloadPaused',
+          'PhlixDownloadConstraint',
         ]),
       );
     });
@@ -404,6 +454,25 @@ describe('DownloadService', () => {
       // Simulate completion.
       emitter.listeners.PhlixDownloadComplete({ taskId, localPath: '/Documents/x.mp4' });
       expect(useDownloadStore.getState().tasks[taskId].status).toBe('completed');
+    });
+
+    it('routes a constraint frame to the store slot (S-mnative-005 RN-003 facet)', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, emitter } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+
+      // The Android worker's failed foreground promotion rides this frame;
+      // the JS lane must mark the task observably — the finding's harm was
+      // a silent swallow. No status change, no queue pump: advisory.
+      emitter.listeners.PhlixDownloadConstraint({
+        taskId,
+        constraint: 'foreground_promotion_failed',
+        detail: 'Background foreground-service start not allowed',
+      });
+      const task = useDownloadStore.getState().tasks[taskId];
+      expect(task.constraint).toBe('foreground_promotion_failed');
+      expect(task.status).toBe('downloading');
     });
 
     it('does not subscribe (no crash) when the module is absent', () => {
@@ -519,8 +588,9 @@ describe('DownloadService', () => {
         await service.startDownload(makeItem({ id: 'lazy-1' }));
         // Exactly one restore kick (ensureStarted's own guard, not the
         // per-method backstop) and the full native event wiring, both now.
+        // S-mnative-005: the roster is 5 with the constraint channel.
         expect(counter.count()).toBe(1);
-        expect(emitter.addListener).toHaveBeenCalledTimes(4);
+        expect(emitter.addListener).toHaveBeenCalledTimes(5);
       } finally {
         counter.restore();
       }

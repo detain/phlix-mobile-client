@@ -21,6 +21,7 @@ import {
   type DownloadCompletePayload,
   type DownloadErrorPayload,
   type DownloadPausedPayload,
+  type DownloadConstraintPayload,
 } from '../native/types';
 import { apiErrorMessage, absolutizeApiPathAsync } from '../api/client';
 
@@ -289,6 +290,14 @@ class DownloadService {
       emitter.addListener(DOWNLOAD_EVENTS.paused, (payload: object) => {
         const p = payload as DownloadPausedPayload;
         this.handleNativePaused(p.taskId, p.downloadedBytes);
+      }),
+      // S-mnative-005 (finding mobile-native-005, RN-003 facet): the
+      // explicit constraint channel — a failed Android foreground
+      // promotion marks the task observably instead of vanishing into
+      // logcat. Advisory: no store status change, no queue pump.
+      emitter.addListener(DOWNLOAD_EVENTS.constraint, (payload: object) => {
+        const p = payload as DownloadConstraintPayload;
+        useDownloadStore.getState().setTaskConstraint(p.taskId, p.constraint);
       }),
     ];
   }
@@ -682,6 +691,12 @@ class DownloadService {
     const store = useDownloadStore.getState();
     store.updateTaskLocalPath(taskId, localPath);
     store.updateTaskStatus(taskId, 'completed');
+    // S-mnative-005 (finding mobile-native-005): the frame has SETTLED the
+    // row, so ack it — both native modules queue every terminal frame until
+    // this ack (replay-on-attach for the no-listener window), and on iOS the
+    // ack is what prunes the retained destinations ledger anchor. Optional
+    // call: a pre-ack build's module (or the Jest mock) simply has none.
+    getNativeDownloader()?.acknowledgeTerminal?.(taskId);
     this.activeDownloads.delete(taskId);
     this.resumeData.delete(taskId);
     const updated = store.tasks[taskId];
@@ -726,6 +741,11 @@ class DownloadService {
     );
     const store = useDownloadStore.getState();
     store.updateTaskStatus(taskId, 'failed', describeDownloadFailure(error));
+    // S-mnative-005: same ack law as the complete arm — the error frame
+    // settles the row, so it leaves the native replay ledger now. An ack
+    // for a row the store's terminal door refused is harmless: the frame
+    // was already processed either way (this is its second delivery).
+    getNativeDownloader()?.acknowledgeTerminal?.(taskId);
     this.activeDownloads.delete(taskId);
     this.processQueue();
   }

@@ -20,6 +20,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     private static let kComplete = "PhlixDownloadComplete"
     private static let kError = "PhlixDownloadError"
     private static let kPaused = "PhlixDownloadPaused"
+    // S-mnative-005 (finding mobile-native-005, RN-003 facet): the explicit
+    // constraint frame — a failed Android foreground promotion is observable
+    // to JS as a named constraint instead of a silent swallow. iOS has no
+    // foreground-promotion step (the background URLSession IS the durability
+    // mechanism), so this name is DECLARED (RN's addListener validates it
+    // against supportedEvents — JS subscribes on both platforms) but NEVER
+    // EMITTED here. The producer is PhlixDownloadWorker.kt.
+    private static let kConstraint = "PhlixDownloadConstraint"
 
     // phlix-mobile-native-006: The background-session identifier must be one
     // stable string — iOS names it in the
@@ -51,11 +59,15 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // use exactly this shape; an aligned Bool on arm64 never tears, and the
     // worst transient is one dropped or one spurious event during an
     // observe-toggle (RN's listener bookkeeping absorbs the latter).
-    // Hopping these two one-line overrides onto sessionQueue would serialize
+    // Hopping the flag writes themselves onto sessionQueue would serialize
     // event plumbing behind multi-second download operations for no
-    // correctness gain. The six task dictionaries — the real crash surface
-    // (phlix-mobile-native-005) — remain confined to sessionQueue above.
-    // Revisit only when this class moves behind an actor wrapper.
+    // correctness gain — S-mnative-005's startObserving replay hop reads
+    // the flag INSIDE the queued block, so a toggle that lands first still
+    // decides the replay, and the flag write itself never waits. The task
+    // dictionaries and the S-mnative-005 pending-terminal map — the real
+    // crash surface (phlix-mobile-native-005) — remain confined to
+    // sessionQueue above. Revisit only when this class moves behind an
+    // actor wrapper.
     private var hasListeners = false
 
     // MARK: - Serialized task state (phlix-mobile-native-005)
@@ -116,6 +128,16 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
     // emit after a (re)start rides the byte leg alone, the same open-leg
     // law as lastProgressBytes). (sessionQueue-owned, S-mnative-013)
     private var lastProgressAtMs: [String: Int64] = [:]
+    // S-mnative-005 (finding mobile-native-005): taskId -> the terminal
+    // frame (kComplete/kError) this process produced for it, held until JS
+    // ACKS it via acknowledgeTerminal. The hasListeners drop window (JS
+    // not yet attached after a cold boot or relaunch) used to strand the
+    // row 'downloading' forever with the ledger already pruned; now the
+    // frame is queued (and persisted beside the destinations ledger),
+    // replayed on every listener attach, and only its ACK prunes the
+    // destinations anchor. One pending frame per taskId: a task settles
+    // once. (sessionQueue-owned)
+    private var pendingTerminals: [String: [String: String]] = [:]
 
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.background(
@@ -138,10 +160,26 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             PhlixDownloader.kComplete,
             PhlixDownloader.kError,
             PhlixDownloader.kPaused,
+            // S-mnative-005: declared, never emitted on iOS — see the
+            // constant's comment. JS's single subscription roster must be
+            // valid on both platforms.
+            PhlixDownloader.kConstraint,
         ]
     }
 
-    override func startObserving() { hasListeners = true }
+    override func startObserving() {
+        hasListeners = true
+        // S-mnative-005 (finding mobile-native-005): a terminal frame
+        // (kComplete/kError) produced while nothing observed is QUEUED on
+        // sessionQueue, not dropped — the first attach replays the pending
+        // ledger back over the bridge. The flag write stays synchronous on
+        // the module queue (r1 INFO-2 law); only the replay hops, because
+        // the pending map is sessionQueue-owned state.
+        sessionQueue.addOperation { [weak self] in
+            guard let self = self, self.hasListeners else { return }
+            self.replayPendingTerminals()
+        }
+    }
     override func stopObserving() { hasListeners = false }
 
     // MARK: - Background-session relaunch (phlix-mobile-native-006)
@@ -240,6 +278,13 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         sessionQueue.addOperation { [weak self] in
             guard let self = self else { return }
             self.mergePersistedDestinations()
+            // S-mnative-005: un-acked terminal frames from the dead process
+            // ride the same adoption — merged now, replayed when JS attaches
+            // (startObserving) or immediately if it already has.
+            self.mergePersistedTerminals()
+            if self.hasListeners {
+                self.replayPendingTerminals()
+            }
             _ = self.session
             self.rebuildTaskMaps()
         }
@@ -390,6 +435,102 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         sendEvent(withName: name, body: body)
     }
 
+    // S-mnative-005 (finding mobile-native-005): the TERMINAL emit path.
+    // kComplete/kError frames are the row's only settlement signal — losing
+    // one to the `hasListeners` window left JS believing a finished (or
+    // failed) download was still 'downloading' forever. Every terminal frame
+    // is therefore queued (persisted, replayed on attach) BEFORE the gated
+    // live delivery attempt below; a dropped frame is not lost, it is
+    // un-acked. Non-terminal frames (progress/paused) keep the old
+    // hasListeners law unchanged — they are advisory and superseded by the
+    // next frame. Call sites run exclusively on `sessionQueue`.
+    private func emitTerminal(_ name: String, _ body: [String: Any]) {
+        queueTerminal(name, body)
+        emit(name, body)
+    }
+
+    // MARK: - S-mnative-005 terminal-frame queue (finding mobile-native-005)
+    //
+    // The pending map mirrors the destinations ledger: same sessionQueue
+    // ownership, same best-effort JSON file beside it, same merge-on-
+    // adoption. Bodies are the string-only kComplete/kError payloads, so
+    // [String: String] round-trips them exactly; a body carrying a
+    // non-string value would never be queued (and must not exist — the
+    // terminal payloads are pinned to taskId + localPath/error).
+
+    /// Ledger file for un-acked terminal frames — beside (never inside)
+    /// the destinations ledger, so the two prune laws stay independent.
+    private func terminalLedgerURL() -> URL? {
+        return FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("PhlixPlayer", isDirectory: true)
+            .appendingPathComponent("downloader-terminals.json")
+    }
+
+    /// Queue the terminal frame for replay until its ACK. Best-effort
+    /// persistence by the same law as persistDestinations: a write failure
+    /// costs relaunch replay for this one frame, never a live download.
+    private func queueTerminal(_ name: String, _ body: [String: Any]) {
+        guard let taskId = body["taskId"] as? String, !taskId.isEmpty else { return }
+        var frame: [String: String] = ["event": name]
+        for key in ["localPath", "error"] {
+            if let value = body[key] as? String {
+                frame[key] = value
+            }
+        }
+        pendingTerminals[taskId] = frame
+        persistPendingTerminals()
+    }
+
+    /// Replay every un-acked terminal frame to JS. Runs from the first
+    /// listener attach (startObserving's queued block) and after a
+    /// background relaunch once the ledger merged. Frames STAY queued —
+    /// only acknowledgeTerminal removes them, so a replay that JS never
+    /// acks (another detach) replays again; the store's idempotent
+    /// terminal-settle door makes a redelivery harmless.
+    private func replayPendingTerminals() {
+        for (taskId, frame) in pendingTerminals {
+            guard let event = frame["event"] else { continue }
+            var body: [String: Any] = ["taskId": taskId]
+            for (key, value) in frame where key != "event" {
+                body[key] = value
+            }
+            emit(event, body)
+        }
+    }
+
+    private func persistPendingTerminals() {
+        guard let url = terminalLedgerURL() else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let data = try JSONEncoder().encode(pendingTerminals)
+            try data.write(to: url, options: .atomic)
+            // Same no-backup law as the downloads and the destinations
+            // ledger (phlix-mobile-native-034).
+            var resourceValues = URLResourceValues()
+            resourceValues.isExcludedFromBackupKey = true
+            try? url.setResourceValues(resourceValues)
+        } catch {
+            return
+        }
+    }
+
+    /// Merge persisted un-acked frames into the map (live entries win).
+    private func mergePersistedTerminals() {
+        guard let url = terminalLedgerURL(),
+              let data = try? Data(contentsOf: url),
+              let persisted = try? JSONDecoder().decode([String: [String: String]].self, from: data) else {
+            return
+        }
+        for (taskId, frame) in persisted where pendingTerminals[taskId] == nil {
+            pendingTerminals[taskId] = frame
+        }
+    }
+
     // MARK: - Exported methods (5-arg startDownload, mirrors TS interface)
     //
     // phlix-mobile-native-005: each exported method body runs entirely on
@@ -430,7 +571,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // for the kComplete echo (JS restore-gate equality law); the move
         // leg re-checks containment at write time below.
         guard containedDestination(localPath) != nil else {
-            emit(PhlixDownloader.kError, [
+            emitTerminal(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download rejected: path does not resolve under documents root",
             ])
@@ -451,7 +592,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // destination lingers in map or ledger.
             destinations[taskId] = nil
             persistDestinations()
-            emit(PhlixDownloader.kError, [
+            emitTerminal(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download rejected: not a valid http(s) URL",
             ])
@@ -565,7 +706,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                     // 'cancelled' string in the JS store.
                     self.destinations[taskId] = nil
                     self.persistDestinations()
-                    self.emit(PhlixDownloader.kError, [
+                    self.emitTerminal(PhlixDownloader.kError, [
                         "taskId": taskId,
                         "error": "Pause produced no resume data — the download cannot be resumed and has failed; restart it",
                     ])
@@ -607,7 +748,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
                 // it and a relaunch can never re-adopt the refused anchor.
                 self.destinations[taskId] = nil
                 self.persistDestinations()
-                self.emit(PhlixDownloader.kError, [
+                self.emitTerminal(PhlixDownloader.kError, [
                     "taskId": taskId,
                     "error": "Resume rejected: the stored request is not an http(s) download",
                 ])
@@ -747,7 +888,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         }
         guard let dest = destinations[taskId] else {
             cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
-            emit(PhlixDownloader.kError, [
+            emitTerminal(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download completed but its destination is unknown — nothing was written",
             ])
@@ -762,7 +903,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         // equality law (downloadStore.isContainedLocalPath).
         guard let contained = containedDestination(dest) else {
             cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
-            emit(PhlixDownloader.kError, [
+            emitTerminal(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download rejected: path does not resolve under documents root",
             ])
@@ -781,7 +922,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode
         guard let status = status, (200...299).contains(status) else {
             cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
-            emit(PhlixDownloader.kError, [
+            emitTerminal(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download rejected: HTTP \(status ?? -1) — the response body was not written",
             ])
@@ -797,7 +938,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
         guard size > 0, expected == 0 || size == expected else {
             cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
-            emit(PhlixDownloader.kError, [
+            emitTerminal(PhlixDownloader.kError, [
                 "taskId": taskId,
                 "error": "Download rejected: completed file was \(max(0, size)) bytes, expected \(expected)",
             ])
@@ -815,7 +956,7 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             // here — consumed at registration). No kProgress/kComplete on this
             // path: nothing landed at the destination.
             cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
-            emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
+            emitTerminal(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
             return
         }
         // phlix-mobile-native-034: re-downloadable media must not ride into
@@ -838,8 +979,14 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
             "downloadedBytes": finalBytes,
             "totalBytes": expected,
         ])
-        cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)
-        emit(PhlixDownloader.kComplete, ["taskId": taskId, "localPath": dest])
+        // S-mnative-005 (finding mobile-native-005): the destinations
+        // anchor SURVIVES this frame — it is pruned only by
+        // acknowledgeTerminal, once JS has settled the row. Until the ack,
+        // a relaunch still resolves the taskId against its finished file and
+        // the boot reconcile settles the row from disk instead of re-queuing
+        // a completed download from zero.
+        cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier, keepDestination: true)
+        emitTerminal(PhlixDownloader.kComplete, ["taskId": taskId, "localPath": dest])
     }
 
     func urlSession(
@@ -867,8 +1014,17 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         if nsError.code == NSURLErrorCancelled && resumeTokens[taskId] != nil {
             return
         }
+        // S-mnative-005: a terminal frame already emitted for this taskId
+        // (awaiting its ack — the destinations anchor is retained precisely
+        // because of that) settles the task. A follow-up error callback for
+        // a successfully completed download must never overwrite the
+        // pending kComplete; stay silent exactly like the pre-ack-prune
+        // lookup did.
+        if pendingTerminals[taskId] != nil {
+            return
+        }
         cleanup(taskId: taskId, identifier: task.taskIdentifier)
-        emit(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
+        emitTerminal(PhlixDownloader.kError, ["taskId": taskId, "error": error.localizedDescription])
     }
 
     // MARK: - Persisted destinations ledger (phlix-mobile-native-006)
@@ -927,15 +1083,69 @@ class PhlixDownloader: RCTEventEmitter, URLSessionDownloadDelegate {
         }
     }
 
-    private func cleanup(taskId: String, identifier: Int) {
+    /// Tear the per-task bookkeeping down. `keepDestination` (S-mnative-005)
+    /// leaves the destinations map AND ledger anchor in place: the success
+    /// arm calls with it so the completed row stays anchored until
+    /// acknowledgeTerminal prunes it — the relaunch resolution and the JS
+    /// boot reconcile both read that anchor. Every other settled path
+    /// (errors, rejections) prunes as before: a failed row must never be
+    /// re-adopted.
+    private func cleanup(taskId: String, identifier: Int, keepDestination: Bool = false) {
         tasks[taskId] = nil
-        destinations[taskId] = nil
+        if !keepDestination {
+            destinations[taskId] = nil
+        }
         identifierToTaskId[identifier] = nil
         lastProgressBytes[taskId] = nil
         lastProgressAtMs[taskId] = nil
         // phlix-mobile-native-006: the ledger mirrors the map — a settled
         // (completed or rejected) task must leave BOTH, or a relaunch would
-        // re-adopt a destination for a task that no longer exists.
+        // re-adopt a destination for a task that no longer exists. The
+        // S-mnative-005 success arm is the exception the ACK closes: it
+        // stays in both until JS settles the row.
         persistDestinations()
+    }
+
+    // MARK: - S-mnative-005 ack + boot-reconcile probes (exported)
+    //
+    // These two sit after the ledger section because the pin battery slices
+    // the exported-methods region by MARK anchors: acknowledgeTerminal
+    // hops sessionQueue (it prunes the serialized maps), so it must not
+    // live between deleteFile and the delegate MARK — the leg-(2) pin
+    // proves deleteFile stays OFF the queue from exactly that slice.
+
+    @objc(acknowledgeTerminal:)
+    func acknowledgeTerminal(_ taskId: String) {
+        // S-mnative-005: the ack boundary. JS calls this once it has
+        // PROCESSED a terminal frame (handleNativeComplete/handleNativeError
+        // settle the store first). The ack is the ONLY thing that prunes the
+        // destinations ledger for a completed row — until then a relaunch
+        // still anchors the taskId, and the boot reconcile can settle the
+        // row from the disk file instead of re-queuing it from zero.
+        sessionQueue.addOperation { [weak self] in
+            guard let self = self else { return }
+            self.pendingTerminals[taskId] = nil
+            self.persistPendingTerminals()
+            self.destinations[taskId] = nil
+            self.persistDestinations()
+        }
+    }
+
+    @objc(fileExists:resolver:rejecter:)
+    func fileExists(
+        _ localPath: String,
+        resolver resolve: RCTPromiseResolveBlock,
+        rejecter reject: RCTPromiseRejectBlock
+    ) {
+        // S-mnative-005: the boot-reconcile probe — does the destination
+        // file exist? Same containment law as deleteFile (a path outside
+        // documents root resolves false, never an escape); an absent file
+        // resolves false, not a rejection. Touches none of the serialized
+        // dictionaries, so it stays on the module queue like deleteFile.
+        guard let contained = containedDestination(localPath) else {
+            resolve(false)
+            return
+        }
+        resolve(FileManager.default.fileExists(atPath: contained))
     }
 }

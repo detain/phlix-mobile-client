@@ -23,4 +23,16 @@ RCT_EXTERN_METHOD(deleteFile:(NSString *)localPath
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+// S-mnative-005 (finding mobile-native-005): the terminal-frame ack — JS
+// calls it once a complete/error frame has settled the store, and ONLY then
+// does the native side prune the destinations ledger and retire the pending
+// replay frame. fileExists is the boot-reconcile probe (same containment
+// law as deleteFile) that lets a relaunched process settle a 'downloading'
+// zombie from its finished file instead of re-downloading from zero.
+RCT_EXTERN_METHOD(acknowledgeTerminal:(NSString *)taskId)
+
+RCT_EXTERN_METHOD(fileExists:(NSString *)localPath
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 @end

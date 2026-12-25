@@ -65,6 +65,15 @@
 // unchanged — one unresolvable-return per arm, zero nil-drops inside either
 // arm, the resolver only ever backfills the reverse map; the file-wide drop
 // statistic (2) below is byte-untouched. All other legs pin unchanged shapes.
+//
+// S-mnative-005 rotation addendum: the terminal frames (kComplete/kError)
+// moved from bare `emit(` to `emitTerminal(` — the durable lane that queues
+// every settle frame until JS acks it (finding mobile-native-005: a terminal
+// frame dropped in the no-listener window stranded the row 'downloading'
+// forever). The ORDER laws these pins evidence are unchanged — settle →
+// persist → terminal frame, cleanup before the frame, one suppression point
+// per arm — only the call name rotated. kProgress/kPaused stay bare `emit(`
+// (advisory frames, superseded by the next frame); those pins are untouched.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -195,7 +204,7 @@ describe('PhlixDownloader.swift — progress throttle + final emit + pause teard
       delegateMethod(src(), 'didFinishDownloadingTo location: URL', 'func urlSession'),
     );
     const pIdx = body.indexOf('emit(PhlixDownloader.kProgress');
-    const cIdx = body.indexOf('emit(PhlixDownloader.kComplete');
+    const cIdx = body.indexOf('emitTerminal(PhlixDownloader.kComplete');
     expect(pIdx).toBeGreaterThan(-1); // parent had NO completion kProgress
     expect(cIdx).toBeGreaterThan(pIdx);
     // Unconditional: nothing on this path may hide behind the throttle.
@@ -211,8 +220,15 @@ describe('PhlixDownloader.swift — progress throttle + final emit + pause teard
     // the r0 compile break can never silently return.
     expect(body.slice(0, pIdx)).toContain('countOfBytesExpectedToReceive');
     expect(body).not.toMatch(/\.countOfBytesExpectedToWrite\b/);
+    // S-mnative-005 rotation (dated): the success-arm cleanup now carries
+    // `keepDestination: true` — the destinations anchor survives kComplete
+    // until acknowledgeTerminal prunes it (finding mobile-native-005: the
+    // completion used to prune the ledger BEFORE the frame, so a dropped
+    // frame meant a relaunch re-downloaded from zero). The ORDER law this
+    // pin evidences is unchanged — cleanup after the final kProgress,
+    // before kComplete — so the anchor now matches the call prefix.
     const cleanupIdx = body.indexOf(
-      'cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)',
+      'cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier',
       pIdx,
     );
     expect(cleanupIdx).toBeGreaterThan(pIdx);
@@ -259,9 +275,9 @@ describe('PhlixDownloader.swift — progress throttle + final emit + pause teard
     const cs = body.indexOf('} catch {');
     expect(cs).toBeGreaterThan(-1);
     const arm = body.slice(cs, body.indexOf('return', cs));
-    expect(arm).toContain('emit(PhlixDownloader.kError');
+    expect(arm).toContain('emitTerminal(PhlixDownloader.kError');
     const cl = arm.indexOf('cleanup(taskId: taskId, identifier: downloadTask.taskIdentifier)');
     expect(cl).toBeGreaterThan(-1);
-    expect(cl).toBeLessThan(arm.indexOf('emit(PhlixDownloader.kError'));
+    expect(cl).toBeLessThan(arm.indexOf('emitTerminal(PhlixDownloader.kError'));
   });
 });

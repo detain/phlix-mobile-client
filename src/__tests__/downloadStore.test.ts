@@ -1118,6 +1118,137 @@ describe('downloadStore', () => {
     });
   });
 
+  // S-mnative-005 (finding mobile-native-005): the boot destination
+  // reconcile + the constraint slot's store door.
+  describe('S-mnative-005 — boot destination reconcile + constraint slot', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    function nativeWithProbe(exists: boolean): { fileExists: jest.Mock; acknowledgeTerminal: jest.Mock } {
+      const native = {
+        documentsPath: '/Documents',
+        fileExists: jest.fn().mockResolvedValue(exists),
+        acknowledgeTerminal: jest.fn(),
+      };
+      (NativeModules as Record<string, unknown>).PhlixDownloader = native;
+      return native;
+    }
+
+    async function seedDownloadingRow(id: string, localPath: string): Promise<void> {
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          [id]: makeTask({ id, itemId: id, status: 'downloading', localPath, progress: 0.4, downloadedBytes: 40 }),
+        })
+      );
+    }
+
+    it('a zombie row whose destination file EXISTS settles completed from disk and acks — no re-download from zero', async () => {
+      const native = nativeWithProbe(true);
+      await seedDownloadingRow('zombie-done', '/Documents/zombie_done.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      const row = useDownloadStore.getState().tasks['zombie-done'];
+      expect(row.status).toBe('completed');
+      expect(row.progress).toBe(1);
+      expect(row.completedAt).toBeGreaterThan(0);
+      expect(row.resumeOffset).toBeUndefined();
+      // The ack is what prunes the native ledger anchor — it must fire with
+      // the row's id and only after the settle.
+      expect(native.fileExists).toHaveBeenCalledWith('/Documents/zombie_done.mp4');
+      expect(native.acknowledgeTerminal).toHaveBeenCalledWith('zombie-done');
+      // The settle lands in the blob (prunedAtRestore write-back), so the
+      // next boot reads 'completed', not a fresh zombie.
+      await flushMicrotasks();
+      const disk = JSON.parse(((await AsyncStorage.getItem(DOWNLOADS_KEY)) ?? '{}') as string);
+      expect(disk['zombie-done'].status).toBe('completed');
+    });
+
+    it('a zombie row whose file is ABSENT keeps the old honest law: requeued, no ack', async () => {
+      const native = nativeWithProbe(false);
+      await seedDownloadingRow('zombie-part', '/Documents/zombie_part.mkv');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['zombie-part'].status).toBe('queued');
+      expect(native.acknowledgeTerminal).not.toHaveBeenCalled();
+    });
+
+    it('a zombie row with NO localPath never probes: requeued', async () => {
+      const native = nativeWithProbe(true);
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({ 'zombie-nopath': makeTask({ id: 'zombie-nopath', itemId: 'zombie-nopath', status: 'downloading', localPath: '' }) })
+      );
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['zombie-nopath'].status).toBe('queued');
+      expect(native.fileExists).not.toHaveBeenCalled();
+    });
+
+    it('a bridge that rejects the probe falls to re-queue (fail-closed, never a false complete)', async () => {
+      const native = {
+        documentsPath: '/Documents',
+        fileExists: jest.fn().mockRejectedValue(new Error('boom')),
+        acknowledgeTerminal: jest.fn(),
+      };
+      (NativeModules as Record<string, unknown>).PhlixDownloader = native;
+      await seedDownloadingRow('zombie-throw', '/Documents/zombie_throw.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['zombie-throw'].status).toBe('queued');
+      expect(native.acknowledgeTerminal).not.toHaveBeenCalled();
+    });
+
+    it('the mid-session mount (no requeueZombies) never probes nor settles — live rows untouched', async () => {
+      const native = nativeWithProbe(true);
+      await seedDownloadingRow('live-row', '/Documents/live_row.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().tasks['live-row'].status).toBe('downloading');
+      expect(native.fileExists).not.toHaveBeenCalled();
+    });
+
+    it('setTaskConstraint annotates a LIVE row only; a terminal row refuses; the slot rides the blob', async () => {
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+      const live = makeTask({ id: 'c-live', itemId: 'c-live', status: 'downloading', localPath: '/Documents/c_live.mp4' });
+      const settled = makeTask({ id: 'c-done', itemId: 'c-done', status: 'completed', localPath: '/Documents/c_done.mp4' });
+      useDownloadStore.setState({ tasks: { 'c-live': live, 'c-done': settled } });
+      useDownloadStore.getState().setTaskConstraint('c-live', 'foreground_promotion_failed');
+      useDownloadStore.getState().setTaskConstraint('c-done', 'foreground_promotion_failed');
+      expect(useDownloadStore.getState().tasks['c-live'].constraint).toBe('foreground_promotion_failed');
+      expect(useDownloadStore.getState().tasks['c-done'].constraint).toBeUndefined();
+      // clearing
+      useDownloadStore.getState().setTaskConstraint('c-live', undefined);
+      expect(useDownloadStore.getState().tasks['c-live'].constraint).toBeUndefined();
+      // round-trip through the restore door
+      useDownloadStore.getState().setTaskConstraint('c-live', 'foreground_promotion_failed');
+      await flushMicrotasks();
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().tasks['c-live'].constraint).toBe('foreground_promotion_failed');
+    });
+
+    it('restore door: a non-string constraint drops the row (M-MOBILE-31 shaping)', async () => {
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          bad: makeTask({ id: 'bad', itemId: 'bad', constraint: 42 as unknown as string }),
+        })
+      );
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().tasks.bad).toBeUndefined();
+    });
+  });
+
   // S-data-01 (findings phlix-mobile-data-001/-011) — status transition
   // guards. A terminal row is settled history: a straggler progress frame
   // must never resurrect it (pumpQueue counts 'downloading' rows against

@@ -273,6 +273,17 @@ class PhlixDownloadWorker(
             // background-execution limits — logcat is where that
             // downgrade becomes visible instead of vanishing.
             Log.w(TAG, "Foreground promotion failed; download proceeds without FGS", e)
+            // S-mnative-005 (RN-003 facet): logcat is field-visible, not
+            // JS-observable — the acceptance names the gap. The failed
+            // promotion now also rides an explicit EVENT_CONSTRAINT frame
+            // (advisory: never queued for replay, see the registry doc) so
+            // the JS lane can mark the degradation on the task instead of
+            // the constraint vanishing into the process log.
+            PhlixDownloadRegistry.emitConstraint(
+                taskId,
+                "foreground_promotion_failed",
+                e.message ?: e.javaClass.simpleName
+            )
         }
 
         return runDownload(taskId, httpUrl, localPath, dest, totalBytesHint, workerControl)
@@ -631,7 +642,11 @@ class PhlixDownloadWorker(
                 // EVENT_COMPLETE still echoes the JS-supplied `localPath`
                 // verbatim — the JS restore-gate equality law
                 // (downloadStore.isContainedLocalPath) keeps holding.
-                PhlixDownloadRegistry.emit(
+                // S-mnative-005 (finding mobile-native-005): the frame rides
+                // the durable terminal lane — queued until JS acks it, so a
+                // completion landing with no listener replays on attach
+                // instead of stranding the row 'downloading'.
+                PhlixDownloadRegistry.emitTerminal(
                     PhlixDownloadRegistry.EVENT_COMPLETE,
                     Arguments.createMap().apply {
                         putString("taskId", taskId)

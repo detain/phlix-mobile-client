@@ -327,7 +327,27 @@ export interface PhlixDownloaderInterface extends NativeModule {
   cancelDownload(taskId: string): void;
   /** Delete a downloaded file from disk. Resolves even if the file is absent. */
   deleteFile(localPath: string): Promise<boolean>;
-  /** Absolute path to the app's documents/files dir, exposed as a constant. */
+  /**
+   * S-mnative-005 (finding mobile-native-005): acknowledge that JS has
+   * PROCESSED the terminal (complete/error) frame for `taskId`. Both native
+   * modules queue every terminal frame until this ack — a frame produced
+   * while no JS listener was attached replays on the next attach instead of
+   * stranding the row 'downloading'. On iOS the ack is also what prunes the
+   * destinations ledger for a completed task (the ledger anchor survives
+   * kComplete until then). Fire-and-forget on both bridges.
+   */
+  acknowledgeTerminal(taskId: string): void;
+  /**
+   * S-mnative-005: boot-reconcile probe — does the destination file exist?
+   * The cold-boot zombie consults it before re-queuing, so a finished-but-
+   * unacked download settles from disk instead of streaming again from zero.
+   * Containment-validated on both bridges; an escaping or absent path
+   * resolves false, never rejects.
+   */
+  fileExists(localPath: string): Promise<boolean>;
+  /**
+   * Absolute path to the app's documents/files dir, exposed as a constant.
+   */
   documentsPath?: string;
 }
 
@@ -340,6 +360,12 @@ export const DOWNLOAD_EVENTS = {
   complete: 'PhlixDownloadComplete',
   error: 'PhlixDownloadError',
   paused: 'PhlixDownloadPaused',
+  // S-mnative-005 (finding mobile-native-005, RN-003 facet): the explicit
+  // constraint channel. Android emits it when the foreground promotion
+  // fails (the run may hit background-execution limits); iOS DECLARED the
+  // name in supportedEvents but never emits — a background URLSession has
+  // no promotion step. Advisory: never queued for terminal replay.
+  constraint: 'PhlixDownloadConstraint',
 } as const;
 
 /** Payload of a `PhlixDownloadProgress` event. */
@@ -365,6 +391,18 @@ export interface DownloadErrorPayload {
 export interface DownloadPausedPayload {
   taskId: string;
   downloadedBytes: number;
+}
+
+/**
+ * Payload of a `PhlixDownloadConstraint` event (S-mnative-005). `constraint`
+ * is the machine name ('foreground_promotion_failed'); `detail` is the raw
+ * platform reason for field diagnosis (never user-facing copy — the JS lane
+ * maps it to store prose).
+ */
+export interface DownloadConstraintPayload {
+  taskId: string;
+  constraint: string;
+  detail: string;
 }
 
 /**

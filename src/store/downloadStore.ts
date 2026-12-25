@@ -147,7 +147,10 @@ function isUsablePersistedTask(value: unknown): value is DownloadTask {
     typeof task.quality === 'string' &&
     (task.subtitleTrackId === undefined ||
       task.subtitleTrackId === null ||
-      typeof task.subtitleTrackId === 'string')
+      typeof task.subtitleTrackId === 'string') &&
+    // S-mnative-005: the constraint slot rides the blob like quality, so it
+    // gets the same door — a string or nothing. Anything else drops the row.
+    (task.constraint === undefined || typeof task.constraint === 'string')
   );
 }
 
@@ -191,6 +194,17 @@ export interface DownloadTask {
   completedAt?: number;
   error?: string;
   resumeOffset?: number;
+  /**
+   * S-mnative-005 (finding mobile-native-005, RN-003 facet): an explicit,
+   * observable platform constraint on this task. Today the only producer is
+   * the Android foreground-promotion failure (`'foreground_promotion_failed'`)
+   * — the run continues but is subject to background-execution limits. The
+   * finding's harm was a silent swallow; this field is what makes the
+   * degradation visible to JS (and to the persisted blob) instead of living
+   * only in logcat. Cleared on re-queue (requeuedFrom) — a fresh drive is a
+   * fresh promotion attempt.
+   */
+  constraint?: string;
 }
 
 /**
@@ -212,7 +226,10 @@ export interface DownloadOptions {
  * paths can never drift apart.
  */
 function requeuedFrom(task: DownloadTask): DownloadTask {
-  return { ...task, status: 'queued', progress: 0, downloadedBytes: 0, error: undefined, resumeOffset: undefined };
+  // S-mnative-005: the constraint dies with the old drive — a re-queue
+  // re-attempts the foreground promotion, so a stale constraint must not
+  // haunt the fresh run.
+  return { ...task, status: 'queued', progress: 0, downloadedBytes: 0, error: undefined, resumeOffset: undefined, constraint: undefined };
 }
 
 interface DownloadState {
@@ -267,6 +284,13 @@ interface DownloadState {
   updateTaskProgress: (taskId: string, downloadedBytes: number, totalBytes: number) => void;
   updateTaskStatus: (taskId: string, status: DownloadStatus, error?: string) => void;
   updateTaskLocalPath: (taskId: string, localPath: string) => void;
+  /**
+   * S-mnative-005 (finding mobile-native-005, RN-003 facet): mark the
+   * explicit constraint a native frame reported. Only a NON-TERMINAL row
+   * takes it (a settled row's history is immutable — the S-mdata-019 door
+   * law), and an empty/undefined name clears the slot.
+   */
+  setTaskConstraint: (taskId: string, constraint: string | undefined) => void;
   /**
    * Restore boundary. `opts.requeueZombies` marks the COLD-BOOT restore (only
    * DownloadService's constructor passes it): a persisted 'downloading' row
@@ -692,6 +716,22 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     get().persistTasks();
   },
 
+  setTaskConstraint: (taskId: string, constraint: string | undefined) => {
+    // S-mnative-005 (finding mobile-native-005, RN-003 facet): the
+    // constraint slot is mutable state on a LIVE row only — a terminal row
+    // is settled history (the S-mdata-019 door law), and a constraint frame
+    // racing a terminal settle must not rewrite it. No status change: the
+    // constraint annotates the run, it never verdicts it.
+    set((state) => {
+      const task = state.tasks[taskId];
+      if (!task || isTerminalDownloadStatus(task.status)) {
+        return state;
+      }
+      return { tasks: { ...state.tasks, [taskId]: { ...task, constraint } } };
+    });
+    get().persistTasks();
+  },
+
   loadPersistedTasks: async (opts?: { requeueZombies?: boolean }) => {
     try {
       let prunedAtRestore = false;
@@ -750,17 +790,71 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         // `requeueZombies` callers, and the prunedAtRestore write-back below
         // rides the same restriction (revivedZombies stays 0 when skipped).
         let revivedZombies = 0;
+        // S-mnative-005 (finding mobile-native-005): rows settled from
+        // disk by the destination reconcile (their file proved to exist —
+        // the terminal frame died in the no-listener window, but the bytes
+        // landed). Counted separately so the log says what actually
+        // happened to the row.
+        let settledFromDisk = 0;
         if (opts?.requeueZombies) {
+          // The reconcile probe runs through the SAME bridge the terminal
+          // lane persists against: fileExists re-validates containment
+          // natively, and an absent file (or a module-less Jest/failed-
+          // registration build) resolves false / is skipped — the row then
+          // falls to the honest old law: re-queue from zero.
+          const native = NativeModules.PhlixDownloader as
+            | { fileExists?: (path: string) => Promise<boolean>; acknowledgeTerminal?: (taskId: string) => void }
+            | undefined;
           for (const key of Object.keys(clean)) {
             const task = clean[key];
             if (task.status === 'downloading') {
-              clean[key] = { ...task, status: 'queued' };
-              revivedZombies += 1;
+              // S-mnative-005 destination reconcile BEFORE re-queue: a
+              // 'downloading' row whose destination file EXISTS is not a
+              // stalled pull to revive — it is a completed download whose
+              // terminal frame was never acked (process died between the
+              // native move/rename and JS's settle). Re-queueing from zero
+              // re-downloaded gigabytes the disk already holds; settle it
+              // from disk instead and ack so the native ledger anchor
+              // prunes with the row.
+              let fileOnDisk = false;
+              if (task.localPath && native?.fileExists) {
+                try {
+                  fileOnDisk = (await native.fileExists(task.localPath)) === true;
+                } catch {
+                  fileOnDisk = false;
+                }
+              }
+              if (fileOnDisk) {
+                clean[key] = {
+                  ...task,
+                  status: 'completed',
+                  progress: 1,
+                  completedAt: Date.now(),
+                  error: undefined,
+                  resumeOffset: undefined,
+                };
+                settledFromDisk += 1;
+                try {
+                  native?.acknowledgeTerminal?.(key);
+                } catch {
+                  // Ack theater never blocks the settle: the row is
+                  // settled; the anchor is bookkeeping the next boot
+                  // re-checks honestly.
+                }
+              } else {
+                clean[key] = { ...task, status: 'queued' };
+                revivedZombies += 1;
+              }
             }
           }
           if (revivedZombies > 0) {
             console.warn(
               `[downloadStore] Requeued ${revivedZombies} zombie 'downloading' row(s) restored after a process death`,
+            );
+          }
+          if (settledFromDisk > 0) {
+            console.warn(
+              `[downloadStore] Settled ${settledFromDisk} zombie row(s) from their existing destination file instead of re-downloading (S-mnative-005)`,
             );
           }
         }
@@ -787,6 +881,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         // repaired statuses land in the blob, not just in memory.
         prunedAtRestore =
           revivedZombies > 0 ||
+          settledFromDisk > 0 ||
           (typeof raw === 'object' &&
             raw !== null &&
             !Array.isArray(raw) &&

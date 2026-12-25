@@ -358,7 +358,7 @@ describe('PhlixDownloader.swift — resume token honesty (S-native-10 leg 6)', (
     const code = down();
     const pause = slice(code, '@objc(pauseDownload:)', '@objc(resumeDownload:)', 'pauseDownload');
     const nilArm = slice(pause, 'guard let data = data else {', 'resumeTokens[taskId] = ResumeToken(', 'nil-data arm');
-    expect(nilArm).toContain('emit(PhlixDownloader.kError');
+    expect(nilArm).toContain('emitTerminal(PhlixDownloader.kError');
     expect(nilArm).not.toContain('PhlixDownloader.kPaused');
     expect(nilArm).toContain('teardown()');
   });
@@ -373,7 +373,7 @@ describe('PhlixDownloader.swift — resume token honesty (S-native-10 leg 6)', (
     expect(armCode).toContain('persistDestinations()');
     // Settle BEFORE the honest kError: Foundation's follow-up
     // NSURLErrorCancelled callback must already find no ledger anchor.
-    expect(armCode.indexOf('persistDestinations()')).toBeLessThan(armCode.indexOf('emit(PhlixDownloader.kError'));
+    expect(armCode.indexOf('persistDestinations()')).toBeLessThan(armCode.indexOf('emitTerminal(PhlixDownloader.kError'));
   });
 });
 
@@ -428,7 +428,9 @@ describe('PhlixDownloader.swift — relaunch map rebuild + ledger-anchored resol
     // pause-echo belt + honest terminal path preserved
     expect(complete).toContain('NSURLErrorCancelled && resumeTokens[taskId] != nil');
     expect(complete).toContain('cleanup(taskId: taskId, identifier: task.taskIdentifier)');
-    expect(complete).toContain('emit(PhlixDownloader.kError');
+    // S-mnative-005 rotation: the terminal frame rides emitTerminal (the
+    // durable queue-until-acked lane); the arm's shape law is unchanged.
+    expect(complete).toContain('emitTerminal(PhlixDownloader.kError');
     // the old map-only guards are DEAD in both converted callbacks
     expect(code).not.toContain('guard let taskId = identifierToTaskId[downloadTask.taskIdentifier] else { return }');
     expect(code).not.toContain('guard let taskId = identifierToTaskId[task.taskIdentifier] else { return }');
