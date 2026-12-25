@@ -32,6 +32,12 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fix — iOS registration without an attestation object fails loudly (mobile-native-031) (phlix-mobile-client__native::S-mnative-029) — 2026-12-24
+
+- `ios/LocalPods/PhlixPlayer/PhlixWebAuthn.swift` — the registration delegate read Apple's optional `rawAttestationObject` as "omit the key and resolve anyway": a ceremony that completed with `nil` shipped a structurally-valid, **keyless** credential JSON to the server's verify endpoint, where the failure (if it landed at all) was a remote parse error with no local trace. The branch now opens with `guard let attestation = reg.rawAttestationObject else { … }` rejecting with its OWN `attestation_missing` code and returning before any resolve — a ceremony that produced no attestation produced no credential — and the response dictionary carries `attestationObject` unconditionally (the `var` + conditional-subscript shape that let the keyless payload through is gone). The refusal sits after the S-native-14 `settled` latch, so the once-settle + keyed-teardown law is untouched.
+- `src/__tests__/sMnative029AttestationRequired.gate.test.ts` (new) — the CI teeth in the S-native-14 / S-mnative-009 source-shape-pin idiom (`codeLines()` strips comments so prose cannot satisfy a pin): four legs pinning the guard door (exists, rejects inside the arm, returns, precedes rawId/response/resolve, follows the latch), the death of the optional-include shape (one `attestationObject` file-wide, assertion payload distinct), the single refusal site kept apart from the `encode_failed`/`ceremony_failed`/`provider_unavailable`/`user_canceled` families, and the JS-visible half — the code + message literals are EXTRACTED from the Swift source and driven through the real `webauthnErrorMessage` helper, landing on the fixed generic sentence with controls proving the message is never misread as a cancel or a capability claim. Mutation self-proofs recorded in the file header; each reddens exactly the claimed legs, file restored md5-verified.
+- Gates: `npm test` green, `npm run lint` and `npm run typecheck` clean.
+
 ### Fixed — S-mnative-012 round 2: the ordinal arm clears the text override too (mobile-native-012) (phlix-mobile-client__native::S-mnative-012) — 2026-12-24
 
 - The r2 review of S-mnative-012 found one minor the r1 cure left standing; this round cures it, and the entry below stays verbatim per the changelog's history law, corrected by this one.

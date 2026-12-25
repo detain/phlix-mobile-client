@@ -63,7 +63,20 @@
 // guessed), and turns excludeCredentials into a descriptor list carrying the
 // SAME law the assertion-side allowCredentials arm learned in S-native-14: an
 // all-undecodable list is a corrupt request -> refusal, not a silently
-// unconstrained ceremony.
+// unconstrained ceremony).
+//
+// S-mnative-029 (finding phlix-mobile-native-031): registration WITHOUT an
+// attestation object fails loudly. Apple's
+// ASAuthorizationPlatformPublicKeyCredentialRegistration.rawAttestationObject
+// is optional, and the old delegate read that optionality as "omit the key
+// and resolve anyway" — a completed-with-nil ceremony shipped a
+// structurally-valid, keyless credential JSON to the server's verify
+// endpoint, where the failure (if it lands at all) is a remote parse error
+// with no local trace. A ceremony that produced no attestation produced no
+// credential: the delegate now refuses with its OWN attestation_missing code
+// and returns before any resolve, and the response dictionary carries
+// attestationObject unconditionally — the optional-include shape that let the
+// keyless payload through is gone.
 import Foundation
 import React
 import AuthenticationServices
@@ -621,13 +634,23 @@ private class CeremonyDelegate: NSObject,
 
         if let reg = authorization.credential
             as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
-            let rawId = CeremonyDelegate.base64url(reg.credentialID)
-            var response: [String: Any] = [
-                "clientDataJSON": CeremonyDelegate.base64url(reg.rawClientDataJSON),
-            ]
-            if let attestation = reg.rawAttestationObject {
-                response["attestationObject"] = CeremonyDelegate.base64url(attestation)
+            // S-mnative-029 (finding phlix-mobile-native-031): nil attestation
+            // is a failed ceremony, not a payload missing one key. Refuse with
+            // the dedicated code and return — a structurally-valid keyless
+            // credential must never reach the server's verify endpoint.
+            guard let attestation = reg.rawAttestationObject else {
+                reject(
+                    "attestation_missing",
+                    "The passkey provider finished the ceremony without an attestation object; no credential was registered.",
+                    nil
+                )
+                return
             }
+            let rawId = CeremonyDelegate.base64url(reg.credentialID)
+            let response: [String: Any] = [
+                "clientDataJSON": CeremonyDelegate.base64url(reg.rawClientDataJSON),
+                "attestationObject": CeremonyDelegate.base64url(attestation),
+            ]
             let credential: [String: Any] = [
                 "id": rawId,
                 "rawId": rawId,
