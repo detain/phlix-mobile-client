@@ -931,8 +931,13 @@ const PlayerScreen: React.FC = () => {
   const updatePlaybackState = useSyncplayStore((state) => state.updatePlaybackState);
 
   // ── P3-S4: Sleep Timer state ─────────────────────────────────────────────
+  // S-mui-006 (finding phlix-mobile-ui-007): the screen no longer holds the
+  // 1 Hz countdown value — it destructures only the tick OBSERVABLE and the
+  // `running` arm flag (flips on arm/disarm, never per second). The badge
+  // below self-subscribes to the tick, so an armed countdown repaints the
+  // SleepTimerDisplay island, not this 2874-line tree.
   const [showSleepTimer, setShowSleepTimer] = useState(false);
-  const { remainingSeconds, startTimer, clearTimer } = useSleepTimer(() => {
+  const { tick: sleepTick, running: sleepArmed, startTimer, clearTimer } = useSleepTimer(() => {
     // Fire: pause playback when timer expires
     dispatchPlayerCommand(playerRef, 'pause');
     setIsPlaying(false);
@@ -2475,9 +2480,11 @@ const PlayerScreen: React.FC = () => {
                 </TouchableOpacity>
               )}
 
-              {/* P3-S4: Sleep Timer — badge when running, button to set/change */}
-              {remainingSeconds > 0 ? (
-                <SleepTimerDisplay onPress={() => setShowSleepTimer(true)} remainingSeconds={remainingSeconds} />
+              {/* P3-S4: Sleep Timer — badge when running, button to set/change.
+                  S-mui-006: the badge mounts on the ARMED flag and reads the
+                  countdown itself; the screen never sees the per-second value. */}
+              {sleepArmed ? (
+                <SleepTimerDisplay onPress={() => setShowSleepTimer(true)} tick={sleepTick} />
               ) : (
                 <TouchableOpacity
                   style={styles.syncPlayButton}

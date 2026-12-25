@@ -6,7 +6,7 @@
  */
 
 // src/components/player/SleepTimer.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Modal,
   View,
@@ -17,6 +17,7 @@ import {
 import { useSheetBottomPad } from '../ui/ModalSheet'; // MOB-11
 import CloseGlyph from '../ui/CloseGlyph'; // MW-103
 import { useAppActiveInterval } from '../../utils/useAppActiveInterval';
+import { createPlaybackTick, PlaybackTick } from './PlaybackTicker';
 import { pluralize } from '../../utils/formatters';
 
 const PRESET_MINUTES = [15, 30, 45, 60, 90, 120];
@@ -101,18 +102,35 @@ export const SleepTimerMenu: React.FC<SleepTimerProps> = ({
 };
 
 interface SleepTimerDisplayProps {
-  remainingSeconds: number;
+  /**
+   * S-mui-006 (finding phlix-mobile-ui-007): the countdown observable produced
+   * by `useSleepTimer` — the badge SUBSCRIBES to it instead of receiving the
+   * per-second number as a prop, so the 1 Hz repaint stays inside this tiny
+   * component and never re-renders PlayerScreen.
+   */
+  tick: PlaybackTick;
   onPress: () => void;
 }
 
 /**
  * Compact inline display of the running sleep-timer countdown.
- * Rendered in the player's top bar. Hidden when `remainingSeconds <= 0`.
+ * Rendered in the player's top bar. Hidden when the countdown reads <= 0.
+ *
+ * S-mui-006: self-subscribing — the 1 Hz state lives HERE (the acceptance
+ * form the finding names), mirroring the PlaybackTicker island idiom from
+ * S-ui-07. The screen publishes decrements into the shared tick and only
+ * re-renders on the arm/disarm flips.
  */
 export const SleepTimerDisplay: React.FC<SleepTimerDisplayProps> = ({
-  remainingSeconds,
+  tick,
   onPress,
 }) => {
+  const [remainingSeconds, setRemainingSeconds] = useState(tick.get());
+
+  // Re-read on notify rather than trusting the tick object to carry a value:
+  // same law as PlaybackTicker — the observable is the single source of truth.
+  useEffect(() => tick.subscribe(() => setRemainingSeconds(tick.get())), [tick]);
+
   if (remainingSeconds <= 0) return null;
 
   const mm = Math.floor(remainingSeconds / 60);
@@ -130,9 +148,29 @@ export const SleepTimerDisplay: React.FC<SleepTimerDisplayProps> = ({
   );
 };
 
+/** Public surface of `useSleepTimer`. */
+export interface SleepTimerApi {
+  /** The live countdown observable; `SleepTimerDisplay` self-subscribes. */
+  tick: PlaybackTick;
+  /** Armed flag — drives the screen's badge-vs-button choice (flips twice). */
+  running: boolean;
+  startTimer: (minutes: number) => void;
+  clearTimer: () => void;
+}
+
 /** Hook: manages sleep-timer countdown, calls `onFire` when it expires. */
-export const useSleepTimer = (onFire: () => void) => {
-  const [remainingSeconds, setRemainingSeconds] = useState(0);
+export const useSleepTimer = (onFire: () => void): SleepTimerApi => {
+  // S-mui-006 (finding phlix-mobile-ui-007): the countdown VALUE rides a
+  // PlaybackTick observable (the S-ui-07 island primitive) instead of React
+  // state in the calling screen's scope. The 1 Hz decrement below mutates the
+  // observable; only the mounted SleepTimerDisplay subscribes, so the
+  // 2874-line PlayerScreen tree stays quiet while the timer is armed. The
+  // screen keeps just `running` — a boolean that flips on ARM and DISARM.
+  const tickRef = useRef<PlaybackTick | null>(null);
+  if (!tickRef.current) {
+    tickRef.current = createPlaybackTick(0);
+  }
+  const tick = tickRef.current;
   // S-ui-41 (phlix-mobile-ui-072): the 1 Hz countdown runs on the shared
   // AppState-aware tick — backgrounding the app stops burning wake cycles on
   // a frozen countdown and foregrounding resumes it. `running` is the armed
@@ -142,52 +180,50 @@ export const useSleepTimer = (onFire: () => void) => {
   // Clear timer helper
   const clearTimer = () => {
     setRunning(false);
-    setRemainingSeconds(0);
+    tick.set(0);
   };
 
   const startTimer = (minutes: number) => {
     if (minutes <= 0) {
       // S-ui-09 (phlix-mobile-ui-012): a non-positive duration is a CANCEL,
-      // not an expiry. Disarming `running` (and resetting the countdown) in
-      // the same batch keeps the terminal transition guard below inert — so
-      // cancelling never dispatches the pause. The old arm called onFire()
-      // here, making the historic 'Cancel Timer' route (onSelect(0) →
-      // startTimer(0)) pause the media it had just unscheduled. Natural
-      // expiry fires ONLY from the transition effect below.
+      // not an expiry. Zeroing the observable from OUTSIDE the tick callback
+      // keeps the terminal transition guard below inert — so cancelling never
+      // dispatches the pause. The old arm called onFire() here, making the
+      // historic 'Cancel Timer' route (onSelect(0) → startTimer(0)) pause the
+      // media it had just unscheduled. Natural expiry fires ONLY from the
+      // zero-transition arm below.
       setRunning(false);
-      setRemainingSeconds(0);
+      tick.set(0);
       return;
     }
-    const total = minutes * 60;
-    setRemainingSeconds(total);
+    tick.set(minutes * 60);
     setRunning(true);
   };
 
-  // MW-015 (review mobile__crossfe): the tick stays a PURE decrement — React
-  // 19 StrictMode double-invokes updater functions in development, so side
-  // effects belong in the effect below, which commits once per transition.
+  // MW-015 (review mobile__crossfe), re-shaped by S-mui-006: the tick stays a
+  // PURE decrement — and now there is no React state updater at all for React
+  // 19 StrictMode to double-invoke; the write is a plain observable mutation.
+  // The terminal arm fires on the ZERO TRANSITION (`prev > 0 && next === 0`)
+  // exactly once: after the zero lands, `prev` reads 0 forever and the guard
+  // is inert, while an explicit cancel zeroed the observable from outside the
+  // callback, where the transition guard can never see it. `running` still
+  // gates the interval itself, and the fresh `onFire` closure rides
+  // useAppActiveInterval's latest-ref slot.
   useAppActiveInterval(
-    () => setRemainingSeconds((prev) => Math.max(0, prev - 1)),
+    () => {
+      const prev = tick.get();
+      const next = Math.max(0, prev - 1);
+      tick.set(next);
+      if (next === 0 && prev > 0) {
+        setRunning(false);
+        onFire();
+      }
+    },
     1000,
     running
   );
 
-  // Terminal arm (MW-015): watches the countdown's transition to zero and
-  // disarms + fires ONCE, after the commit. The `running` flag separates
-  // EXPIRY (the tick reached 0 while the countdown is still armed) from an
-  // explicit cancel (startTimer(0)/clearTimer have already disarmed it), so
-  // cancelling never fires the pause and an expiry never double-fires.
-  useEffect(() => {
-    if (remainingSeconds === 0 && running) {
-      setRunning(false);
-      onFire();
-    }
-    // Fresh `onFire` closes over the committing render; a mid-countdown
-    // identity change re-runs this effect and the `running` guard below keeps
-    // the re-run inert — only the expiry transition itself fires the pause.
-  }, [remainingSeconds, running, onFire]);
-
-  return { remainingSeconds, startTimer, clearTimer };
+  return { tick, running, startTimer, clearTimer };
 };
 
 const styles = StyleSheet.create({

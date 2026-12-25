@@ -134,7 +134,7 @@ jest.mock('react', () => {
   };
 });
 
-import { useSleepTimer, SleepTimerMenu } from '../SleepTimer';
+import { useSleepTimer, SleepTimerMenu, SleepTimerDisplay } from '../SleepTimer';
 
 type SleepApi = ReturnType<typeof useSleepTimer>;
 
@@ -204,10 +204,10 @@ describe('useSleepTimer — expiry fires the terminal pause exactly once', () =>
     const { api, refresh } = mountTimer(onFire);
 
     api.startTimer(1); // 60 s
-    expect(refresh().remainingSeconds).toBe(60);
+    expect(refresh().tick.get()).toBe(60);
 
     jest.advanceTimersByTime(60000); // the tick reaches 0 WHILE ARMED
-    refresh(); // the transition effect performs the terminal arm
+    refresh(); // the terminal arm disarms `running` at the zero transition
     expect(onFire).toHaveBeenCalledTimes(1);
 
     // The handle is disarmed at the fire: dead ticks and further renders
@@ -224,14 +224,14 @@ describe('useSleepTimer — cancel clears WITHOUT firing (phlix-mobile-ui-012)',
     const { api, refresh } = mountTimer(onFire);
 
     api.startTimer(30);
-    expect(refresh().remainingSeconds).toBe(1800);
+    expect(refresh().tick.get()).toBe(1800);
 
     api.startTimer(0); // cancel signal
     // RED AT PARENT: startTimer's `<= 0` arm called onFire() here, pausing
     // the media the user had just unscheduled.
     expect(onFire).not.toHaveBeenCalled();
 
-    expect(refresh().remainingSeconds).toBe(0);
+    expect(refresh().tick.get()).toBe(0);
     // The interval must be dead, not merely quiet: a full past-expiry walk
     // with renders between ticks must still not fire.
     jest.advanceTimersByTime(3600000);
@@ -244,11 +244,11 @@ describe('useSleepTimer — cancel clears WITHOUT firing (phlix-mobile-ui-012)',
     const { api, refresh } = mountTimer(onFire);
 
     api.startTimer(1);
-    expect(refresh().remainingSeconds).toBe(60);
+    expect(refresh().tick.get()).toBe(60);
 
     api.clearTimer();
     refresh();
-    expect(refresh().remainingSeconds).toBe(0);
+    expect(refresh().tick.get()).toBe(0);
 
     jest.advanceTimersByTime(60000);
     refresh();
@@ -262,11 +262,86 @@ describe('useSleepTimer — cancel clears WITHOUT firing (phlix-mobile-ui-012)',
     api.startTimer(1);
     api.clearTimer();
     api.startTimer(1);
-    expect(refresh().remainingSeconds).toBe(60);
+    expect(refresh().tick.get()).toBe(60);
 
     jest.advanceTimersByTime(60000);
     refresh();
     expect(onFire).toHaveBeenCalledTimes(1);
+  });
+});
+
+// S-mui-006 (finding phlix-mobile-ui-007) — the render-count pin. The 1 Hz
+// countdown used to be `remainingSeconds` React state in PlayerScreen's scope,
+// so every second re-rendered the whole 2874-line tree just to repaint a
+// 6-character badge. Now the value rides the PlaybackTick observable and only
+// SleepTimerDisplay subscribes. The law, behaviorally: while the timer is
+// ARMED, the countdown advances with ZERO screen-scope commits — the badge
+// repaints from its own subscription — and the screen commits only for the
+// two boolean flips (arm, expiry). Two controlled hosts stand in for the two
+// scopes; the island host commits whenever the observable moves, exactly as a
+// real subscriber-driven React commit would.
+describe('S-mui-006 — the armed countdown never re-renders the screen scope', () => {
+  it('30 badge repaints cost 0 screen commits; only arm + expiry flip the screen', () => {
+    const onFire = jest.fn();
+    const screen = new HookHost();
+    const badge = new HookHost();
+    mountedHost = screen; // afterEach unmounts the screen host
+
+    let api: SleepApi | null = null;
+    let screenCommits = 0;
+    const commitScreen = (): void => {
+      screenCommits += 1;
+      screen.render(() => {
+        const timer = useSleepTimer(onFire);
+        api = timer;
+        // The screen builds the badge ELEMENT (as JSX createElement does);
+        // the display FC itself runs on the island host — mount()'s island
+        // law in PlayerScreen.test.tsx, same separation.
+        return timer.running
+          ? ({ type: SleepTimerDisplay, props: { tick: timer.tick, onPress: () => undefined } } as El)
+          : null;
+      });
+    };
+    const commitBadge = (): void => {
+      const el = findEl(screen.tree, (e) => e.type === SleepTimerDisplay);
+      if (el) badge.render(() => (SleepTimerDisplay as unknown as (p: unknown) => unknown)(el.props));
+    };
+    const badgeLabel = (): string | null => {
+      const tree = badge.tree as El | null;
+      return tree && typeof tree.props.accessibilityLabel === 'string'
+        ? (tree.props.accessibilityLabel as string)
+        : null;
+    };
+
+    commitScreen(); // commit 1: idle — no badge in the tree
+    expect(findEl(screen.tree, (e) => e.type === SleepTimerDisplay)).toBeNull();
+
+    api!.startTimer(1); // 60 s
+    commitScreen(); // commit 2: the `running` flip mounts the badge
+    commitBadge(); // the display subscribes on its own commit
+    expect(screenCommits).toBe(2);
+    expect(badgeLabel()).toBe('Sleep timer: 1:00 remaining. Tap to change.');
+
+    // 30 seconds of countdown: the island repaints, the screen does not move.
+    for (let i = 0; i < 30; i++) {
+      jest.advanceTimersByTime(1000);
+      commitBadge();
+    }
+    expect(screenCommits).toBe(2); // THE PIN — RED AT PARENT: 30 more here
+    expect(badgeLabel()).toBe('Sleep timer: 0:30 remaining. Tap to change.');
+
+    // Walk to expiry: the terminal arm still fires the pause exactly once,
+    // and the ONLY further screen commit is the `running` flip back to false.
+    for (let i = 0; i < 30; i++) {
+      jest.advanceTimersByTime(1000);
+      commitBadge();
+    }
+    expect(onFire).toHaveBeenCalledTimes(1);
+    commitScreen(); // commit 3: disarmed — badge gone, 🌙 button returns
+    expect(screenCommits).toBe(3);
+    expect(findEl(screen.tree, (e) => e.type === SleepTimerDisplay)).toBeNull();
+
+    badge.unmount();
   });
 });
 

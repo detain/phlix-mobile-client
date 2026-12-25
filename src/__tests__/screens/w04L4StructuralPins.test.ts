@@ -59,44 +59,84 @@ describe('MW-014 — route params ride the global RootStackParamList', () => {
   });
 });
 
-describe('MW-015 — sleep-timer terminal arm lives outside the state updater', () => {
+describe('MW-015 + S-mui-006 — sleep-timer terminal arm and countdown ownership', () => {
   // S-ui-09 (phlix-mobile-ui-066): the FAKE-TIMER BEHAVIORAL law now lives in
   // src/components/player/__tests__/SleepTimer.test.tsx — cancel clears without
-  // firing, expiry fires once. These source pins stay as structural
-  // defense-in-depth (the regexes cannot see what behavior tests can), but any
-  // future question of "what does the timer DO" is answered by that file.
+  // firing, expiry fires once, and the S-mui-006 render-count pin proves the
+  // armed countdown costs the screen zero commits. These source pins stay as
+  // structural defense-in-depth (the regexes cannot see what behavior tests
+  // can), but any future question of "what does the timer DO" is answered by
+  // that file.
   //
-  // S-ui-41 (phlix-mobile-ui-072) rotated the region BELOW to the new shape:
-  // the hand-owned intervalRef became the shared AppState-aware tick
-  // (useAppActiveInterval) and the "still-armed handle" guard became a
-  // `running` flag (a handle cannot be read on a paused-but-armed hook). The
-  // MW-015 law those pins defend — pure decrement updater, terminal side
-  // effects live in the transition effect — is re-pinned on the new shape,
-  // not relaxed: the tick still only decrements, and EXPIRY vs CANCEL is
-  // still decided by the armed flag at the moment zero is reached.
+  // S-mui-006 (finding phlix-mobile-ui-007) rotated the countdown's OWNER:
+  // the per-second value left PlayerScreen's state entirely and rides the
+  // PlaybackTick observable (the S-ui-07 island primitive) that
+  // SleepTimerDisplay self-subscribes to. The MW-015 law those pins defend —
+  // a pure decrement, terminal side effects decided by the zero TRANSITION
+  // and never by work inside a state updater (React 19 StrictMode
+  // double-invokes updaters) — is re-pinned on the new shape, not relaxed:
+  // there is no countdown state updater left to pollute at all.
   const sleep = read('components', 'player', 'SleepTimer.tsx');
+  const player = read('screens', 'PlayerScreen.tsx');
 
-  // Slice out the shared hook's tick callback (from the arrow to the 1000 ms
-  // interval argument) — the region whose purity is the law.
-  const tick = sleep.match(/useAppActiveInterval\(\s*\(\) => ([\s\S]*?),\s*\n\s*1000,/);
+  // Slice out the shared hook's tick callback (the block between the arrow's
+  // braces and the 1000 ms interval argument) — the region whose purity is
+  // the law.
+  const tick = sleep.match(
+    /useAppActiveInterval\(\s*\(\) => \{([\s\S]*?)\n\s*\},\s*\n\s*1000,/
+  );
 
-  it('the tick is a PURE decrement updater', () => {
+  it('the tick is a PURE observable decrement', () => {
     expect(tick).not.toBeNull();
     expect(tick![1]).toContain('Math.max(0, prev - 1)');
+    expect(tick![1]).toContain('tick.set(next)');
   });
 
-  it('no clearTimer/onFire side effect survives inside the updater', () => {
-    expect(tick![1]).not.toContain('clearTimer');
-    expect(tick![1]).not.toContain('onFire');
+  it('the terminal arm is the zero transition, guarded so it fires once', () => {
+    // `prev > 0` is what separates EXPIRY (the countdown moved INTO zero)
+    // from the inert dead ticks after it, and from a cancel: the cancel
+    // paths zero the observable from OUTSIDE this callback, where the
+    // transition guard can never see them (ui-012 stays intact).
+    expect(tick![1]).toMatch(/if \(next === 0 && prev > 0\) \{/);
+    expect(tick![1]).toMatch(/setRunning\(false\);\s*\n\s*onFire\(\);/);
+    // MW-015's StrictMode law survives as the stronger shape: no countdown
+    // updater exists any more for the dev double-invoke to duplicate.
+    expect(sleep).not.toMatch(/setRemainingSeconds\(\(prev\)/);
   });
 
-  it('the terminal arm is a transition effect guarded by the still-armed flag', () => {
-    // The guard is what separates EXPIRY (fire) from explicit cancel
-    // (startTimer(0)/clearTimer have already disarmed `running`) — pinned by
-    // shape, mirroring the intervalRef law it replaces.
-    expect(sleep).toMatch(
-      /if \(remainingSeconds === 0 && running\)/
+  it('the cancel paths clear WITHOUT firing (no onFire call in either arm)', () => {
+    // Comments are stripped first: the S-ui-09 note in startTimer's arm
+    // narrates the historic bug in prose that names onFire — the law is
+    // about EXECUTABLE code, so the regexes read the arm without it.
+    const startArm = sleep.match(
+      /const startTimer = \(minutes: number\) => \{([\s\S]*?)\n {2}\};/
     );
-    expect(sleep).toMatch(/setRunning\(false\);\s*\n\s*onFire\(\);/);
+    expect(startArm).not.toBeNull();
+    const startBody = startArm![1].replace(/\/\/.*$/gm, '');
+    expect(startBody).toContain('tick.set(0)');
+    expect(startBody).not.toContain('onFire');
+    const clearArm = sleep.match(
+      /const clearTimer = \(\) => \{([\s\S]*?)\n {2}\};/
+    );
+    expect(clearArm).not.toBeNull();
+    const clearBody = clearArm![1].replace(/\/\/.*$/gm, '');
+    expect(clearBody).toContain('tick.set(0)');
+    expect(clearBody).not.toContain('onFire');
+  });
+
+  it('S-mui-006: the 1 Hz value lives in the display island, not PlayerScreen', () => {
+    // The screen destructures the observable + the armed flag — never the
+    // per-second number — and the badge self-subscribes.
+    expect(player).not.toMatch(/\bremainingSeconds\b/);
+    expect(player).toContain('const { tick: sleepTick, running: sleepArmed, startTimer, clearTimer } = useSleepTimer(');
+    expect(player).toContain('<SleepTimerDisplay onPress={() => setShowSleepTimer(true)} tick={sleepTick} />');
+    // The display owns the only countdown state left in the module, fed by
+    // its own subscription.
+    expect(sleep).toMatch(
+      /const \[remainingSeconds, setRemainingSeconds\] = useState\(tick\.get\(\)\);/
+    );
+    expect(sleep).toMatch(
+      /useEffect\(\(\) => tick\.subscribe\(\(\) => setRemainingSeconds\(tick\.get\(\)\)\), \[tick\]\);/
+    );
   });
 });
