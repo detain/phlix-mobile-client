@@ -7,6 +7,15 @@
 
 // src/__tests__/screens/playerGroupRails.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED. The
+// subscribe/unregister-by-identity legs are STRUCTURAL — handler identity
+// across a mount cycle is a wiring fact the repo's renderer-free doctrine
+// cannot drive (and the onGroupStateUpdate EFFECT is behaviorally pinned in
+// PlayerScreen.test.tsx's S441 group legs, which consume the same rail). The
+// queue/chat 'reaches a visible surface' legs are BEHAVIOR PROXIES for what
+// the overlay renders when the rails fire; their twin is owed S-mui-015 (the
+// boot-test step), which owns surfacing the rails through a real mount.
+//
 // MW-125 (review mobile__crossfe #2) — renderer-free source pins per the
 // playerWatchParty/SeekBar.test doctrine.
 //

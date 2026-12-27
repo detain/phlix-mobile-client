@@ -7,6 +7,14 @@
 
 // src/screens/__tests__/loginScreen.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED - the audit-M6
+// https-default law leg is STRUCTURAL (the security conduit line must stay;
+// a typed-address downgrade is not a render outcome); the honesty-copy legs
+// are BEHAVIOR PROXIES for text the screen prints - their twins are
+// loginScreen.submit.test.tsx (submit flow) and
+// loginScreen.authExpiry.gate.test.tsx (banner copy), which drive the real
+// screen.
+//
 // M-MOBILE-02 (review mobile__casualgamer #2, majors), fs-gate precedent:
 // androidPermissions.gate.test.ts. The scheme-less → https default is
 // DELIBERATE law (audit M6: a missed prefix must never silently downgrade a

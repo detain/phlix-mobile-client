@@ -5,6 +5,12 @@
  * @license   MIT
  */
 
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. Declared/registered/entry-card/self-guard/doc parity is the
+// wiring SHAPE of the admin slice — the same silent-no-op class the
+// registration gate fights; no renderer can see a route that was never
+// mounted. Not a behavior proxy.
+
 // src/navigation/__tests__/adminParitySlice.gate.test.ts
 //
 // S-mobile-once-37b — the ADMIN PARITY SLICE wiring pin (part 2 of the split

@@ -5,6 +5,12 @@
  * @license   MIT
  */
 
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. The laws are SET EQUALITIES across the linking table, the
+// param-list declarations and the navigator registrations (plus a scanned
+// Settings call-site set); a silent no-op route is invisible to any element
+// tree, so no renderer test can express them. Not a behavior proxy.
+
 // src/navigation/__tests__/registeredRoutesGuard.test.ts
 //
 // S-mobile-once-01 (phlix-mobile-once-001 critical + phlix-mobile-once-059 low).

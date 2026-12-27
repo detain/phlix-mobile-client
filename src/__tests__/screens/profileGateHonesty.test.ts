@@ -1,3 +1,9 @@
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL BY PARSER -
+// the finding's own cure shape (the mobile-ui-018 'rewrite as parser
+// assertions' path): asserts against user-visible literals extracted from
+// the TypeScript AST, not raw-source regexes, so a comment or identifier
+// can neither satisfy nor trip a pin.
+
 import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';

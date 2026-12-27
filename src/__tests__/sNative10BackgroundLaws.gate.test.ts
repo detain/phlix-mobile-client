@@ -7,6 +7,12 @@
 
 // src/__tests__/sNative10BackgroundLaws.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-native-10 (finding phlix-mobile-native-006/-007/-008/-034, iOS
 // PhlixDownloader.swift + AppDelegate.swift): the files are UNTESTED-in-CI —
 // no device/simulator build runs here and the JS suites mock the native

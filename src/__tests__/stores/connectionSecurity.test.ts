@@ -7,6 +7,11 @@
 
 // src/__tests__/stores/connectionSecurity.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-51 (review mobile__secnet m3): cleartext lanes were reachable and
 // silent. The store is the single predicate + per-lane ledger; the seams
 // REPORT and one banner listens. These tests pin the predicate, the write

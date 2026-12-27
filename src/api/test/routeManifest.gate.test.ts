@@ -1,3 +1,8 @@
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+
 /**
  * routeManifest.gate.test — S280 client route gate (phlix-mobile-client).
  *

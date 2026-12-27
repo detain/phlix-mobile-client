@@ -7,6 +7,12 @@
 
 // src/__tests__/androidPlayerLifecycle.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // Review Minor 1 (2026-11-03 adversarial review of fdc82f4..201a39d), pinned
 // repo-style (source-shape gate, like the S407 bridge pins): the native
 // player's LifecycleEventListener holds a reference to the view, so the

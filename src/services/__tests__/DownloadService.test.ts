@@ -6,6 +6,11 @@
  */
 
 // src/services/__tests__/DownloadService.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+
 import fs from 'fs';
 import path from 'path';
 import AsyncStorage from '@react-native-async-storage/async-storage';

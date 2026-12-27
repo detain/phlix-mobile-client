@@ -7,6 +7,11 @@
 
 // src/__tests__/utils/haptics.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-40 (review mobile__gameux m6): zero haptic feedback app-wide.
 // The wrapper must fire on Android, be an honest no-op on iOS (the venue
 // law: no new native pod against the W-min57 pinned Podfile.lock), never

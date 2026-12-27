@@ -7,6 +7,11 @@
 
 // src/screens/__tests__/PlayerScreen.test.tsx
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // Screen-level test for the PlayerScreen G3 quality wiring (menu-gating,
 // `defaultQuality` seed/apply, and — most importantly — the finding-1
 // position-preservation fix: a mid-play quality swap must resume from the LIVE

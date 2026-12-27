@@ -7,6 +7,11 @@
 
 // src/__tests__/noRemotePlaceholder.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+//
 // M-MOBILE-42 (review mobile__crossfe) — SOURCE-SCAN LAW (precedent:
 // NativeAudioSelectionBoundary.test.ts greps production files the same way,
 // because runtime render tests cannot prove the ABSENCE of a URL): no file

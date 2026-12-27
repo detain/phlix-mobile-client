@@ -7,6 +7,12 @@
 
 // src/__tests__/sNative14WebAuthnLaws.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-native-14 round-1 MAJOR (verdict reviews/exec/issues/S-native-14-r1.md):
 // the landing delivered the three iOS ceremony-lifetime laws but minted no CI
 // teeth — nothing in the jest suite reads PhlixWebAuthn.swift (the JS suites

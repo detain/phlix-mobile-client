@@ -7,6 +7,14 @@
 
 // src/__tests__/screens/mw025HubIdentity.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: BEHAVIOR PROXY —
+// behavioral twin EXISTS: src/screens/__tests__/SettingsScreen.test.tsx
+// ('hub sign-out: signed-in card shows the display name…' leg) drives the
+// real screen and proves the identity row prints the display name, not the
+// raw UUID. These source legs stay as the anti-rot conduit law per the
+// finding's honest-gate budget: a revert that re-prints account.id is
+// convicted here even before the behavioral suite's mock tree could.
+//
 // MW-025 (review mobile__casualgamer #4) — source-level pins (house idiom:
 // wmin61UiPins.test.ts): the hub signed-in row must show the friendly
 // identity when the hub carries one, and a plain label when it does not —

@@ -7,6 +7,12 @@
 
 // src/__tests__/sMnative003SchemeGate.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-mnative-003 (finding mobile-native-003): the iOS downloader must gate the
 // URL SCHEME, not just its parsability. Android refuses a non-http(s) URL on
 // the caller thread BEFORE anything is scheduled (OkHttp's toHttpUrlOrNull

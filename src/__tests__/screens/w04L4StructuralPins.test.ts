@@ -7,6 +7,18 @@
 
 // src/__tests__/screens/w04L4StructuralPins.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate, with the SleepTimer block TRIMMED per its own cure-path.
+// MW-014's legs pin TypeScript type-shape (a RouteProp annotation is a
+// compile-time fact no element tree can carry); the MW-015/S-mui-006 block
+// keeps only the legs a regex can see and a render cannot (WHERE the tick
+// decision lives, WHO owns the countdown state, the guard SHAPE). The
+// 'cancel paths clear WITHOUT firing' leg is DELETED: it asserted only
+// WHAT THE TIMER DOES, and src/components/player/__tests__/SleepTimer.test.tsx
+// (S-ui-09) is the named behavioral twin that owns that law for real
+// ('startTimer(0) … disarms and fires nothing'; 'clearTimer … stops the
+// countdown silently').
+//
 // Source-read pins (wmin61UiPins.test.ts precedent) for the two MW-lane items
 // whose law is STRUCTURAL — no @testing-library/renderHook infra exists in
 // this repo (and inventing it for one pin would mean a dependency this wave
@@ -86,6 +98,14 @@ describe('MW-015 + S-mui-006 — sleep-timer terminal arm and countdown ownershi
     /useAppActiveInterval\(\s*\(\) => \{([\s\S]*?)\n\s*\},\s*\n\s*1000,/
   );
 
+  // [S-mui-016 trim] The leg this block used to carry — 'the cancel paths
+  // clear WITHOUT firing (no onFire call in either arm)' — is DELETED: it
+  // was a pure behavior proxy, and src/components/player/__tests__/
+  // SleepTimer.test.tsx (S-ui-09) tests both cancel arms for real
+  // ('startTimer(0) … disarms and fires nothing'; 'clearTimer … stops the
+  // countdown silently'). Per this header's own cure-path, the structural
+  // legs below stay (they pin WHERE the decision lives — invisible to any
+  // behavior test), the WHAT-IT-DOES leg goes to its twin.
   it('the tick is a PURE observable decrement', () => {
     expect(tick).not.toBeNull();
     expect(tick![1]).toContain('Math.max(0, prev - 1)');
@@ -102,26 +122,6 @@ describe('MW-015 + S-mui-006 — sleep-timer terminal arm and countdown ownershi
     // MW-015's StrictMode law survives as the stronger shape: no countdown
     // updater exists any more for the dev double-invoke to duplicate.
     expect(sleep).not.toMatch(/setRemainingSeconds\(\(prev\)/);
-  });
-
-  it('the cancel paths clear WITHOUT firing (no onFire call in either arm)', () => {
-    // Comments are stripped first: the S-ui-09 note in startTimer's arm
-    // narrates the historic bug in prose that names onFire — the law is
-    // about EXECUTABLE code, so the regexes read the arm without it.
-    const startArm = sleep.match(
-      /const startTimer = \(minutes: number\) => \{([\s\S]*?)\n {2}\};/
-    );
-    expect(startArm).not.toBeNull();
-    const startBody = startArm![1].replace(/\/\/.*$/gm, '');
-    expect(startBody).toContain('tick.set(0)');
-    expect(startBody).not.toContain('onFire');
-    const clearArm = sleep.match(
-      /const clearTimer = \(\) => \{([\s\S]*?)\n {2}\};/
-    );
-    expect(clearArm).not.toBeNull();
-    const clearBody = clearArm![1].replace(/\/\/.*$/gm, '');
-    expect(clearBody).toContain('tick.set(0)');
-    expect(clearBody).not.toContain('onFire');
   });
 
   it('S-mui-006: the 1 Hz value lives in the display island, not PlayerScreen', () => {

@@ -7,6 +7,12 @@
 
 // src/screens/__tests__/photoViewer.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Decode/window prop census (resizeMethod, windowSize,
+// initialNumToRender, getItemLayout): these are mount-and-decode contracts
+// with no observable runtime in jest - no layout engine exists to see a
+// bitmap budget. The prop is the law. Not a behavior proxy.
+//
 // MOB-S5 (fix-plan MOB-6, Major) — the M-MOBILE-75 downscale law reaches the
 // full-screen photo pager. fs-gate precedent: loginScreen.gate.test.ts.
 //

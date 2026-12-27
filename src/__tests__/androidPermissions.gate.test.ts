@@ -6,6 +6,11 @@
  */
 
 // src/__tests__/androidPermissions.gate.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+
 /**
  * fs-gate precedent: versionSync.test.ts / routeManifest.gate.test.ts /
  * linking.test.ts (manifest reads). Review mobile__crossfe M3: at targetSdk

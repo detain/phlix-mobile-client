@@ -7,6 +7,16 @@
 
 // src/__tests__/screens/playerWatchParty.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED. The MW-107 inset
+// legs are STRUCTURAL layout-conduit pins — jest has no layout engine, so
+// which inset feeds which padding is invisible to any render tree. The MW-117
+// pill-gate leg is a BEHAVIOR PROXY (the pill must stay visible while chrome
+// fades — observable in a mount), twin owed S-mui-015; its MediaDetail
+// 'Watch with friends' row half ALREADY HAS the behavioral twin:
+// src/screens/__tests__/MediaDetailScreen.test.tsx boots the screen and
+// asserts the row's presence/absence per media type, so the source leg here
+// is retained only as the anti-fork conduit law.
+//
 // MW-107 (review mobile__gameux #7, Info) + MW-117 (review mobile__gameux #2,
 // Major) — renderer-free source pins per the SeekBar.test doctrine.
 //

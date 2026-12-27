@@ -6,6 +6,11 @@
  */
 
 // src/__tests__/iosInfoPlist.gate.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+
 /**
  * fs-gate precedent: androidPermissions.gate.test.ts / versionSync.test.ts.
  * Review mobile__casualgamer #3 (MAJORS): iOS 14+ gates LOCAL-NETWORK access

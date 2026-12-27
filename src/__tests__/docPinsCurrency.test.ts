@@ -6,6 +6,11 @@
  */
 
 // src/__tests__/docPinsCurrency.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+
 /**
  * Doc-pin currency gate (S-mobile-once-18, finding phlix-mobile-once-013).
  *

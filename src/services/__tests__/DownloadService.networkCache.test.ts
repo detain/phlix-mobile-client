@@ -6,6 +6,11 @@
  */
 
 // src/services/__tests__/DownloadService.networkCache.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+
 // S-mnative-032 (finding mobile-native-034): the queue pump used to await a
 // fresh NetInfo.fetch() on EVERY iteration — a needless bridge round-trip per
 // start, and an async boundary where a concurrent cancel/start could slip

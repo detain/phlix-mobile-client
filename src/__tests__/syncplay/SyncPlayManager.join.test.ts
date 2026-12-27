@@ -7,6 +7,11 @@
 
 // src/__tests__/syncplay/SyncPlayManager.join.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // S441 (finish-S293) — the REST join leg of the SyncPlay protocol boundary.
 // The wire speaks MILLISECONDS; `joinRoom()`'s `currentState` is consumed as
 // app-internal SECONDS. These fixtures are 1000×-sensitive in BOTH directions:

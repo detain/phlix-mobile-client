@@ -7,6 +7,13 @@
 
 // src/__tests__/screens/safeAreaEdges.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. Which edges a screen opts into (STACK_EDGES vs the top-only
+// default, and the double-pad ban) is a wiring fact of the render tree, not
+// observable behavior: jest ships no layout engine, so no HookHost test can
+// see whether the gesture strip is padded — only which constant the screen
+// passes. Not a behavior proxy; nothing to migrate.
+//
 // MW-105 (review mobile__gameux #6): root-stack screens render WITHOUT the
 // tab bar, and M-MOBILE-36 only grew the TAB BAR for the home indicator —
 // so a stack screen that keeps the SafeContainer top-only default parks its

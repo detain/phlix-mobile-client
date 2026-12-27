@@ -7,6 +7,11 @@
 
 // src/__tests__/syncplay/wireUnits.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-27 (review mobile__exploiter m2): host-sent seek positions were
 // finite-checked but never BOUNDED — `1e303` passed the old gate and met the
 // native player raw (iOS CMTime stall, Android Long saturation).

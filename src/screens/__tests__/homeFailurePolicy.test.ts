@@ -7,6 +7,12 @@
 
 // src/screens/__tests__/homeFailurePolicy.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED - the policy
+// describes are pure-function behavioral unit tests (not source pins); the
+// tail pair-law leg is a STRUCTURAL conduit pin keeping HomeScreen wired to
+// the policy (a bare swallow re-formed in the screen is invisible to the
+// pure suite).
+//
 // M-MOBILE-02 (review mobile__casualgamer #2, majors): the pure blackout
 // decision behind Home's connection-error state. No renderer — the screen
 // mounts `ErrorView` when this says blackout (pair law: the source pins at

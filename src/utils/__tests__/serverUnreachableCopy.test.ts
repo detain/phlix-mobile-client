@@ -7,6 +7,11 @@
 
 // src/utils/__tests__/serverUnreachableCopy.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // MOB-35: the "can't reach your server" stem is single-sourced. Both lanes
 // must start with the exact shared stem and keep their own, distinct remedy
 // tail (transport lane: full address; Home blackout: sign out → sign in).

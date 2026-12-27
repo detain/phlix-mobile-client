@@ -7,6 +7,14 @@
 
 // src/__tests__/screens/a11yAnnounceAndHeaderPins.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. The law is the PRESENCE OF AN ATTRIBUTE (live region, header
+// role) plus a two-sided count equality that makes the census anti-rot: a
+// renderer would have to exist to read props off a tree, and this repo ships
+// none — but even with one, an attribute's absence-from-count is exactly the
+// thing only a source scan can convict (the decorative-glyph lesson). Not a
+// behavior proxy: no gesture, layout or announcement audio is claimed.
+//
 // Source-read pins (w04L4StructuralPins.test.ts / wmin61UiPins.test.ts
 // precedent) for the S-ui-16 a11y sweep [phlix-mobile-ui-018, -053]:
 //

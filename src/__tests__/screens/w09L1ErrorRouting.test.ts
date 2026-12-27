@@ -7,6 +7,14 @@
 
 // src/__tests__/screens/w09L1ErrorRouting.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate (conduit law). The law is WHICH DOOR the text travels through;
+// the behavior behind each door is already pinned where the door lives
+// (client.test.ts, CastScreen.test.tsx, DownloadService.failureCopy.test.ts
+// — named below). Routing a raw err.message is invisible to a renderer that
+// mocks the door away, so this file holds only the conduit. Not a behavior
+// proxy.
+//
 // Source-read pins (w04L4StructuralPins.test.ts precedent) for the two
 // error-copy items whose law is about WHICH door the text travels through.
 // The behavior behind the door is already pinned where the door lives

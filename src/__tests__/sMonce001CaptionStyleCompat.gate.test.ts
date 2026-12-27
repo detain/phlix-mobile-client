@@ -7,6 +7,12 @@
 
 // src/__tests__/sMonce001CaptionStyleCompat.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-monce-001 (finding mobile-once-001): the M14 rename (com.google.android.
 // exoplayer -> androidx.media3) moved the imports but left the subtitle
 // styling arm on the archived v2 shape — SubtitleView.Style() and its

@@ -7,6 +7,12 @@
 
 // src/__tests__/sMnative008PipExit.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-mnative-008 (finding mobile-native-008): Android's
 // onPictureInPictureModeChanged fires its FALSE edge on BOTH ways out of the
 // floating window, and the pre-cure MainActivity treated every false edge as

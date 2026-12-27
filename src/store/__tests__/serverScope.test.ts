@@ -7,6 +7,11 @@
 
 // src/store/__tests__/serverScope.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-18 (review mobile__gameux M-G): the cascade itself. When the hub
 // active-server identity moves, EVERY piece of state addressed by the old
 // server must vanish in the same frame: cached rows (they must never render

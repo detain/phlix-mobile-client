@@ -26,6 +26,12 @@
 // — see w04L4StructuralPins comment); every key inside it belongs to a
 // list this file already checks.
 
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. The law is the declared-vs-registered SET EQUALITY of each
+// navigator; no renderer-side test can see a param-list key that has no
+// <X.Screen>, because the tap it convicts is a silent no-op at runtime —
+// invisible to any element tree. Not a behavior proxy; nothing to migrate.
+
 import fs from 'fs';
 import path from 'path';
 

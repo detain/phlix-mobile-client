@@ -4,6 +4,14 @@
  * @copyright 2026 Joe Huss <detain@interserver.net>
  * @license   MIT
  */
+// Gate category [S-mui-016 / finding mobile-ui-018]: BEHAVIOR PROXY -
+// press-to-handler wiring (card press + rail play button route through the
+// resume door with a position_ticks-derived start). Observable through the
+// S-mui-017 stable nav spy; the behavioral twin is owed S-mui-015 (boot
+// tests). Retained as the anti-rot conduit law until that twin lands: the
+// deletion of behavior-duplicating pins follows S-mui-001/015 per the
+// shared-resource note.
+
 
 // MOB-1 pin: both Continue Watching entry points (card press and the play
 // button) must route through the resume handler, never a bare restart.

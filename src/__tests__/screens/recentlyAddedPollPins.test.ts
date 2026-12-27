@@ -7,6 +7,15 @@
 
 // src/__tests__/screens/recentlyAddedPollPins.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate (conduit law), as this file's own header already adjudicates:
+// the behavioral high-water law rides src/services/__tests__/
+// NotificationService.test.ts, and what these pins hold is the WIRING —
+// which seam the interval rides, which gate enables it, which contract the
+// screen may depend on — the part HomeScreen's full navigation/auth harness
+// makes unrenderable by deliberate repo doctrine. The docs leg is a
+// documentation census, not a behavior proxy.
+//
 // S-mobile-once-56 (finding phlix-mobile-once-057): source-read pins
 // (w04L4StructuralPins.test.ts precedent) for the WIRING half of the interim
 // push substitute. The behavioral law (high-water announce) is unit-tested

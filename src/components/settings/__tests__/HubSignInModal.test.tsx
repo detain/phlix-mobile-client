@@ -7,6 +7,11 @@
 
 // src/components/settings/__tests__/HubSignInModal.test.tsx
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // S-mui-024 (finding mobile-ui-031): the hub sign-in form left
 // SettingsScreen's render scope for this component, so the behavioral suite
 // that pinned it (S-ui-11's hub block in SettingsScreen.test.tsx — empty-

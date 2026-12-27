@@ -7,6 +7,14 @@
 
 // src/__tests__/screens/w12L10TouchTargets.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. This repo ships no layout renderer: the 44pt floor is
+// arithmetic over the style the control renders with (ink + slop), and a
+// HookHost tree carries no pixels — the attribute/name half is likewise a
+// prop census. Not a behavior proxy: no gesture outcome is claimed. The
+// geometry that IS computable without layout lives in the pure seams the
+// sibling chipsTouchTargets.test.ts pins directly.
+//
 // MW-102 (review mobile__gameux Major-adjacent): destructive and mode
 // controls BELOW the 44pt platform floor. Honest fs source-read pins
 // (precedent: keyboardAndSkeleton suite) — this repo ships no layout

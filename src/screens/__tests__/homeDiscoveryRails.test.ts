@@ -7,6 +7,13 @@
 
 // src/screens/__tests__/homeDiscoveryRails.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED - the sign-in
+// gate, swallow-to-empty hide and blackout-exemption legs are fan-out
+// WIRING conduit laws (HomeScreen's full navigation/auth harness is
+// deliberately not built in this repo - the header adjudicates the venue);
+// the render-door and press-semantics legs are BEHAVIOR PROXIES whose twin
+// is owed S-mui-015.
+//
 // S-mobile-once-36b (finding phlix-mobile-once-036, priority 2 — test half).
 //
 // Part-1 (S-mobile-once-36 @8d58457) wired the Next Up / Most Watched home

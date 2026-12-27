@@ -7,6 +7,11 @@
 
 // src/__tests__/versionSync.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+//
 // Version-stamping sync gate (reviews M-MOBILE-15 / M-MOBILE-25), extended by
 // the monotonic version-identity law for sideload upgrades
 // (phlix-mobile-once-022 / phlix-mobile-once-049, step S-mobile-once-27).

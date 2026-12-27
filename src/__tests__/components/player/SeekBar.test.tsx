@@ -7,6 +7,11 @@
 
 // src/__tests__/components/player/SeekBar.test.tsx
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-13 (review mobile__gameux): the seek bar was decorative UI over a
 // real control surface — `onSeek` was destructured as `_onSeek` and the bar
 // carried no responders, so dragging did NOTHING. These tests pin the cure:

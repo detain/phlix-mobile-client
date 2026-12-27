@@ -7,6 +7,11 @@
 
 // src/screens/__tests__/AdminLibrariesScreen.quarantineProse.test.tsx
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // S-mui-031 (phlix-mobile-ui-040): the failed-scan badge used to print
 // `job.error_message` — raw server-sourced prose — straight into a <Text>.
 // A malicious or buggy server could push URLs, control/zero-width junk, or

@@ -6,6 +6,11 @@
  */
 
 // src/api/__tests__/effectiveBase.consumers.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+
 // S-data-23b (findings phlix-mobile-data-009/027, part 2/2 of the split DD
 // step) — the CONSUMER proofs. effectiveBase.test.ts pins the seam itself
 // (the three resolution arms at the interceptor doors); this file holds the

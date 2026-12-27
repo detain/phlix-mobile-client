@@ -7,6 +7,12 @@
 
 // src/__tests__/sMnative012SubtitleLiveSelection.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-mnative-012 (finding mobile-native-012): the Android subtitle switch must
 // select/override the text track on the LIVE player — no setMediaItem+prepare
 // cycle, no drop-out/buffering flash, no extra pause/play frames — while the

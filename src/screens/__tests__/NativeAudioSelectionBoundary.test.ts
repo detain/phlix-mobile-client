@@ -7,6 +7,14 @@
 
 // src/screens/__tests__/NativeAudioSelectionBoundary.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Bridge-surface census over the real Swift/Kotlin managers +
+// the declared === live-on-bridges union pending roster equality: no JS
+// renderer can execute a native arm, and the two-sided fail-fast (a dropped
+// arm vs a faked JS application) is exactly what a mock tree cannot convict.
+// The applied behavior rides PlayerScreen.test.tsx's rails legs (named
+// in-file).
+//
 // S407 BRIDGE BOUNDARY GATE (the honest half of the audio track picker),
 // re-anchored by S-mobile-once-10b (finding mobile-once-010) to the LIVE
 // GRADUATION law: S-mobile-once-10 staged `setAudioTrack` as a PROVISIONED

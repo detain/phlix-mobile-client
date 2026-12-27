@@ -7,6 +7,12 @@
 
 // src/__tests__/screens/adminRowA11yCensus.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. The attribute IS the law (label presence, role declaration,
+// per-file count equality) and the row renderers are module-private
+// closures driven by store state; no gesture or layout claim is made, so
+// there is no behavioral twin to owe. Not a behavior proxy.
+//
 // Source census for phlix-mobile-ui-058 (phlix-mobile-client__ui::S-mui-043),
 // the admin row-action accessibility-label step. Sibling law:
 // decorativeGlyphSourcePins.test.ts / a11yAnnounceAndHeaderPins.test.ts —

@@ -7,6 +7,11 @@
 
 // src/__tests__/utils/i18nFoundation.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+//
 // S-ui-04: the i18n foundation — one keyed catalog (src/i18n/lang/en.json),
 // one resolver (src/i18n t), a grow-only pinned-file list, and a checker
 // (scripts/check-i18n-catalogs.mjs) enforcing the console client's catalog

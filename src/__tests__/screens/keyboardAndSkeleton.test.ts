@@ -7,6 +7,18 @@
 
 // src/__tests__/screens/keyboardAndSkeleton.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate, with one named exception. The keyboard-avoidance and
+// input-returns laws (which component wraps the sheet, which prop the scroll
+// carries) are single-source conduit facts: the repo's renderer-free doctrine
+// cannot type into a field, so only the source proves the sheet is the one
+// shared component rather than a hand-rolled twin. The skeleton-mount legs
+// are BEHAVIOR PROXIES for the cold-load render — their twins are the boot
+// suites: sequencedLoaders.test.tsx (the loader seam) and, per screen,
+// LoginScreen's submit suite (loginScreen.submit.test.tsx) plus the
+// second-tier boot tests owed S-mui-015. The pins stay as the anti-fork
+// conduit law (a re-inlined sheet reddens here even if behavior holds).
+//
 // M-MOBILE-47 (review mobile__gameux m13) + M-MOBILE-43 (m9), renderer-free
 // source pins per the SeekBar.test doctrine:
 //

@@ -1,3 +1,8 @@
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. The KeyboardAvoidingView behavior prop is a platform-wiring
+// shape (iOS pads, Android defers to adjustResize); jest has no keyboard to
+// raise, so the prop IS the law. Not a behavior proxy.
+
 import { readFileSync } from 'fs';
 import { join } from 'path';
 

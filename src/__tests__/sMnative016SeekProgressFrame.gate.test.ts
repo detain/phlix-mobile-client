@@ -7,6 +7,12 @@
 
 // src/__tests__/sMnative016SeekProgressFrame.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-mnative-016 (finding mobile-native-016): programmatic seeks posted NO
 // position frame. Android's user-seek law (S-native-05: seekTo() emits one
 // progress event per seek so a scrub while paused — when the 1 Hz tick is

@@ -6,6 +6,11 @@
  */
 
 // src/__tests__/workflowInstalls.gate.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Config/manifest/version equivalence pin against a data file
+// that IS the source of truth; no runtime render expresses the equality.
+// Not a behavior proxy.
+
 /**
  * fs-gate precedent: androidPermissions / iosInfoPlist / androidReleaseNotes.
  * Review mobile__devops MAJ-2 (MAJORS): package-lock.json is tracked

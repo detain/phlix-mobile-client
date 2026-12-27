@@ -7,6 +7,12 @@
 
 // src/screens/photos/__tests__/photoGridColumns.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate (conduit law). The seam-import and single-definition legs
+// forbid a fork back to a local constant - a re-forked screen still renders
+// correctly on a phone, so only the source can convict it. The column math
+// itself is pinned behaviorally in dimensionsPolicy.test.ts (pure seam).
+//
 // S-ui-42 (phlix-mobile-ui-071): the Photos album grid (was GRID_COLUMNS=2)
 // and the album thumb grid (was GRID_COLUMNS=3) froze their column count, so
 // tablets showed half-empty rows while SearchScreen already scaled through the

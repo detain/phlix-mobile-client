@@ -7,6 +7,12 @@
 
 // src/__tests__/iosDownloaderLaws.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT -
+// legitimate. Native bridge-surface census over the real Swift/Kotlin/Gradle
+// sources: no JS test renderer can execute or inspect a native arm, so the
+// parsed source IS the observable and the law is the shape of the bridge.
+// Not a behavior proxy.
+//
 // S-native-09 round-1 MAJOR (verdict reviews/exec/issues/S-native-09-r1.md):
 // the S-native-09 landing delivered the three downloader laws but minted no
 // CI teeth — no jest suite reads PhlixDownloader.swift, there is no Swift

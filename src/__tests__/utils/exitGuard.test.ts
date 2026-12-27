@@ -7,6 +7,14 @@
 
 // src/__tests__/utils/exitGuard.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict. The 'RootNavigator wiring'
+// describe is the one BEHAVIOR PROXY here: its behavioral twin is
+// src/navigation/__tests__/rootNavigatorSecurity.test.tsx (phlix-mobile-ui-067
+// drives hardwareBackPress add/remove + the parked-URL sweep on the real
+// hook host); the leg stays as the anti-fork conduit law.
+//
 // M-MOBILE-35 (review mobile__gameux m1): hardware back at a dead root used
 // to quit the app with zero signal. The guard's DECISION is a pure factory
 // (repo doctrine: no renderer in test deps) — these tests pin the three

@@ -7,6 +7,11 @@
 
 // src/__tests__/utils/dimensionsPolicy.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-39 (review mobile__gameux m5): `Dimensions.get('window')` at
 // module scope in six files plus a hardcoded numColumns — foldables/tablets/
 // landscape froze at whatever the import-time snapshot said. The cure is the

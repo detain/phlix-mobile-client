@@ -7,6 +7,20 @@
 
 // src/__tests__/screens/wmin61UiPins.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED, per-describe.
+// The a11y-attribute legs (S-ui-17 selected/checked announcements, the
+// placeholder-ink token census) are STRUCTURAL: the attribute IS the law and
+// no renderer exists to read it off a tree. The rendered-copy legs (M-MOBILE-41
+// gesture hints, the ToS honesty line, the queue-answer copy) are BEHAVIOR
+// PROXIES for copy the tree does render — their twins: longPressLaws.test.tsx
+// (WatchHistory hold-to-remove copy ships in the rendered tree),
+// loginScreen.submit.test.tsx (Login flow) and SettingsScreen.test.tsx /
+// HubSignInModal.test.tsx; where no twin exists yet the copy leg is a string
+// the screen prints and stays as defense-in-depth, named here per the budget
+// law. The clamp/seek and bridgeState legs are STRUCTURAL routing conduits —
+// the behavior behind them is pinned in PlayerScreen.test.tsx (S441 clamp
+// legs) and SyncPlayManager.join.test.ts.
+//
 // Source-level pins for the W-min61 UI cures (house idiom: the sibling
 // keyboardAndSkeleton.test.ts reads screen sources for exactly this class
 // of law — an affordance's presence is a string property of the render).

@@ -7,6 +7,12 @@
 
 // src/screens/__tests__/chipsTouchTargets.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED - the geometry
+// describes run the pure touchTargets seam (real behavior, not source
+// pins); the a11y halves are STRUCTURAL attribute censuses (button role,
+// selected state, combined label - the prop is the law; no layout engine
+// exists to measure the pill).
+//
 // Touch-target + spoken-state law for the chip rails (finding mobile-ui-024,
 // S-mui-021). Pre-cure, every chip in ProfileSelectScreen's rating picker and
 // MediaFilterControls' rating/sort pickers announced a bare glyph with no

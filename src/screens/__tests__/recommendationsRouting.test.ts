@@ -7,6 +7,14 @@
 
 // src/screens/__tests__/recommendationsRouting.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: BEHAVIOR PROXY -
+// Home's entry leg and the card press-to-MediaDetail routing are
+// observable-behavior laws (press -> navigate); navigation is now observable
+// through the S-mui-017 spy and the twin is owed S-mui-015 (which names
+// RecommendationCard). The negative legs (no straight-to-Player path, a
+// count-0 Home reddening the gate) are STRUCTURAL absence censuses that no
+// element tree can convict.
+//
 // S-mobile-once-15 (finding phlix-mobile-once-028) source-read pins
 // (homeContinueWatchingResume.test.ts idiom):
 //

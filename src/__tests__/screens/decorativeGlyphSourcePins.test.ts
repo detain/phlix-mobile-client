@@ -7,6 +7,15 @@
 
 // src/__tests__/screens/decorativeGlyphSourcePins.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. Attribute + count-equality census (a glyph's
+// accessibilityRole/hide-from-accessibility prop and the per-file equality
+// that stops the census rotting): the row renderers are module-private
+// closures, and even where callable, an attribute's ABSENT-FROM-COUNT is
+// exactly what no element-tree assertion can convict at scale. The
+// flexDirection leg is the documented no-layout-engine exception. Not a
+// behavior proxy.
+//
 // Source-structure pins for mobile-ui-054 (phlix-mobile-client__ui::S-mui-041),
 // the decorative-glyph step. Sibling law: w04L4StructuralPins.test.ts /
 // wmin61UiPins.test.ts / a11yAnnounceAndHeaderPins.test.ts — read the file,

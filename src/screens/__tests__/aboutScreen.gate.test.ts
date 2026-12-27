@@ -7,6 +7,12 @@
 
 // src/screens/__tests__/aboutScreen.gate.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED - the version
+// single-source ban and the docs-link table census are STRUCTURAL (a second
+// source of truth is invisible to a render tree); the phlix://about
+// resolution leg drives the PRODUCTION resolvePhlixUrl/getStateFromPath -
+// real behavior, not a source proxy.
+//
 // S-mobile-once-44 (phlix-mobile-once-044 [low]) gate — About screen honesty.
 //
 // The m01 registeredRoutesGuard already keeps the route triangle HONEST

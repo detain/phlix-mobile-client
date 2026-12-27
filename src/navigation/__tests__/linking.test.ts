@@ -5,6 +5,12 @@
  * @license   MIT
  */
 
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate where it reads source: the fs legs prove the OS manifests
+// register the scheme and that mapped leaves exist in the navigator tree
+// (no JS renderer can open AndroidManifest.xml or Info.plist). The resolver
+// legs are REAL behavior — they drive production getStateFromPath.
+
 // src/navigation/__tests__/linking.test.ts
 //
 // M-MOBILE-17 (review mobile__gameux M-F, part b): external entry. The

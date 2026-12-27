@@ -7,6 +7,11 @@
 
 // src/__tests__/utils/textScalePolicy.test.ts
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // M-MOBILE-45 (review mobile__gameux m11): sub-12 text existed in ten styles
 // and no font-scaling policy existed at all — OS large text blew past the
 // fixed chrome while normal users still read 10pt. Two laws: a FLOOR every

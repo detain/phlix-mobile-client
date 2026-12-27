@@ -7,6 +7,11 @@
 
 // src/__tests__/components/CloseGlyph.test.tsx
 //
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+//
 // MW-103 (review mobile__gameux #4 — the M-MOBILE-46 recipe applied to the
 // close family): every modal-dismiss control was a bare 20pt `✕` — no
 // accessible name on the unlabeled sites, touch region equal to the glyph.

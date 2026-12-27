@@ -5,6 +5,10 @@
  * @license   MIT
  */
 
+// Gate category [S-mui-016 / finding mobile-ui-018]: STRUCTURAL INVARIANT —
+// legitimate. The manifest/plist intent rows and the JS intake table are
+// OS-surface registration; jest cannot install an app. Not a behavior proxy.
+
 // src/navigation/__tests__/deepLinkIntents.gate.test.ts
 //
 // phlix-mobile-client__native::S-mnative-021 (review finding mobile-native-023):

@@ -6,6 +6,11 @@
  */
 
 // src/__tests__/hub/hubStore.test.ts
+// Gate category [S-mui-016 / finding mobile-ui-018]: the source-read legs in
+// this suite are STRUCTURAL conduit + absence-census pins (wiring and
+// attribute laws a mock tree cannot convict); the behavioral laws are driven
+// directly by the rest of the file.
+
 import {
   useHubStore,
   hubSessionAccessLapsed,
