@@ -37,6 +37,12 @@ interface SyncPlayOverlayProps {
  * leave arm additionally retracts departed typers from the rail itself.
  */
 function typingLineFor(typingIds: string[], members: { id: string; name: string }[]): string {
+  // S-mui-023 (mobile-ui-027): short-circuit BEFORE the Map alloc. The quiet
+  // room is the common case, and the id→name map used to be built on every
+  // call just to be discarded — the guard answers it with a constant.
+  if (typingIds.length === 0) {
+    return '';
+  }
   const names = new Map(members.map((m) => [m.id, m.name]));
   const present = typingIds
     .map((id) => names.get(id))

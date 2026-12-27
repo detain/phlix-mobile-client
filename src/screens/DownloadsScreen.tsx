@@ -6,7 +6,7 @@
  */
 
 // src/screens/DownloadsScreen.tsx
-import React, { useEffect, useCallback } from 'react';
+import React, { useEffect, useCallback, useMemo } from 'react';
 import { View, FlatList, StyleSheet, Text, TouchableOpacity, Alert } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,6 +18,30 @@ import { useDownloadStore, DownloadTask, DownloadStatus } from '../store/downloa
 import { formatFileSize } from '../utils/formatters';
 import { mediaTypeLabel } from '../utils/mediaType';
 import type { RootStackParamList } from '../types/navigation';
+
+// S-mui-023 (mobile-ui-028): the status→rank table used to be rebuilt INSIDE
+// the sort comparator — one fresh object literal per comparison. Its only
+// honest home is module scope, next to the comparator that reads it.
+const STATUS_ORDER: Record<DownloadStatus, number> = {
+  downloading: 0,
+  queued: 1,
+  paused: 2,
+  failed: 3,
+  completed: 4,
+  cancelled: 5,
+};
+
+const compareTasks = (a: DownloadTask, b: DownloadTask): number => {
+  const diff = STATUS_ORDER[a.status] - STATUS_ORDER[b.status];
+  if (diff !== 0) {
+    return diff;
+  }
+  return b.createdAt - a.createdAt;
+};
+
+// S-mui-023 (mobile-ui-028): a module-scope keyExtractor — an inline arrow
+// hands FlatList a brand-new function identity every render.
+const taskKey = (item: DownloadTask): string => item.id;
 
 function getStatusColor(status: DownloadStatus): string {
   switch (status) {
@@ -291,18 +315,15 @@ const DownloadsScreen: React.FC = () => {
     refreshStorageStats();
   }, [loadPersistedTasks, refreshStorageStats]);
 
-  const downloads = Object.values(tasks).sort((a, b) => {
-    const order: Record<DownloadStatus, number> = { downloading: 0, queued: 1, paused: 2, failed: 3, completed: 4, cancelled: 5 };
-    const diff = order[a.status] - order[b.status];
-    if (diff !== 0) {
-      return diff;
-    }
-    return b.createdAt - a.createdAt;
-  });
-
-  const activeDownloads = downloads.filter((t) => t.status === 'downloading' || t.status === 'queued');
-  const otherDownloads = downloads.filter((t) => t.status !== 'downloading' && t.status !== 'queued');
-  const sortedDownloads = [...activeDownloads, ...otherDownloads];
+  // S-mui-023 (mobile-ui-028): the sort used to run (and rebuild its order
+  // table) on every render, and the active/other partition beneath it was a
+  // no-op reshuffle — STATUS_ORDER already floats downloading+queued to the
+  // front, so [...active, ...other] === downloads. One useMemo over the
+  // store's tasks map; the redundant split is gone.
+  const downloads = useMemo(
+    () => Object.values(tasks).sort(compareTasks),
+    [tasks],
+  );
 
   const handlePause = useCallback((id: string) => downloadService.pauseDownload(id), []);
   const handleResume = useCallback((id: string) => downloadService.resumeDownload(id), []);
@@ -339,9 +360,9 @@ const DownloadsScreen: React.FC = () => {
   return (
     <SafeContainer edges={['top']}>
       <FlatList
-        data={sortedDownloads}
+        data={downloads}
         renderItem={renderItem}
-        keyExtractor={(item) => item.id}
+        keyExtractor={taskKey}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
           <>

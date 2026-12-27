@@ -52,6 +52,47 @@ type ViewToken = Parameters<
 
 const SLIDESHOW_DEFAULT_INTERVAL = 5;
 
+interface PhotoPageProps {
+  item: Photo;
+  width: number;
+  height: number;
+  onToggleInfo: () => void;
+}
+
+/**
+ * S-mui-023 (mobile-ui-029): one pager page is a pure function of
+ * (item, width, height, onToggleInfo). It used to be an inline arrow inside
+ * the screen body, so EVERY parent re-render (info toggle, counter, EXIF
+ * arrival) rebuilt the page elements of every mounted photo. React.memo
+ * short-circuits those: with a stable renderItem and stable toggle handler,
+ * only a genuinely new item (or a viewport resize) re-renders a page.
+ */
+const PhotoPage: React.FC<PhotoPageProps> = ({
+  item,
+  width,
+  height,
+  onToggleInfo,
+}) => (
+  <TouchableOpacity
+    activeOpacity={1}
+    style={[styles.page, { width, height }]}
+    onPress={onToggleInfo}
+  >
+    <Image
+      source={{ uri: item.full_url }}
+      style={[styles.image, { width, height }]}
+      resizeMode="contain"
+      // M-MOBILE-75 downscale law (fix-plan MOB-S5 / MOB-6): `full_url` is
+      // the ORIGINAL photo — a 24MP camera JPEG decodes to ~96MB of ARGB.
+      // Android's default resizeMethod ("auto") may full-decode it before
+      // scaling; "resize" decodes at the page's on-screen size instead.
+      resizeMethod="resize"
+    />
+  </TouchableOpacity>
+);
+
+const MemoPhotoPage = React.memo(PhotoPage);
+
 const PhotoViewerScreen: React.FC = () => {
   const route = useRoute<PhotoViewerRouteProp>();
   const navigation =
@@ -309,23 +350,16 @@ const PhotoViewerScreen: React.FC = () => {
     [width]
   );
 
-  const renderItem = ({ item }: { item: Photo }) => (
-    <TouchableOpacity
-      activeOpacity={1}
-      style={[styles.page, { width, height }]}
-      onPress={() => setShowInfo((v) => !v)}
-    >
-      <Image
-        source={{ uri: item.full_url }}
-        style={[styles.image, { width, height }]}
-        resizeMode="contain"
-        // M-MOBILE-75 downscale law (fix-plan MOB-S5 / MOB-6): `full_url` is
-        // the ORIGINAL photo — a 24MP camera JPEG decodes to ~96MB of ARGB.
-        // Android's default resizeMethod ("auto") may full-decode it before
-        // scaling; "resize" decodes at the page's on-screen size instead.
-        resizeMethod="resize"
-      />
-    </TouchableOpacity>
+  // S-mui-023 (mobile-ui-029): the toggle handler is stable (functional setState
+  // needs no closure state), so the memoized page below never sees a new prop
+  // identity from it.
+  const toggleInfo = useCallback(() => setShowInfo((v) => !v), []);
+
+  const renderItem = useCallback(
+    ({ item }: { item: Photo }) => (
+      <MemoPhotoPage item={item} width={width} height={height} onToggleInfo={toggleInfo} />
+    ),
+    [width, height, toggleInfo]
   );
 
   if (isLoading && photos.length === 0) {

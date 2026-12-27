@@ -6,7 +6,7 @@
  */
 
 // src/screens/MusicScreen.tsx
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   FlatList,
@@ -136,6 +136,18 @@ const MusicScreen: React.FC = () => {
 
   const handleArtistPress = (artist: Artist) => setSelectedArtist(artist);
 
+  // S-mui-023 (mobile-ui-030): the artist→albums filter used to run inside
+  // renderArtistsTab, so it re-scanned the whole album list on every keystroke
+  // of unrelated state (tracks paging, segment churn). Memoized on its real
+  // inputs; [] is the honest "no artist selected" value.
+  const artistAlbums = useMemo(
+    () =>
+      selectedArtist
+        ? albumsForArtist(albums, selectedArtist.name)
+        : [],
+    [albums, selectedArtist],
+  );
+
   const handleAlbumPress = (album: Album) =>
     navigation.navigate('MusicAlbum', { albumName: album.name });
 
@@ -196,7 +208,6 @@ const MusicScreen: React.FC = () => {
 
   const renderArtistsTab = () => {
     if (selectedArtist) {
-      const artistAlbums = albumsForArtist(albums, selectedArtist.name);
       return (
         <View style={styles.flex}>
           <TouchableOpacity
