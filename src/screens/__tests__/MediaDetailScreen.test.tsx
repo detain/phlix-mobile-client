@@ -264,6 +264,8 @@ jest.mock('../../services/DownloadService', () => ({
     getAllDownloads: jest.fn((): unknown[] => []),
     subscribe: jest.fn((): (() => void) => () => undefined),
     startDownload: jest.fn(async () => undefined),
+    // S-monce-025: the season "Download all" batch door.
+    enqueueBatch: jest.fn(async (): Promise<string[]> => []),
     deleteDownload: jest.fn(async () => undefined),
     retryDownload: jest.fn(),
   },
@@ -274,6 +276,7 @@ const mockDownloadService = (
       getAllDownloads: jest.Mock;
       subscribe: jest.Mock;
       startDownload: jest.Mock;
+      enqueueBatch: jest.Mock;
       deleteDownload: jest.Mock;
       retryDownload: jest.Mock;
     };
@@ -1390,5 +1393,86 @@ describe('MediaDetailScreen — series Play resolves an episode (S-monce-009)', 
       startPosition: 0,
     });
     expect(mockUserSeries.getNextUp).not.toHaveBeenCalled();
+  });
+});
+
+// S-monce-025 (finding mobile-once-026): the season "Download all" batch
+// door. The button rides the service's enqueueBatch with EVERY episode of
+// the selected season (not just the shown window) and the season name as
+// the batch label; the queue/dedupe laws themselves are pinned in
+// services/__tests__/DownloadService.batch.test.ts.
+describe('MediaDetailScreen — season "Download all" batch (S-monce-025)', () => {
+  const SERIES = {
+    id: 'tv-1',
+    type: 'series',
+    name: 'Ghost Series',
+    genres: [],
+    user_data: { favorite: false, rating: null, like_level: 0, watched: false },
+  };
+  const SEASON = {
+    id: 's1',
+    type: 'season',
+    name: 'Season 1',
+    parent_id: 'tv-1',
+    season_number: 1,
+    genres: [],
+  };
+  const EPISODES = [
+    { id: 'e1', type: 'episode', name: 'Ep One', parent_id: 's1', season_number: 1, episode_number: 1, genres: [] },
+    { id: 'e2', type: 'episode', name: 'Ep Two', parent_id: 's1', season_number: 1, episode_number: 2, genres: [] },
+    { id: 'e3', type: 'episode', name: 'Ep Three', parent_id: 's1', season_number: 1, episode_number: 3, genres: [] },
+  ];
+  const mockLibSeasons = (
+    jest.requireMock('../../api/LibraryManager') as {
+      __libraryManager: { getSeasons: jest.Mock; getEpisodes: jest.Mock };
+    }
+  ).__libraryManager;
+
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockRouteParams.itemId = 'tv-1';
+    mockMedia.item = { ...SERIES };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockDownloadService.enqueueBatch.mockReset().mockResolvedValue([]);
+    mockNavigation.navigate.mockClear();
+    mockLibSeasons.getSeasons.mockReset().mockResolvedValue([SEASON]);
+    mockLibSeasons.getEpisodes.mockReset().mockResolvedValue(EPISODES);
+  });
+
+  afterEach(() => {
+    mockRouteParams.itemId = 'm-1';
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  it('pressing "Download all" feeds every episode through the batch door, labelled with the season', async () => {
+    const { h } = await boot();
+    // The episode list rides a CHAINED effect (details → season selection →
+    // loadEpisodes), so one more settle+rerender is needed before the season
+    // section (and its batch door) paints.
+    await flush();
+    const tree = h.rerender();
+
+    const batch = findButton(tree, 'Download all episodes');
+    expect(batch).not.toBeNull();
+    expect(textOf(batch!.props.children)).toContain('Download all');
+
+    (batch!.props.onPress as () => void)();
+
+    expect(mockDownloadService.enqueueBatch).toHaveBeenCalledTimes(1);
+    const [items, opts] = mockDownloadService.enqueueBatch.mock.calls[0];
+    expect((items as Array<{ id: string }>).map((e) => e.id)).toEqual(['e1', 'e2', 'e3']);
+    expect(opts).toEqual({ batch: 'Season 1' });
+  });
+
+  it('a movie detail carries no batch button (series-only affordance)', async () => {
+    mockRouteParams.itemId = 'm-1';
+    mockMedia.item = { ...MOVIE };
+    const { tree } = await boot();
+
+    expect(findButton(tree, 'Download all episodes')).toBeNull();
+    expect(mockDownloadService.enqueueBatch).not.toHaveBeenCalled();
   });
 });

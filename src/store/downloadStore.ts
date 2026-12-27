@@ -150,7 +150,9 @@ function isUsablePersistedTask(value: unknown): value is DownloadTask {
       typeof task.subtitleTrackId === 'string') &&
     // S-mnative-005: the constraint slot rides the blob like quality, so it
     // gets the same door — a string or nothing. Anything else drops the row.
-    (task.constraint === undefined || typeof task.constraint === 'string')
+    (task.constraint === undefined || typeof task.constraint === 'string') &&
+    // S-monce-025: same door law for the batch label — a string or nothing.
+    (task.batch === undefined || typeof task.batch === 'string')
   );
 }
 
@@ -205,6 +207,14 @@ export interface DownloadTask {
    * fresh promotion attempt.
    */
   constraint?: string;
+  /**
+   * S-monce-025 (finding mobile-once-026): the human label of the batch that
+   * created this row — the season "Download all" stamps its season name. Only
+   * rows enqueued through the batch lane carry it; the Downloads tab groups
+   * these into the batch progress summary. Like `constraint` it rides the
+   * persisted blob, and the restore door validates it as an optional string.
+   */
+  batch?: string;
 }
 
 /**
@@ -213,10 +223,13 @@ export interface DownloadTask {
  * `quality` holds a ladder rung id (`'original'` = the direct-play source
  * passthrough rung, which is what the single-file bridge fetches today);
  * `subtitleTrackId` holds the chosen subtitle row id, null for "None".
+ * S-monce-025 adds `batch`: the label the batch lane stamps on every row it
+ * feeds (a single download leaves it unset).
  */
 export interface DownloadOptions {
   quality?: string;
   subtitleTrackId?: string | null;
+  batch?: string;
 }
 
 /**
@@ -406,6 +419,11 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       localPath: '',
       quality: opts.quality ?? 'original',
       subtitleTrackId: opts.subtitleTrackId ?? null,
+      // S-monce-025 (finding mobile-once-026): the batch label the enqueue
+      // lane stamped (season "Download all" → season name). Undefined for a
+      // single download — JSON.stringify drops the key from the blob, and
+      // the restore door below admits string-or-absent only.
+      batch: opts.batch,
       createdAt: Date.now(),
     };
 

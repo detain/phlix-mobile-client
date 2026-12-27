@@ -492,6 +492,21 @@ const MediaDetailScreen: React.FC = () => {
     }
   };
 
+  // S-monce-025 (finding mobile-once-026): season "Download all". Every
+  // episode of the SELECTED season rides the service's batch door into the
+  // EXISTING queue — one dedupe law, one MAX_CONCURRENT_DOWNLOADS serializer
+  // (untouched: the pump still owns what runs), and episodes with a completed
+  // row are skipped per item by the door itself. The season name is the batch
+  // label the Downloads tab groups its progress summary under.
+  const handleDownloadAllSeason = () => {
+    if (!item || episodes.length === 0) {
+      return;
+    }
+    const batchLabel = selectedSeason?.name ?? item.name;
+    // eslint-disable-next-line no-void -- intentional fire-and-forget
+    void downloadService.enqueueBatch(episodes, { batch: batchLabel });
+  };
+
   const handleDownloadPress = () => {
     if (!downloadTask) {
       handleDownload();
@@ -1139,6 +1154,21 @@ const MediaDetailScreen: React.FC = () => {
             </View>
 
             <View style={styles.episodesList}>
+              {/* S-monce-025 (finding mobile-once-026): the season batch door.
+                  Sits with the episode list it feeds — every episode of the
+                  selected season, not just the shown window. */}
+              {episodes.length > 0 && (
+                <TouchableOpacity
+                  style={styles.playButton}
+                  testID="seasonDownloadAll"
+                  onPress={handleDownloadAllSeason}
+                  accessibilityLabel="Download all episodes"
+                  accessibilityHint="Adds every episode of this season to the download queue"
+                >
+                  <Text style={styles.playButtonIcon}>↓</Text>
+                  <Text style={styles.playButtonText}>Download all</Text>
+                </TouchableOpacity>
+              )}
               {visibleEpisodes(episodes, episodeLimit).map((episode) => (
                 <EpisodeRow key={episode.id} episode={episode} onPress={handleEpisodePress} />
               ))}

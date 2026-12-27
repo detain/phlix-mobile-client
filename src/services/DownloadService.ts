@@ -376,6 +376,40 @@ class DownloadService {
     return taskId;
   }
 
+  /**
+   * S-monce-025 (finding mobile-once-026): the season "Download all" batch
+   * door. Every episode rides the SAME startDownload entry the single-item
+   * lane uses — one queue, one dedupe law, one MAX_CONCURRENT_DOWNLOADS
+   * serializer (untouched: this method never starts a download, it only
+   * feeds rows into the queue and lets the pump decide what runs).
+   *
+   * Per-item dedupe: an episode whose COMPLETED row already exists is
+   * skipped outright — "Download all" re-tapped after a partial season must
+   * not re-fetch finished bytes (startDownload's own guard only dedupes
+   * LIVE rows, and the store deliberately lets completed rows through for a
+   * fresh single add; a batch is not that gesture). An in-flight/queued row
+   * is deduped by startDownload and its existing id rides back in the
+   * result, so the caller sees one row per episode either way.
+   *
+   * Returns the task ids of the rows the batch touched, in input order.
+   */
+  async enqueueBatch(
+    items: MediaItem[],
+    options: DownloadOptions | string = {},
+  ): Promise<string[]> {
+    this.ensureStarted();
+    const opts: DownloadOptions = typeof options === 'string' ? { quality: options } : options;
+    const store = useDownloadStore.getState();
+    const taskIds: string[] = [];
+    for (const item of items) {
+      if (store.isItemDownloaded(item.id)) {
+        continue;
+      }
+      taskIds.push(await this.startDownload(item, opts));
+    }
+    return taskIds;
+  }
+
   pauseDownload(taskId: string): void {
     this.ensureStarted();
     const store = useDownloadStore.getState();

@@ -13,6 +13,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeContainer } from '../components/layout';
 import { EmptyState } from '../components/ui/EmptyState';
 import { downloadService } from '../services/DownloadService';
+import { batchProgressSummary } from '../services/batchProgress';
 import { useDownloadStore, DownloadTask, DownloadStatus } from '../store/downloadStore';
 import { formatFileSize } from '../utils/formatters';
 import { mediaTypeLabel } from '../utils/mediaType';
@@ -250,6 +251,29 @@ const StorageHeader: React.FC<{ used: number }> = ({ used }) => {
   );
 };
 
+/**
+ * S-monce-025 (finding mobile-once-026): the batch progress summary. One
+ * line per "Download all" gesture — "Season 2: 2 of 3 downloaded" — derived
+ * from the rows the queue actually holds (see services/batchProgress). A
+ * queue with no batch rows renders nothing.
+ */
+const BatchSummary: React.FC<{ tasks: DownloadTask[] }> = ({ tasks }) => {
+  const batches = batchProgressSummary(tasks);
+  if (batches.length === 0) {
+    return null;
+  }
+  return (
+    <View style={styles.batchSummary} accessibilityRole="summary">
+      <Text style={styles.batchSummaryTitle}>Batches</Text>
+      {batches.map((b) => (
+        <Text key={b.label} style={styles.batchLine}>
+          {`${b.label}: ${b.completed} of ${b.total} downloaded`}
+        </Text>
+      ))}
+    </View>
+  );
+};
+
 const DownloadsScreen: React.FC = () => {
   // phlix-mobile-ui-008: a finished download now opens playback. The screen
   // mounts as a root tab (RootNavigator.tsx:198), so navigating by the root
@@ -319,7 +343,12 @@ const DownloadsScreen: React.FC = () => {
         renderItem={renderItem}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
-        ListHeaderComponent={<StorageHeader used={totalStorageUsed} />}
+        ListHeaderComponent={
+          <>
+            <StorageHeader used={totalStorageUsed} />
+            <BatchSummary tasks={downloads} />
+          </>
+        }
       />
     </SafeContainer>
   );
@@ -334,6 +363,10 @@ const styles = StyleSheet.create({
   // S-data-02 (phlix-mobile-data-028): the fabricated-capacity bar styles
   // (storageBar/storageFill) went with the fiction they visualised.
   storageCaption: { color: '#888', fontSize: 12, marginTop: 4 }, // CI-sweep-1208: M-MOBILE-45 floor (was 11)
+  // S-monce-025 (finding mobile-once-026): the batch progress summary lines.
+  batchSummary: { marginBottom: 16, padding: 12, backgroundColor: '#1a1a2e', borderRadius: 12 },
+  batchSummaryTitle: { color: '#888', fontSize: 13, fontWeight: '600', marginBottom: 4 },
+  batchLine: { color: '#fff', fontSize: 13 },
   downloadItem: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a1a2e', borderRadius: 12, padding: 12, marginBottom: 10 },
   thumbnail: { width: 48, height: 64, borderRadius: 6, backgroundColor: '#2d2d44', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   thumbnailText: { fontSize: 20 },
