@@ -22,7 +22,7 @@
 //   * the store mirror is the WHOLE resolved bundle in one setServerThemeState
 //     call (id + palette + note + dark — no torn repaint);
 //   * same-value press is a no-op; rejected write REVERTS the bundle and
-//     Alerts 'Settings Failed';
+//     Alerts 'Settings failed';
 //   * the disclosure note renders only when set.
 //
 // Alert legs run on RNAlert only (the client fixture maps an Error to its
@@ -552,7 +552,7 @@ describe('SettingsScreen — Appearance theme section (S-mobile-once-38)', () =>
     expect(revert.themePalette).toBe(colors);
     expect(revert.serverThemeNote).toBeNull();
     const alert = lastAlert();
-    expect(alert.title).toBe('Settings Failed');
+    expect(alert.title).toBe('Settings failed');
     expect(alert.message).toBe('Theme rejected');
   });
 
@@ -598,7 +598,7 @@ describe('SettingsScreen — Appearance theme section (S-mobile-once-38)', () =>
     expect(settings().setServerThemeState).toHaveBeenCalledTimes(2);
     expect(settings().serverTheme).toBe('daylight');
     const alert = lastAlert();
-    expect(alert.title).toBe('Settings Failed');
+    expect(alert.title).toBe('Settings failed');
     expect(alert.message).toBe('Theme rejected');
   });
 

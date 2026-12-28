@@ -80,7 +80,7 @@ const HubSignInModal: React.FC<HubSignInModalProps> = ({ onClose }) => {
       // included (the explicit setHubPassword('') this replaces could not
       // outlive the component).
       onClose();
-      Alert.alert('Success', 'Signed in to Hub.');
+      Alert.alert('Signed in to Hub');
     } catch (err) {
       Alert.alert(
         'Sign-in failed',

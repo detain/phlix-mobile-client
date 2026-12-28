@@ -1432,7 +1432,7 @@ const PlayerScreen: React.FC = () => {
         ]);
         return;
       }
-      setError(apiErrorMessage(err, 'Failed to load video'));
+      setError(apiErrorMessage(err, 'Failed to load video.'));
     } finally {
       setIsLoading(false);
     }
@@ -1624,7 +1624,7 @@ const PlayerScreen: React.FC = () => {
           return;
         }
         // A cancel (unmount) should not surface an error to the user.
-        const message = apiErrorMessage(err, 'Transcode failed');
+        const message = apiErrorMessage(err, 'Transcode failed.');
         if (message !== 'Transcode preparation cancelled') {
           setError(message);
         }

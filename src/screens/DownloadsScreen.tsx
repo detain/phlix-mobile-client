@@ -64,10 +64,10 @@ function getStatusColor(status: DownloadStatus): string {
  * and merely move into whole-sentence templates.
  */
 const cancelDownloadBody = (name: string): string =>
-  `Cancel downloading "${name}"?`;
+  `Cancel downloading “${name}”?`;
 
 const deleteDownloadBody = (name: string, freedBytes: string): string =>
-  `Remove "${name}" from downloads? This will free ${freedBytes}.`;
+  `Remove “${name}” from downloads? This will free ${freedBytes}.`;
 
 const downloadMetaLine = (task: DownloadTask): string => {
   const parts: string[] = [mediaTypeLabel(task.item.type)];
@@ -267,10 +267,10 @@ const StorageHeader: React.FC<{ used: number }> = ({ used }) => {
   return (
     <View style={styles.storageHeader}>
       <View style={styles.storageRow}>
-        <Text style={styles.storageLabel}>Storage Used</Text>
+        <Text style={styles.storageLabel}>Storage used</Text>
         <Text style={styles.storageValue}>{formatFileSize(used)}</Text>
       </View>
-      <Text style={styles.storageCaption}>held by downloads on this device</Text>
+      <Text style={styles.storageCaption}>Held by downloads on this device</Text>
     </View>
   );
 };

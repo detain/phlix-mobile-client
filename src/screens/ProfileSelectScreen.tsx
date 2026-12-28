@@ -140,7 +140,7 @@ const ProfileSelectScreen: React.FC = () => {
   const handleDelete = (profile: Profile) => {
     Alert.alert(
       'Delete profile',
-      `Delete "${profile.name}"? This cannot be undone.`,
+      `Delete “${profile.name}”? This cannot be undone.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {

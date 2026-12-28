@@ -417,7 +417,7 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
   it('gated create: REST proves the plaintext, the socket carries the SPEC §4 digest', async () => {
     pressTab('Create');
     const toggle = findEl(render(), (e) => typeof e.props.onValueChange === 'function');
-    if (!toggle) throw new Error('Public Watch Group switch not rendered');
+    if (!toggle) throw new Error('Public watch group switch not rendered');
     toggle.props.onValueChange(false); // lower the gate field
     fill('Enter watch group name', 'Party');
     fill('Enter password', 'hunter2');

@@ -104,7 +104,7 @@ const AddToCollectionSheet: React.FC<AddToCollectionSheetProps> = ({
       fireHaptic('light');
       onClose();
     } catch (err) {
-      Alert.alert('Add Failed', apiErrorMessage(err, 'Failed to add to collection'));
+      Alert.alert('Add failed', apiErrorMessage(err, 'Failed to add to collection.'));
     } finally {
       setBusy(false);
     }

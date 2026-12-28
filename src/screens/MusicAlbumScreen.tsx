@@ -56,7 +56,7 @@ const MusicAlbumScreen: React.FC = () => {
       // LANDMINE: album.tracks are RAW rows → normalize then order.
       setTracks(sortTracks(fetched.tracks.map(normalizeAlbumTrack)));
     } catch (err) {
-      setError(apiErrorMessage(err, 'Failed to load album'));
+      setError(apiErrorMessage(err, 'Failed to load album.'));
     } finally {
       setIsLoading(false);
     }

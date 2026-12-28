@@ -315,7 +315,7 @@ describe('DownloadsScreen — completed downloads are playable (phlix-mobile-ui-
     const alertCall = (RNAlert.alert as jest.Mock).mock.calls[0];
     expect(alertCall[0]).toBe('Delete download');
     expect(alertCall[1]).toBe(
-      `Remove "Ghost Movie" from downloads? This will free ${formatFileSize(1048576)}.`,
+      `Remove “Ghost Movie” from downloads? This will free ${formatFileSize(1048576)}.`,
     );
 
     const buttons = alertCall[2] as Array<{ text: string; onPress?: () => void }>;

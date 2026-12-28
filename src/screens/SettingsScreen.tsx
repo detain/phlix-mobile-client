@@ -347,7 +347,7 @@ const SettingsScreen: React.FC = () => {
         setLocal(previous);
       }
       Alert.alert(
-        'Settings Failed',
+        'Settings failed',
         apiErrorMessage(err, 'Could not save the language preference.')
       );
     });
@@ -391,7 +391,7 @@ const SettingsScreen: React.FC = () => {
         });
       }
       Alert.alert(
-        'Settings Failed',
+        'Settings failed',
         apiErrorMessage(err, 'Could not save the theme preference.')
       );
     });
@@ -428,7 +428,7 @@ const SettingsScreen: React.FC = () => {
           return;
         }
         Alert.alert(
-          'Sessions Failed',
+          'Sessions failed',
           apiErrorMessage(err, 'Could not load your active sessions.')
         );
       });
@@ -447,7 +447,7 @@ const SettingsScreen: React.FC = () => {
       .catch((err) => {
         setSessionsBusy(false);
         Alert.alert(
-          'Revoke Failed',
+          'Revoke failed',
           apiErrorMessage(err, 'Could not revoke that session.')
         );
       });
@@ -541,7 +541,7 @@ const SettingsScreen: React.FC = () => {
       activeServer?.serverName || serverCardLabel(serverName, serverUrl);
     Alert.alert(
       'Sign out',
-      `Sign out of "${signOutTarget}"? This ends your session on this device.`,
+      `Sign out of “${signOutTarget}”? This ends your session on this device.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -558,7 +558,7 @@ const SettingsScreen: React.FC = () => {
             } catch {
               Alert.alert(
                 'Signed out',
-                'Signed out on this device, but the server could not be notified'
+                'Signed out on this device, but the server could not be notified.'
               );
             }
           },
@@ -616,7 +616,7 @@ const SettingsScreen: React.FC = () => {
   const handleHubSignOut = () => {
     // S-ui-39 (phlix-mobile-ui-062): name the target and the effect; the row
     // is the Hub door, so the copy speaks Hub Relay terms (ui-036 canon).
-    const hubTarget = hubUrl ? `the Hub at "${hubUrl}"` : 'the Hub';
+    const hubTarget = hubUrl ? `the Hub at “${hubUrl}”` : 'the Hub';
     Alert.alert(
       'Sign out of Hub',
       `Sign out of ${hubTarget}? Remote access over the Hub Relay ends on this device.`,
@@ -637,7 +637,7 @@ const SettingsScreen: React.FC = () => {
             } catch {
               Alert.alert(
                 'Signed out',
-                'Signed out on this device, but the server could not be notified'
+                'Signed out on this device, but the server could not be notified.'
               );
             }
           },

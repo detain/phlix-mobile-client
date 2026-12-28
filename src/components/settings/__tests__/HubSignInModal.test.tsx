@@ -318,8 +318,8 @@ describe('HubSignInModal submit (S-ui-11 / ui-011, ui-035, ui-028, M-MOBILE-34)'
     expect(hub().signInToHub).toHaveBeenCalledWith('hub.example.test', 'alice', 's3cret');
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(lastAlert()).toEqual({
-      title: 'Success',
-      message: 'Signed in to Hub.',
+      title: 'Signed in to Hub',
+      message: undefined,
       buttons: undefined,
     });
   });

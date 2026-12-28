@@ -414,7 +414,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
           {/* Create Tab */}
           {activeTab === 'create' && (
             <View style={styles.tabContent}>
-              <Text style={styles.inputLabel}>Watch Group Name</Text>
+              <Text style={styles.inputLabel}>Watch group name</Text>
               <TextInput
                 style={styles.textInput}
                 value={roomName}
@@ -424,7 +424,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
               />
 
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Public Watch Group</Text>
+                <Text style={styles.switchLabel}>Public watch group</Text>
                 <Switch
                   value={isPublic}
                   onValueChange={setIsPublic}

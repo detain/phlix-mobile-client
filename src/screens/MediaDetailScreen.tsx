@@ -350,7 +350,7 @@ const MediaDetailScreen: React.FC = () => {
       if (!detailsLoader.isCurrent(generation)) {
         return; // A superseded failure must not blank a newer payload.
       }
-      setError(apiErrorMessage(err, 'Failed to load media details'));
+      setError(apiErrorMessage(err, 'Failed to load media details.'));
     } finally {
       // A superseded request must not clear the spinner a newer one owns.
       if (detailsLoader.isCurrent(generation)) {
@@ -408,7 +408,7 @@ const MediaDetailScreen: React.FC = () => {
         startPosition: restart ? 0 : ticksToSeconds(episodeTicks),
       });
     } catch (err) {
-      Alert.alert('Playback Failed', apiErrorMessage(err, 'Could not start playback.'));
+      Alert.alert('Playback failed', apiErrorMessage(err, 'Could not start playback.'));
     }
   };
 
@@ -521,7 +521,7 @@ const MediaDetailScreen: React.FC = () => {
         // surfaces from here.
         Alert.alert(
           'Delete download',
-          `Remove "${downloadTask.item.name}" from downloads? This will free ${formatFileSize(downloadTask.totalBytes)}.`,
+          `Remove “${downloadTask.item.name}” from downloads? This will free ${formatFileSize(downloadTask.totalBytes)}.`,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Delete', style: 'destructive', onPress: () => handleDeleteDownload() },
@@ -564,7 +564,7 @@ const MediaDetailScreen: React.FC = () => {
     } catch (err) {
       setIsFavorite(previous); // revert
       Alert.alert(
-        'Favorite Failed',
+        'Favorite failed',
         apiErrorMessage(err, 'Could not update favorite.')
       );
     } finally {
@@ -592,7 +592,7 @@ const MediaDetailScreen: React.FC = () => {
     } catch (err) {
       setRating(previous); // revert
       Alert.alert(
-        'Rating Failed',
+        'Rating failed',
         apiErrorMessage(err, 'Could not update rating.')
       );
     } finally {
@@ -621,7 +621,7 @@ const MediaDetailScreen: React.FC = () => {
     } catch (err) {
       setIsWatched(previous); // revert
       Alert.alert(
-        'Watched Failed',
+        'Watched failed',
         apiErrorMessage(err, 'Could not update watched status.')
       );
     } finally {

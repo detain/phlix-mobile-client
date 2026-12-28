@@ -163,7 +163,7 @@ const PhotoViewerScreen: React.FC = () => {
       setCurrentIndex(start);
       indexRef.current = start;
     } catch (err) {
-      setError(apiErrorMessage(err, 'Failed to load photos'));
+      setError(apiErrorMessage(err, 'Failed to load photos.'));
     } finally {
       setIsLoading(false);
     }

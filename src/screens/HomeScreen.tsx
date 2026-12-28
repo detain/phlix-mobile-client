@@ -191,7 +191,7 @@ const HomeScreen: React.FC = () => {
       if (!homeDataLoader.isCurrent(generation)) {
         return; // A superseded failure must not surface over the newer load.
       }
-      setError(apiErrorMessage(err, 'Failed to load home data'));
+      setError(apiErrorMessage(err, 'Failed to load home data.'));
     } finally {
       // A superseded request must not clear the spinner a newer one owns.
       if (homeDataLoader.isCurrent(generation)) {
@@ -427,7 +427,7 @@ const HomeScreen: React.FC = () => {
           <EmptyState
             icon="🎬"
             title="Nothing here yet"
-            message="When your server has media, your library and continue-watching rows appear here."
+            message="When your server has media, your library and Continue Watching rows appear here."
             actionLabel="Browse library"
             onAction={() => navigation.navigate('Library')}
           />

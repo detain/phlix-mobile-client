@@ -254,7 +254,7 @@ const SearchScreen: React.FC = () => {
           title="No results"
           message={
             isTextSearch
-              ? `No results found for "${query.trim()}"`
+              ? `No results found for “${query.trim()}”`
               : 'No results match these filters'
           }
         />
@@ -302,7 +302,7 @@ const SearchScreen: React.FC = () => {
       <SearchBar
         value={query}
         onChangeText={handleChangeText}
-        placeholder="Search movies, shows…"
+        placeholder="Search movies, TV shows…"
         onSubmit={performSearch}
         onClear={handleClear}
         autoFocus

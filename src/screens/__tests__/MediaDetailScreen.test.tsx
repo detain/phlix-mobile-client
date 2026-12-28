@@ -355,7 +355,7 @@ const COMPLETED_TASK = makeTask({ completedAt: 1700000001000 });
 // Byte-identity is the finding: one action, one confirmation, everywhere.
 const confirmCopy = (task: Record<string, unknown>) => ({
   title: 'Delete download',
-  message: `Remove "${(task.item as { name: string }).name}" from downloads? This will free ${formatFileSize(
+  message: `Remove “${(task.item as { name: string }).name}” from downloads? This will free ${formatFileSize(
     task.totalBytes as number,
   )}.`,
 });
@@ -609,7 +609,7 @@ describe('MediaDetailScreen — favorite + rating round-trips (phlix-mobile-ui-0
     await flush();
     const reverted = findButton(h.rerender(), 'Add favorite');
     expect(reverted).not.toBeNull();
-    expect(lastAlert().title).toBe('Favorite Failed');
+    expect(lastAlert().title).toBe('Favorite failed');
     expect(lastAlert().message).toBe('server 500');
   });
 
@@ -655,7 +655,7 @@ describe('MediaDetailScreen — favorite + rating round-trips (phlix-mobile-ui-0
     (findButton(tree, 'Rate 8 out of 10')!.props.onPress as () => void)();
     await flush();
     expect(textOf(h.rerender())).not.toContain('8/10');
-    expect(lastAlert().title).toBe('Rating Failed');
+    expect(lastAlert().title).toBe('Rating failed');
   });
 });
 
@@ -953,7 +953,7 @@ describe('MediaDetailScreen — manual watched marking (S-mobile-once-36 priorit
       findButton(settled, 'Mark as unwatched')
     ).toBeNull();
     const alert = lastAlert();
-    expect(alert.title).toBe('Watched Failed');
+    expect(alert.title).toBe('Watched failed');
     expect(alert.message).toBe('network down');
   });
 });

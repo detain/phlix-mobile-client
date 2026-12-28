@@ -200,7 +200,7 @@ const QuickConnectScreen = () => {
             />
             <Text style={styles.inputHelp}>
               The secret travels with the code in your TV&apos;s QR — paste it
-              here, or copy what your TV shows for pairing.
+              here, or read it from your TV&apos;s pairing screen.
             </Text>
           </View>
         )}

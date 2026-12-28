@@ -17,8 +17,8 @@
 //       guests); opening the sheet lists GET /auth/sessions; the current
 //       device is tagged and revoke-disabled (self-logout hazard); a foreign
 //       row's Revoke DELETEs /auth/sessions/{id} then REFETCHES; list failure
-//       Alerts 'Sessions Failed' and leaves the sheet honestly empty; revoke
-//       failure Alerts 'Revoke Failed' without touching the list.
+//       Alerts 'Sessions failed' and leaves the sheet honestly empty; revoke
+//       failure Alerts 'Revoke failed' without touching the list.
 //   P5  Cross-device language prefs — on mount the screen PULLs
 //       GET /users/me/settings and seeds the store mirrors from the two
 //       whitelisted string keys ONLY (absent/non-string legs leave the
@@ -27,7 +27,7 @@
 //       catalog (read-door honesty); selecting an option pushes EXACTLY one
 //       whitelisted key (single-key PUT — never the sibling key), the
 //       same-value press is a no-op, and a rejected push REVERTS the mirror
-//       with Alert 'Settings Failed'.
+//       with Alert 'Settings failed'.
 //
 // Alert legs run on RNAlert only (the api/client fixture mock maps an Error
 // to its message, so the displayed text is the rejection's own).
@@ -37,7 +37,7 @@
 // logout()/signOutOfHub() and surface the partial-sign-out sentence (no
 // unhandled rejection), and a failed session REFRESH with healthy rows on
 // screen keeps those rows behind a non-blocking inline notice with Retry
-// (the LibraryScreen refreshNotice pattern) — the 'Sessions Failed' Alert
+// (the LibraryScreen refreshNotice pattern) — the 'Sessions failed' Alert
 // stays the first-load arm only, and the list blanks solely on a
 // confirmed-empty answer.
 
@@ -563,7 +563,7 @@ describe('SettingsScreen — cross-device language prefs (S-mobile-once-36 prior
     expect(settings().setDefaultAudioLanguage).toHaveBeenNthCalledWith(1, 'de');
     expect(settings().setDefaultAudioLanguage).toHaveBeenNthCalledWith(2, 'en');
     const alert = lastAlert();
-    expect(alert.title).toBe('Settings Failed');
+    expect(alert.title).toBe('Settings failed');
     expect(alert.message).toBe('nope');
   });
 
@@ -606,7 +606,7 @@ describe('SettingsScreen — cross-device language prefs (S-mobile-once-36 prior
     expect(settings().setDefaultAudioLanguage).toHaveBeenCalledTimes(2);
     expect(settings().defaultAudioLanguage).toBe('fr');
     const alert = lastAlert();
-    expect(alert.title).toBe('Settings Failed');
+    expect(alert.title).toBe('Settings failed');
     expect(alert.message).toBe('nope');
   });
 });
@@ -694,7 +694,7 @@ describe('SettingsScreen — Active Sessions sheet (S-mobile-once-36 priority 4)
     const tree = rerender();
 
     const alert = lastAlert();
-    expect(alert.title).toBe('Sessions Failed');
+    expect(alert.title).toBe('Sessions failed');
     expect(alert.message).toBe('offline');
     expect(JSON.stringify(tree)).toContain('No sessions found.');
     expect(RNAlert.alert).toHaveBeenCalledTimes(1);
@@ -713,7 +713,7 @@ describe('SettingsScreen — Active Sessions sheet (S-mobile-once-36 priority 4)
     await flush();
 
     const alert = lastAlert();
-    expect(alert.title).toBe('Revoke Failed');
+    expect(alert.title).toBe('Revoke failed');
     expect(alert.message).toBe('gone');
     expect(api().listAuthSessions).toHaveBeenCalledTimes(1);
     expect(findLabel(host.tree, 'revoke-session-s2')).not.toBeNull();
@@ -737,7 +737,7 @@ describe('SettingsScreen — Active Sessions sheet (S-mobile-once-36 priority 4)
 // ── S-mui-030 (mobile-ui-039) — sign-out awaits get a catch ──────────────
 describe('SettingsScreen — sign-out catches (S-mui-030 / mobile-ui-039)', () => {
   const PARTIAL =
-    'Signed out on this device, but the server could not be notified';
+    'Signed out on this device, but the server could not be notified.';
 
   it('a rejecting logout() surfaces the partial-sign-out Alert (no unhandled rejection)', async () => {
     auth().logout.mockRejectedValueOnce(new Error('server down'));
@@ -852,7 +852,7 @@ describe('SettingsScreen — a failed session refresh keeps stale rows (S-mui-03
 
   it('a first-load failure (no rows yet) keeps the blocking Alert arm', async () => {
     // The notice pattern mirrors LibraryScreen: it covers REFRESHES over
-    // live data; a sheet that never loaded anything stays 'Sessions Failed'.
+    // live data; a sheet that never loaded anything stays 'Sessions failed'.
     api().listAuthSessions.mockRejectedValueOnce(new Error('offline'));
     const { host, render, rerender } = mount();
     render();
@@ -861,7 +861,7 @@ describe('SettingsScreen — a failed session refresh keeps stale rows (S-mui-03
     const tree = rerender();
 
     const alert = lastAlert();
-    expect(alert.title).toBe('Sessions Failed');
+    expect(alert.title).toBe('Sessions failed');
     expect(alert.message).toBe('offline');
     expect(findLabel(tree, 'sessions-retry')).toBeNull();
   });
