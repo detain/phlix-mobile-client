@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  ios/PhlixMobile/PhlixMobile.entitlements
+
+  S-monce-003 (finding mobile-once-002): the app-side half of iOS platform
+  passkeys. A native app can run a platform (iCloud Keychain) passkey
+  ceremony for a relying party ONLY when its build carries a
+  webcredentials:<rpId> Associated Domains entitlement; without one every
+  store-signed ceremony is dead on arrival. The server's AASA file is the
+  other half — both are mandatory, and only this half is mobile-app config.
+
+  Owner law (b) (RULINGS.tsv go, 2026-12-27): this build is entitled for the
+  officially hosted domain only. webcredentials entries cover the domain AND
+  all of its subdomains (Apple's matching rule), so this single line covers
+  phlix.app, api.phlix.app, and any deeper hosted subdomain. Self-hosted
+  servers are NOT entitled — the app hides the platform option for them and
+  the native bridge refuses their ceremonies fail-closed with
+  rp_id_not_entitled; those users route to security-key / browser (hybrid)
+  passkeys. Adding a domain here is a reviewed build-side action that also
+  requires the AASA webcredentials publication for that host.
+
+  The list is mirrored in JS (ENTITLED_PLATFORM_PASSKEY_DOMAINS in
+  src/services/WebAuthnService.ts) and the mirror is pinned against THIS
+  file by src/__tests__/sMonce003PlatformPasskeyEntitlement.gate.test.ts —
+  editing one without the other fails the gate.
+-->
+<dict>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>webcredentials:phlix.app</string>
+	</array>
+</dict>
+</plist>

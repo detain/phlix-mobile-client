@@ -47,6 +47,19 @@
 // fail-closed, so a compromised or misconfigured server cannot coax the
 // device into signing a credential for (or an assertion under) someone
 // else's origin. The connected host travels to the bridges as `expectedRpId`.
+//
+// S-monce-003 (finding mobile-once-002, owner law (b)): platform passkeys are
+// ENTITLEMENT-gated on iOS. This build carries a single
+// `webcredentials:phlix.app` Associated Domains entitlement
+// (ios/PhlixMobile/PhlixMobile.entitlements, wired via CODE_SIGN_ENTITLEMENTS
+// in both configurations), and Apple's rule covers that domain plus every
+// subdomain of it. `isSupported()` therefore answers the entitlement question
+// too — false for a connected server outside the coverage — so the platform
+// option is hidden for self-hosted rpIds and those users route to
+// security-key / browser (hybrid) passkeys. The iOS bridge enforces the same
+// list fail-closed (`rp_id_not_entitled`). One list, three mirrors: this
+// module, the entitlements file, and the Swift constant — pinned against each
+// other by the S-monce-003 gate test.
 import { webAuthnManager } from '../api/WebAuthnManager';
 import { authManager } from '../api/AuthManager';
 import { getApiBaseUrl } from '../api/client';
@@ -218,13 +231,61 @@ function assertRpIdBound(rpId: unknown): string {
   return expectedRpId;
 }
 
+/**
+ * S-monce-003 (finding mobile-once-002, owner law (b)): the domains this iOS
+ * build is entitled for PLATFORM (iCloud Keychain) passkeys. Apple requires the
+ * app binary to carry a `webcredentials:<rpId>` Associated Domains entitlement
+ * for every platform ceremony — the server's AASA file is only half the pair —
+ * and this build ships exactly one entitlement (`webcredentials:phlix.app`,
+ * ios/PhlixMobile/PhlixMobile.entitlements). Per Apple's matching rule that
+ * entry covers the domain AND every subdomain of it, so the list here is the
+ * bare apex domains; the ride is computed by the helper, not spelled out.
+ *
+ * A connected server whose host is outside this list is NOT entitled, so
+ * `isSupported()` answers false and the UI hides the platform option — those
+ * users route to security-key / browser (hybrid) passkeys. The iOS bridge pairs
+ * the hide with a fail-closed `rp_id_not_entitled` refusal for any ceremony
+ * that reaches it anyway.
+ *
+ * MUST mirror the single `webcredentials:` entry in
+ * ios/PhlixMobile/PhlixMobile.entitlements AND `entitledPlatformPasskeyDomain`
+ * in ios/LocalPods/PhlixPlayer/PhlixWebAuthn.swift — the gate test parses the
+ * entitlements file and pins all three against each other, so a domain added on
+ * one side alone fails loud.
+ */
+export const ENTITLED_PLATFORM_PASSKEY_DOMAINS: readonly string[] = ['phlix.app'];
+
+/**
+ * Whether a connected-server HOST falls inside the platform-passkey
+ * entitlement coverage. This is Apple's Associated Domains rule, NOT the
+ * bounded one-label suffix of the rpId host-binding matcher above: a
+ * `webcredentials:phlix.app` entitlement covers `phlix.app` and every
+ * subdomain of it, at any depth. Entitlement coverage and rpId binding are two
+ * different laws and stay separate helpers on every lane.
+ */
+export function platformPasskeyEntitledForHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (h === '') {
+    return false;
+  }
+  return ENTITLED_PLATFORM_PASSKEY_DOMAINS.some(
+    (domain) => h === domain || h.endsWith(`.${domain}`),
+  );
+}
+
 class WebAuthnService {
   /**
-   * Whether platform passkeys are available on this device. Never throws —
-   * resolves false when the native module is absent or the platform reports no
-   * authenticator.
+   * Whether platform passkeys are available on this device AND for this server.
+   * Never throws — resolves false when the native module is absent, the
+   * platform reports no authenticator, OR (S-monce-003, owner law (b)) the
+   * connected server's host is outside the build's `webcredentials:`
+   * entitlement, in which case a platform ceremony could not run for it no
+   * matter what the device supports.
    */
   async isSupported(): Promise<boolean> {
+    if (!platformPasskeyEntitledForHost(hostOf(getApiBaseUrl()))) {
+      return false;
+    }
     return PhlixWebAuthn.isSupported();
   }
 

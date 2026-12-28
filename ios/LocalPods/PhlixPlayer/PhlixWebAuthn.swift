@@ -77,6 +77,26 @@
 // and returns before any resolve, and the response dictionary carries
 // attestationObject unconditionally — the optional-include shape that let the
 // keyless payload through is gone.
+//
+// S-monce-003 (finding mobile-once-002, owner law (b)): iOS platform passkeys
+// are ENTITLEMENT-gated, and the entitlement is now real. Apple requires the
+// app build itself to carry a `webcredentials:<rpId>` Associated Domains
+// entitlement for every platform (iCloud Keychain) passkey ceremony — the
+// server's AASA file alone is only half the pair. This build carries exactly
+// one: webcredentials:phlix.app, wired through CODE_SIGN_ENTITLEMENTS in
+// ios/PhlixMobile.xcodeproj/project.pbxproj (Debug AND Release) pointing at
+// ios/PhlixMobile/PhlixMobile.entitlements. Per Apple's matching rule that
+// one entry covers phlix.app and every subdomain of it. Self-hosted rpIds are
+// NOT entitled, so this bridge refuses their platform ceremonies fail-closed
+// with its own `rp_id_not_entitled` code before any sheet appears (an
+// un-entitled ceremony otherwise dies opaquely inside the provider), and the
+// JS service pairs the refusal by gating isSupported() on the connected
+// host's entitlement coverage — the platform option is hidden for a
+// non-entitled server and those users route to security-key / browser
+// (hybrid) passkeys. Three mirrors, one list: the entitlements file, the JS
+// gate (ENTITLED_PLATFORM_PASSKEY_DOMAINS) and the Swift constant below —
+// pinned against each other by
+// src/__tests__/sMonce003PlatformPasskeyEntitlement.gate.test.ts.
 import Foundation
 import React
 import AuthenticationServices
@@ -181,6 +201,49 @@ class PhlixWebAuthn: NSObject {
         return !prefix.isEmpty && !prefix.contains(".")
     }
 
+    // MARK: - S-monce-003 platform-passkey entitlement law
+
+    /// The one domain this build is entitled for (S-monce-003, finding
+    /// mobile-once-002, owner law (b)). MUST mirror the single
+    /// `webcredentials:` entry in ios/PhlixMobile/PhlixMobile.entitlements
+    /// AND the JS gate list ENTITLED_PLATFORM_PASSKEY_DOMAINS in
+    /// src/services/WebAuthnService.ts — the gate test parses the
+    /// entitlements file and pins all three against each other, so a domain
+    /// added on one side alone fails loud.
+    private static let entitledPlatformPasskeyDomain = "phlix.app"
+
+    /// Apple's Associated Domains matching rule for a `webcredentials:`
+    /// entry: the bare domain AND every subdomain of it are covered. This is
+    /// entitlement COVERAGE — a different law from the bounded one-label
+    /// suffix the rpId host-binding matcher enforces, and deliberately not
+    /// merged with it: what the codesigning domain line grants is exactly
+    /// this domain plus its subdomain ride, nothing deeper and nothing
+    /// shallower. An rpId outside it cannot run a platform ceremony in this
+    /// build at all, so the bridge refuses fail-closed instead of letting
+    /// the provider swallow the ceremony.
+    private static func entitledDomainCovers(_ rpId: String) -> Bool {
+        let rp = normalizedHost(rpId)
+        if rp.isEmpty {
+            return false
+        }
+        return rp == entitledPlatformPasskeyDomain
+            || rp.hasSuffix("." + entitledPlatformPasskeyDomain)
+    }
+
+    /// The user-facing refusal for a non-entitled platform rpId (owner law
+    /// (b)'s "route to security-key/hybrid only" half). The wording carries
+    /// "not available" so the JS helper `webauthnErrorMessage` classifies it
+    /// as the passkeys-unavailable sentence — never the cancel sentence.
+    private static func rejectNotEntitled(
+        _ reject: @escaping RCTPromiseRejectBlock
+    ) {
+        reject(
+            "rp_id_not_entitled",
+            "Platform passkeys are not available for this server's domain — sign in with a security key or a browser passkey instead.",
+            nil
+        )
+    }
+
     // MARK: - Exported methods
 
     /// S-mnative-028 (finding phlix-mobile-native-030): this is an OS-version
@@ -282,6 +345,15 @@ class PhlixWebAuthn: NSObject {
                 "The passkey ceremony names a relying party that is not the connected server.",
                 nil
             )
+            return
+        }
+        // S-monce-003 (owner law (b)): the rpId passed host binding, but this
+        // build is entitled for platform passkeys on one domain only
+        // (webcredentials:phlix.app + every subdomain). A self-hosted rpId is
+        // not entitled — Apple would fail the ceremony opaquely inside the
+        // provider — so refuse it here, fail-closed, before any sheet.
+        if !PhlixWebAuthn.entitledDomainCovers(rpId) {
+            PhlixWebAuthn.rejectNotEntitled(reject)
             return
         }
         guard
@@ -451,6 +523,12 @@ class PhlixWebAuthn: NSObject {
                 "The passkey ceremony names a relying party that is not the connected server.",
                 nil
             )
+            return
+        }
+        // S-monce-003 (owner law (b)): same entitlement gate as registration —
+        // an assertion under a non-entitled rpId is refused before the sheet.
+        if !PhlixWebAuthn.entitledDomainCovers(rpId) {
+            PhlixWebAuthn.rejectNotEntitled(reject)
             return
         }
         guard
