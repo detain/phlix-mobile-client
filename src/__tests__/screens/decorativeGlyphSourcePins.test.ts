@@ -196,8 +196,10 @@ describe('S-mui-041 / mobile-ui-054 — ErrorView and SyncPlayModal decoration (
     // The label must fold the meta line's facts in — an explicit parent label
     // replaces the aggregated child text on iOS, so `Join ${room.name}` alone
     // would drop "N members • Host: X" from the announcement (r1 minor).
+    // S-mui-014 (mobile-ui-015): the sentence is one catalog template now —
+    // the pin follows the bytes into `syncplay.modal.room_join_label`.
     expect(src).toMatch(
-      /accessibilityLabel=\{`Join \$\{room\.name\}, \$\{pluralize\(room\.memberCount, 'member'\)\}, hosted by \$\{room\.hostName\}`\}/
+      /accessibilityLabel=\{t\('syncplay\.modal\.room_join_label', \{\s*name: room\.name,\s*members: pluralize\(room\.memberCount, 'member'\),\s*host: room\.hostName,\s*\}\)\}/
     );
   });
 });

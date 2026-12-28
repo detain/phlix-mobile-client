@@ -107,6 +107,14 @@ export const truncateText = (text: string, maxLength: number): string => {
  */
 const englishPlurals = new Intl.PluralRules('en');
 
+/**
+ * The English plural CATEGORY for a count ('one' | 'other' | …) — the same
+ * Intl.PluralRules decision `pluralize` makes, exposed so catalog-backed
+ * one/many key pairs (S-mui-014) choose their form without a second rule
+ * site. Callers pick the key; the catalog owns the bytes.
+ */
+export const pluralCategory = (count: number): string => englishPlurals.select(count);
+
 export const pluralize = (
   count: number,
   singular: string,

@@ -19,7 +19,6 @@
 // actually issued failed — means "you cannot reach the server", because no
 // data path survived to contradict it. The signed-out guest asks for fewer
 // rails, and the decision counts only the attempted ones.
-import { SERVER_UNREACHABLE_STEM } from '../utils/serverUnreachableCopy';
 import { t } from '../i18n';
 
 export interface HomeRailFailures {
@@ -35,14 +34,14 @@ export interface HomeRailFailures {
  * The blackout copy — app-owned, actionable, and honest about the recovery
  * path (the Settings server card is display-only; re-pointing means signing
  * out and signing in at the new address, one clean flow since the M-10
- * vault teardown). The stem is single-sourced (MOB-35) in
- * `utils/serverUnreachableCopy.ts`; only this remedy tail is lane-owned
- * (S-ui-04b: the tail is catalog-backed as
- * `errors.home_server_blackout_tail`, byte-ident to the shipped sentence).
+ * vault teardown). S-mui-014: the whole message is ONE catalog sentence
+ * (`errors.home_server_blackout`) — the old stem+tail JS concat locked the
+ * word order in code, so a translator could never re-order the remedy. The
+ * rendered bytes are unchanged (i18nFoundation.test.ts pins them); the
+ * stem module (`utils/serverUnreachableCopy.ts`) still serves the transport
+ * lane, and the legacy tail key stays in the grow-only catalog untouched.
  */
-export const HOME_SERVER_BLACKOUT_MESSAGE =
-  `${SERVER_UNREACHABLE_STEM} ` +
-  t('errors.home_server_blackout_tail');
+export const HOME_SERVER_BLACKOUT_MESSAGE = t('errors.home_server_blackout');
 
 /** True when every rail Home attempted actually failed — server blackout. */
 export function homeServerBlackout(failures: HomeRailFailures, signedIn: boolean): boolean {

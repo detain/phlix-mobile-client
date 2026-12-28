@@ -11,7 +11,8 @@ import { Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'reac
 import { useSyncplayStore } from '../../store/syncplayStore';
 import { syncPlayService } from '../../syncplay/SyncPlayService';
 import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../../utils/textScalePolicy';
-import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
+import { pluralize, pluralCategory } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
+import { t } from '../../i18n'; // S-mui-014 (mobile-ui-015): whole-sentence catalog keys
 
 interface SyncPlayOverlayProps {
   onPress: () => void;
@@ -53,11 +54,14 @@ function typingLineFor(typingIds: string[], members: { id: string; name: string 
 
   const firstName = present[0];
   if (present.length === 1) {
-    return `${firstName} is typing…`;
+    return t('syncplay.overlay.typing_one', { member: firstName });
   }
 
   const rest = present.length - 1;
-  return `${firstName} and ${pluralize(rest, 'other')} typing…`;
+  return t('syncplay.overlay.typing_many', {
+    member: firstName,
+    others: pluralize(rest, 'other'),
+  });
 }
 
 /**
@@ -100,10 +104,18 @@ const SyncPlayOverlay: React.FC<SyncPlayOverlayProps> = ({ onPress, notice = nul
       ? typingLineFor(chatTypingMembers, currentGroup.members)
       : '';
   const statusLine =
-    notice ?? (offline ? (isConnecting ? 'Reconnecting…' : 'Disconnected') : null) ??
+    notice ?? (offline ? (isConnecting ? t('syncplay.overlay.reconnecting') : t('syncplay.overlay.disconnected')) : null) ??
     (typingLine !== '' ? typingLine : null);
   const memberCount = currentGroup.members.length;
-  const countLine = pluralize(memberCount, 'member');
+  // S-mui-014: the count is a catalog one/many pair behind {count}, picked
+  // through the same Intl.PluralRules decision `pluralize` makes — the rule
+  // still lives once (utils/formatters), the bytes still live in the catalog.
+  const countLine = t(
+    pluralCategory(memberCount) === 'one'
+      ? 'syncplay.room.members_one'
+      : 'syncplay.room.members_many',
+    { count: memberCount },
+  );
 
   // --- composer handlers (fresh state via getState: the selector reads above
   //     are for RENDER; these run later, and must see the current draft) ---
@@ -234,10 +246,10 @@ const SyncPlayOverlay: React.FC<SyncPlayOverlayProps> = ({ onPress, notice = nul
               <Text
                 style={styles.composerTitle}
                 numberOfLines={1}
-                accessibilityLabel={`Chat in ${currentGroup.name}`}
+                accessibilityLabel={t('syncplay.overlay.chat_open_label', { room: currentGroup.name })}
                 maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
               >
-                Chat — {currentGroup.name}
+                {t('syncplay.overlay.chat_title', { room: currentGroup.name })}
               </Text>
               <TouchableOpacity
                 testID="syncPlayChatClose"

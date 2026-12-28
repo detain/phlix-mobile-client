@@ -45,10 +45,15 @@ describe('serverUnreachableCopy (MOB-35)', () => {
   });
 
   it('no consumer re-types the stem literally (drift guard)', () => {
+    // S-mui-014 (mobile-ui-015): the Home blackout lane is now ONE whole-
+    // sentence catalog key (`errors.home_server_blackout`) — the stem+tail JS
+    // concat is gone, so the policy file no longer imports the stem module at
+    // all. The literal-stem ban still covers it; the import pin now applies
+    // to the transport lane, which still stitches stem + its own remedy tail.
     for (const rel of ['../../api/client.ts', '../../screens/homeFailurePolicy.ts']) {
       const src = read(rel);
       expect(src).not.toContain("Can't reach your Phlix server");
-      expect(src).toContain("from '../utils/serverUnreachableCopy'");
     }
+    expect(read('../../api/client.ts')).toContain("from '../utils/serverUnreachableCopy'");
   });
 });

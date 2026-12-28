@@ -27,6 +27,7 @@ import { hashGroupPassword } from '../../syncplay/sha256';
 import { describeSyncPlayRestError } from '../../syncplay/syncplayErrors';
 import { fireHaptic } from '../../utils/haptics';
 import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
+import { t } from '../../i18n'; // S-mui-014 (mobile-ui-015): whole-sentence catalog keys
 // MW-123: the StyleSheet in this file reads the token family (see
 // src/theme/tokens.ts for the law; the ESLint overrides in .eslintrc.js pin
 // this file converted — raw hex here is now an error, not a census entry).
@@ -245,7 +246,11 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
 
             <Text style={styles.groupName}>{currentGroup.name}</Text>
             <Text style={styles.groupInfo}>
-              {isHost ? 'You are the host' : `Host: ${currentGroup.members.find((m) => m.id === currentGroup.hostId)?.name ?? 'Unknown'}`}
+              {isHost
+                ? t('syncplay.room.you_are_host')
+                : t('syncplay.room.host_label', {
+                    host: currentGroup.members.find((m) => m.id === currentGroup.hostId)?.name ?? t('syncplay.room.host_unknown'),
+                  })}
             </Text>
 
             {/* M-MOBILE-06 — private rooms were unjoinable because the id the
@@ -384,12 +389,19 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                       // the meta line's facts — otherwise the row gained a
                       // name and lost "N members • Host: X".
                       accessibilityRole="button"
-                      accessibilityLabel={`Join ${room.name}, ${pluralize(room.memberCount, 'member')}, hosted by ${room.hostName}`}
+                      accessibilityLabel={t('syncplay.modal.room_join_label', {
+                        name: room.name,
+                        members: pluralize(room.memberCount, 'member'),
+                        host: room.hostName,
+                      })}
                     >
                       <View style={styles.roomInfo}>
                         <Text style={styles.roomName}>{room.name}</Text>
                         <Text style={styles.roomMeta}>
-                          {pluralize(room.memberCount, 'member')} • Host: {room.hostName}
+                          {t('syncplay.modal.room_meta', {
+                            members: pluralize(room.memberCount, 'member'),
+                            host: room.hostName,
+                          })}
                         </Text>
                       </View>
                       <Text style={styles.joinIcon} accessibilityRole="presentation">▶</Text>
