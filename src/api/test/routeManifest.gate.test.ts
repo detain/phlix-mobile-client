@@ -9,9 +9,10 @@
  * WHAT IT PINS: every URL the mobile app's request-issuing code can put on
  * the wire is tuple-exact against the VENDORED phlix-server route manifest.
  * The expected set comes from the SERVER side only — `server-route-manifest.json`
- * is a byte-for-byte copy of the `dist/server-route-manifest.json` shipped by
- * the EXACT pinned tag `github:detain/phlix-contracts#v0.5.9` — a fresh
- * `npm ci` must reproduce this file (S-monce-005 / reviews mobile-once-007) —
+ * is a byte-for-byte copy of the `dist/server-route-manifest.json` TAGGED in
+ * contracts v0.5.10 (md5 a03f7dfd…, 436 tuples @ server 7c78e57a; rotated by
+ * S-ctr-019 ahead of the package.json pin #v0.5.9 — the skew is LEDGERED in the
+ * integrity test below, S-monce-005 / reviews mobile-once-007) —
  * (provenance: server sha inside) — never from anything derived off this
  * client. A manifest derived from the client it checks would self-adjust and
  * pass every defect it exists to catch (S276/S279/S264 all shipped BECAUSE no
@@ -231,27 +232,33 @@ const TOTAL_SITES = Object.values(PER_MODULE_COVERAGE).reduce((a, b) => a + b, 0
 export const CS46_CURRENCY_TOKEN = 'CS46CURRENCYPINX9X1';
 
 describe('S280 route gate — vendored manifest integrity', () => {
-  it('is the contracts artifact shipped by the pinned tag v0.5.9 (server 262f01d3)', () => {
-    // S-monce-005 (2026-12-28, reviews mobile-once-007): the vendored file is
-    // NOW the byte-for-byte `dist/server-route-manifest.json` of the EXACT
-    // package.json pin `github:detain/phlix-contracts#v0.5.9` (md5
-    // 626e475b3ad74a7b670d0554ae0c027e — regen #39 @ serverSha 262f01d3:
-    // 418 tuples, Application 379 / WebPortal 50 / shared 11; cmp-verified
-    // tag blob → installed package → this file). The PRIOR era (this file at
-    // md5 8c1bc531…, regen #42 @ serverSha 90b1dd4b, 436 tuples) was vendored
-    // from UNTAGGED contracts master `febbeac8…` by S-mobile-once-58 on
-    // 2026-12-11 — ahead of any contracts release carrying those bytes — so a
-    // fresh `npm ci` at the v0.5.9 pin could not reproduce the file the law
-    // describes, and a contributor following "re-vendor from contracts" would
-    // silently drop 18 tuples (provenance skew, not test rot). The shrink is
-    // safe for THIS client: all 18 delta tuples (livetv rails, people, lyrics,
+  it('is the contracts artifact tagged in v0.5.10 (server 7c78e57a)', () => {
+    // S-ctr-019 (2026-12-28, run d28ctr03): the vendored file is NOW the
+    // byte-for-byte `dist/server-route-manifest.json` TAGGED in contracts
+    // v0.5.10 (tag peel 56d3b7fe; md5 a03f7dfdf87cfa76df8a147ae8274d07 —
+    // regen #43 @ serverSha 7c78e57a: 436 tuples; cmp-verified tag blob →
+    // this file). This is the return the S-monce-005 cure predicted verbatim:
+    // "the 436-tuple bytes return the moment contracts tags a release carrying
+    // regen #42+ and mobile re-vendors to THAT tag" — v0.5.10 IS that tag, and
+    // these bytes supersede the v0.5.9-era 418-tuple copy (md5 626e475b…,
+    // regen #39 @ serverSha 262f01d3) this file carried since the pin wave.
+    // The +18 tuples over the 418-era set (livetv rails, people, lyrics,
     // readiness, auth password legs, playlists import/export, admin plugins
-    // jobs) are never issued from this tree — every scanned site is
-    // tuple-exact against the 418-route set (measured: zero unserved). The
-    // 436-tuple bytes return the moment contracts tags a release carrying
-    // regen #42+ and mobile re-vendors to THAT tag — vendoring beyond the
-    // published pin is what forked the artifact here and is forbidden by this
-    // law: pin first, vendor second, one tag, one byte string.
+    // jobs) are additions-only server routes, never issued from this tree —
+    // every scanned site stays tuple-exact against the 436-route set
+    // (measured: zero unserved; additions cannot unserve anything).
+    // LEDGERED SKEW (disclosed per the S-ctr-019 seat-drift law): package.json
+    // still pins `github:detain/phlix-contracts#v0.5.9`. The estate-wide copy
+    // rotation is this ONE cascade row; moving the pin is a separate DEP-WAVE
+    // job, because v0.5.10 carries typed-breaking union narrowings that need a
+    // compile against the new d.ts, not a string bump. Until that wave lands,
+    // a fresh `npm ci` at #v0.5.9 does NOT reproduce this file — the
+    // S-monce-005 "pin first, vendor second" equivalence runs vendor-first
+    // HERE, keyed to a PUBLISHED tag (never untagged master, which is the fork
+    // class that finding convicted: the PRIOR era vendored md5 8c1bc531… from
+    // UNTAGGED master `febbeac8…` by S-mobile-once-58 on 2026-12-11 ahead of
+    // any release carrying those bytes). The dep wave rotates the pin, the
+    // docs and this note in the same commit; retire the skew there.
     // Earlier eras, verbatim below.
     // Byte-for-byte copy of @phlix/contracts dist/server-route-manifest.json
     // at UNTAGGED master `6335d818…` (md5 c2111cd37f2d1f3148c7ff741e214570 —
@@ -274,9 +281,9 @@ describe('S280 route gate — vendored manifest integrity', () => {
     // (POST /auth/logout, GET/DELETE /auth/sessions) are never issued from
     // this tree: additions-only, every other leg of this gate unchanged.
     // Provenance below is the artifact's own, never re-derived here.
-    expect(manifest.provenance.serverSha).toBe('262f01d3785f9a674ab18293809f3462c64ea077');
-    expect(manifest.provenance.total).toBe(418);
-    expect(manifest.routes).toHaveLength(418);
+    expect(manifest.provenance.serverSha).toBe('7c78e57a4ffe3ac459ad3568df9fd718a20b2aab');
+    expect(manifest.provenance.total).toBe(436);
+    expect(manifest.routes).toHaveLength(436);
     expect(manifest.provenance.generator).toBe('scripts/generate-server-route-manifest.mjs');
   });
 });
