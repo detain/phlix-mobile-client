@@ -84,7 +84,7 @@ export function isBuiltInThemeId(id: string): id is BuiltInThemeId {
 export type MobilePalette = Record<ColorToken, string>;
 
 /**
- * Server token key → mobile slot. UNMAPPED slots (black) keep their literal:
+ * Server token key → mobile slot. UNMAPPED slots (black, noticeInk) keep their literal:
  * true-black video underlays are theme-invariant. `danger`/`dangerText`
  * share `--error` because the package vocabulary has no separate
  * destructive-ink key; the slot keeps its own fallback on non-hex values.
@@ -105,8 +105,14 @@ export const MOBILE_SLOT_SOURCE_TOKENS: ReadonlyArray<
   ['textMuted', '--text-faint'],
   ['placeholderText', '--text-subtle'],
   ['link', '--accent'],
+  // S-mui-019: the on-accent ink travels with the accent (every built-in
+  // ships the same #2a1804); the status inks follow their package roles.
+  ['textOnAccent', '--text-on-accent'],
   ['danger', '--error'],
   ['dangerText', '--error'],
+  ['successText', '--success'],
+  ['warningInk', '--warning'],
+  ['noticeInk', null],
   ['black', null],
 ];
 

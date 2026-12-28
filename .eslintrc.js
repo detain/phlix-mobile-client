@@ -32,6 +32,13 @@ module.exports = {
       files: [
         'src/screens/PlayerScreen.tsx',
         'src/components/syncplay/SyncPlayModal.tsx',
+        // S-mui-019 (findings mobile-ui-021/022/025): the navigator chrome
+        // and the two auth-gate screens converted in this wave — chrome
+        // derives from useThemePalette() and every ink rides a slot, so no
+        // raw hex literal may return to these files.
+        'src/navigation/RootNavigator.tsx',
+        'src/screens/LoginScreen.tsx',
+        'src/screens/ProfileSelectScreen.tsx',
       ],
       rules: {
         // The base @react-native config sets no no-restricted-syntax

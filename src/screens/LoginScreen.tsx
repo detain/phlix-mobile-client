@@ -6,7 +6,7 @@
  */
 
 // src/screens/LoginScreen.tsx
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SERVER_HOST } from '../utils/serverLabel';
 import {
   View,
@@ -29,6 +29,12 @@ import { apiErrorMessage } from '../api/client';
 // replay in RootNavigator drains the park through the linking table.
 import { parkPendingDeepLink } from '../navigation/deepLinkGate';
 import { colors } from '../theme/tokens'; // S-ui-17: AA placeholder ink
+// S-mui-019 (findings mobile-ui-021/022/025): the convicted #0066cc ink and
+// #dc3545 error sites move to the AA palette slots AND follow the live theme
+// (memoized per palette); the static `colors` import stays for the
+// placeholder law (wmin61UiPins pins placeholderTextColor={colors.placeholderText}).
+import { useThemePalette } from '../theme/useTheme';
+import type { MobilePalette } from '../theme/serverTheme';
 import { webAuthnService } from '../services/WebAuthnService';
 import {
   cleanUsername,
@@ -71,6 +77,11 @@ function resolveServerTarget(rawField: string): string {
 }
 
 const LoginScreen: React.FC = () => {
+  // S-mui-019: the themed half of the stylesheet follows the live palette
+  // (one memoized derivation per theme change); layout-only styles stay
+  // module-level StyleSheet entries.
+  const palette = useThemePalette();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
   // M-MOBILE-73 (review mobile__casualgamer Minor 1): "sign out and you
   // retype the server URL" no more — the last-connected address is a
   // persisted preference (setServerUrl runs on every login), not a secret.
@@ -452,7 +463,7 @@ const LoginScreen: React.FC = () => {
               accessibilityState={{ disabled: isLoading, busy: isLoading }}
             >
               {isLoading ? (
-                <ActivityIndicator color="#fff" />
+                <ActivityIndicator color={palette.textOnAccent} />
               ) : (
                 <Text style={styles.loginButtonText}>
                   {mode === 'signup' ? 'Create account' : 'Sign in'}
@@ -495,7 +506,7 @@ const LoginScreen: React.FC = () => {
                 disabled={passkeyBusy || isLoading}
               >
                 {passkeyBusy ? (
-                  <ActivityIndicator color="#0066cc" />
+                  <ActivityIndicator color={palette.link} />
                 ) : (
                   <Text style={styles.passkeyButtonText}>
                     🔑 Sign in with a passkey
@@ -548,10 +559,19 @@ const LoginScreen: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+/**
+ * S-mui-019: the palette-derived half of the form's stylesheet — every
+ * previously hand-copied ink/ground literal (the retired CON-23 accent, the
+ * sub-AA #dc3545 error ink, the app shell) now rides a MobilePalette slot.
+ * The primary-button FILL moves to the link accent and its label/spinner to
+ * the matching dark on-accent ink: white-on-amber measures 2.1:1, the cured
+ * pairing measures 8.36. rgba() notice containers stay (MW-123 scope note).
+ */
+function makeStyles(palette: MobilePalette) {
+  return StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0f0f1a',
+    backgroundColor: palette.appBackground,
   },
   scrollContent: {
     flexGrow: 1,
@@ -569,11 +589,11 @@ const styles = StyleSheet.create({
   appName: {
     fontSize: 32,
     fontWeight: '700',
-    color: '#fff',
+    color: palette.textPrimary,
   },
   tagline: {
     fontSize: 16,
-    color: '#888',
+    color: palette.textSecondary,
     marginTop: 4,
   },
   form: {
@@ -586,7 +606,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   errorText: {
-    color: '#dc3545',
+    color: palette.dangerText,
     fontSize: 14,
     textAlign: 'center',
   },
@@ -598,7 +618,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   noticeText: {
-    color: '#28a745',
+    color: palette.successText,
     fontSize: 14,
     textAlign: 'center',
   },
@@ -608,11 +628,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   modeToggleText: {
-    color: '#0066cc',
+    color: palette.link,
     fontSize: 14,
   },
   signupHint: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 12,
     textAlign: 'center',
     marginTop: 8,
@@ -622,28 +642,30 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   inputHelp: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 12,
     marginTop: 6,
     lineHeight: 17,
   },
   inputLabel: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 14,
     marginBottom: 8,
   },
   input: {
-    backgroundColor: '#1a1a2e',
+    // The wmin61UiPins placeholder-contrast ground: the field rides the
+    // sheet slot, exactly the value that ground was measured on.
+    backgroundColor: palette.sheetBackground,
     borderRadius: 12,
     paddingHorizontal: 16,
     paddingVertical: 14,
     fontSize: 16,
-    color: '#fff',
+    color: palette.textPrimary,
     borderWidth: 1,
-    borderColor: '#2d2d44',
+    borderColor: palette.cardSurface,
   },
   loginButton: {
-    backgroundColor: '#0066cc',
+    backgroundColor: palette.link,
     borderRadius: 12,
     paddingVertical: 16,
     alignItems: 'center',
@@ -653,7 +675,7 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
   loginButtonText: {
-    color: '#fff',
+    color: palette.textOnAccent,
     fontSize: 16,
     fontWeight: '600',
   },
@@ -664,10 +686,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 12,
     borderWidth: 1,
-    borderColor: '#0066cc',
+    borderColor: palette.link,
   },
   passkeyButtonText: {
-    color: '#0066cc',
+    color: palette.link,
     fontSize: 16,
     fontWeight: '600',
   },
@@ -675,10 +697,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   footerText: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 12,
     textAlign: 'center',
   },
-});
+  });
+}
 
 export default LoginScreen;

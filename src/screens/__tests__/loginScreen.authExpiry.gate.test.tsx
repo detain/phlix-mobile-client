@@ -173,6 +173,25 @@ jest.mock('../../stores/useAuthStore', () => {
   };
 });
 
+// S-mui-019 (findings mobile-ui-021/022/025): LoginScreen's stylesheet now
+// reads the LIVE palette through useThemePalette(), which is this store — and
+// the real hook is a zustand useSyncExternalStore the react mock above cannot
+// host. Same passthrough shape as the auth store: the selector hook reads the
+// REAL store state, so the setServerUrl leg below still lands where the screen
+// reads it (and themePalette rides its tokens.ts default).
+jest.mock('../../stores/useSettingsStore', () => {
+  const actual = jest.requireActual('../../stores/useSettingsStore');
+  const real = actual.useSettingsStore;
+  const hook = (sel: (s: any) => unknown) => sel(real.getState());
+  return {
+    useSettingsStore: Object.assign(hook, {
+      getState: () => real.getState(),
+      setState: (partial: object) => real.setState(partial),
+      subscribe: (cb: unknown) => real.subscribe(cb as never),
+    }),
+  };
+});
+
 // ── inert collaborator mocks: the rail's best-effort teardown legs. Their
 // behavior is pinned in useAuthStore.test.ts / client.test.ts; here they must
 // merely not throw.

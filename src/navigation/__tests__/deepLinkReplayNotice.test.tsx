@@ -142,6 +142,16 @@ jest.mock('../../stores/useAuthStore', () => {
   return { __state: state, useAuthStore: hook };
 });
 
+// S-mui-019: the chrome now reads the LIVE palette through this store and the
+// real hook is a zustand useSyncExternalStore the HookHost cannot host — inert
+// selector hook over the tokens.ts defaults (rootNavigatorSecurity shape).
+jest.mock('../../stores/useSettingsStore', () => {
+  const tokens = jest.requireActual('../../theme/tokens');
+  const state = { themePalette: tokens.colors };
+  const hook = (sel: (s: unknown) => unknown) => sel(state);
+  return { __state: state, useSettingsStore: hook };
+});
+
 // Navigators and chrome become inert element types: RootNavigator builds
 // the whole screen tree at module scope and this suite must not require
 // any of it (same stub set as rootNavigatorSecurity.test.tsx).

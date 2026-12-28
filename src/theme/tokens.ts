@@ -80,10 +80,31 @@ export const colors = {
    * accent role). src/theme/tokens.contract.test.ts pins this literal against
    * both package artifacts; never hand-edit without a package move. */
   link: '#f5a524',
+  /** Ink that sits ON a link-filled surface (primary buttons, avatar tiles,
+   * the in-flight spinner). S-mui-019 (findings mobile-ui-021/022/025): the
+   * cured accent is a light amber, so the old white-on-fill label measures
+   * 2.1:1 on it — every surface that moves its FILL to colors.link must
+   * pair it with this dark on-accent ink instead (8.36 measured). Mirrors
+   * the package --text-on-accent, which is the same #2a1804 in all three
+   * built-ins (contract sweep: aligned, no exclusion). */
+  textOnAccent: '#2a1804',
   /** Destructive action ground (leave group, delete). */
   danger: '#cc3333',
   /** Destructive TEXT on dark grounds (error lines) — lighter than danger. */
   dangerText: '#ff6666',
+  /** Positive notice TEXT on dark grounds (signup confirmations) — the
+   * MW-123-era #28a745 promoted to a slot when S-mui-019 brought
+   * LoginScreen into the raw-hex ratchet (6.07 on the app shell). */
+  successText: '#28a745',
+  /** Warning amber for the offline pill's border ring (S-mui-019): the iOS
+   * system warning value the pill shipped since phlix-mobile-ui-060, now a
+   * named slot (6.51 on its card ground — clears the 3:1 non-text floor).
+   * Deliberately divergent from nocturne --warning (contract exclusion). */
+  warningInk: '#ff9f0a',
+  /** Transient-notice ink (the deep-link replay sentence) — refreshNotice's
+   * #ccc (8.33 on its card ground). UNMAPPED: the package vocabulary has no
+   * notice-ink key, so this literal survives every theme, like black. */
+  noticeInk: '#ccc',
   /** True black underlays (player letterbox, video surface). */
   black: '#000',
 } as const;

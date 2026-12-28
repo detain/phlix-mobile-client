@@ -60,6 +60,14 @@ import { InsecureConnectionBanner } from '../components/ui/InsecureConnectionBan
 import { createExitGuardHandler, EXIT_CONFIRM } from '../utils/exitGuard';
 import { fireHaptic } from '../utils/haptics';
 import { TEXT_MAX_FONT_SIZE_MULTIPLIER } from '../utils/textScalePolicy';
+// S-mui-019 (findings mobile-ui-021/022/025): the navigator chrome now reads
+// the LIVE theme palette (memoized per theme) instead of the hand-copied
+// sheet/accent gray literals; the module-level pill/notice styles consume the
+// static tokens (the MW-123 ratchet roster covers this file — no raw hex
+// literal may return).
+import { colors } from '../theme/tokens';
+import { useThemePalette } from '../theme/useTheme';
+import type { MobilePalette } from '../theme/serverTheme';
 // phlix-mobile-ui-060: the root offline pill consumes the SAME NetInfo seam
 // the download gate (DownloadService) trusts — one classifier, one listener
 // contract. See the component's docblock below.
@@ -104,14 +112,48 @@ const TAB_ICONS = {
   Settings: 'settings',
 } as const;
 
-const TabIcon = ({ name, focused }: { name: string; focused: boolean }) => {
+/**
+ * S-mui-019 (findings mobile-ui-021/022/025): the one derivation every
+ * navigator chrome reads — header ground/ink and tabBar ground/border/tints
+ * all come from the palette's slots, so a theme change repaints the chrome
+ * (each navigator memoizes this per palette) and the retired #0066cc active
+ * tint lives on only as the AA link token (8.36 on the sheet ground).
+ * Exported PURE (no hooks) so the gate test can drive it with both built-in
+ * palettes without a renderer.
+ */
+export function navigatorChrome(palette: MobilePalette) {
+  return {
+    header: {
+      headerStyle: { backgroundColor: palette.sheetBackground },
+      headerTintColor: palette.textPrimary,
+    },
+    tabBar: {
+      tabBarStyle: {
+        backgroundColor: palette.sheetBackground,
+        borderTopColor: palette.cardSurface,
+      },
+      tabBarActiveTintColor: palette.link,
+      tabBarInactiveTintColor: palette.textSecondary,
+    },
+  };
+}
+
+const TabIcon = ({
+  name,
+  focused,
+  palette,
+}: {
+  name: string;
+  focused: boolean;
+  palette: MobilePalette;
+}) => {
   const glyph = TAB_ICONS[name as keyof typeof TAB_ICONS] ?? 'help-outline';
   return (
     <View style={[styles.tabIcon, focused && styles.tabIconFocused]}>
       <MaterialIcons
         name={glyph}
         size={20}
-        color={focused ? '#0066cc' : '#888'}
+        color={focused ? palette.link : palette.textSecondary}
         maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
       />
     </View>
@@ -119,12 +161,14 @@ const TabIcon = ({ name, focused }: { name: string; focused: boolean }) => {
 };
 
 // Home Stack
-const HomeStackNavigator = () => (
+const HomeStackNavigator = () => {
+  const palette = useThemePalette();
+  const chrome = useMemo(() => navigatorChrome(palette), [palette]);
+  return (
   <HomeStack.Navigator
     id={undefined}
     screenOptions={{
-      headerStyle: { backgroundColor: '#1a1a2e' },
-      headerTintColor: '#fff',
+      ...chrome.header,
       headerTitleStyle: { fontWeight: '600' },
     }}
   >
@@ -144,16 +188,17 @@ const HomeStackNavigator = () => (
       options={{ headerShown: false }}
     />
   </HomeStack.Navigator>
-);
+  );
+};
 
 // Library Stack
-const LibraryStackNavigator = () => (
+const LibraryStackNavigator = () => {
+  const palette = useThemePalette();
+  const chrome = useMemo(() => navigatorChrome(palette), [palette]);
+  return (
   <LibraryStack.Navigator
     id={undefined}
-    screenOptions={{
-      headerStyle: { backgroundColor: '#1a1a2e' },
-      headerTintColor: '#fff',
-    }}
+    screenOptions={chrome.header}
   >
     {/* S-ui-40 (phlix-mobile-ui-064): header now matches the tab label
         'Library' — one concept, one name across the chrome. */}
@@ -168,7 +213,8 @@ const LibraryStackNavigator = () => (
       options={{ headerShown: false }}
     />
   </LibraryStack.Navigator>
-);
+  );
+};
 
 // Tab Navigator
 // M-MOBILE-36 (review mobile__gameux): the fixed 60/8 box ignored the device
@@ -177,22 +223,26 @@ const LibraryStackNavigator = () => (
 // the inset (paddingBottom carries it; height follows) instead of fighting it.
 const TabNavigator = () => {
   const insets = useSafeAreaInsets();
+  const palette = useThemePalette();
+  const chrome = useMemo(() => navigatorChrome(palette), [palette]);
   return (
   <Tab.Navigator
     id={undefined}
     screenOptions={({ route }) => ({
       headerShown: false,
+      ...chrome.tabBar,
+      // M-MOBILE-36 geometry law: the bar GROWS by the bottom inset — the
+      // chrome object carries only the palette colors, the box rides here.
       tabBarStyle: {
-        backgroundColor: '#1a1a2e',
-        borderTopColor: '#2d2d44',
+        ...chrome.tabBar.tabBarStyle,
         height: 60 + Math.max(0, insets.bottom - 8),
         paddingBottom: Math.max(8, insets.bottom),
         paddingTop: 8,
       },
-      tabBarActiveTintColor: '#0066cc',
-      tabBarInactiveTintColor: '#888',
       // eslint-disable-next-line react/no-unstable-nested-components
-      tabBarIcon: ({ focused }) => <TabIcon name={route.name} focused={focused} />,
+      tabBarIcon: ({ focused }) => (
+        <TabIcon name={route.name} focused={focused} palette={palette} />
+      ),
       // M-MOBILE-40 (review mobile__gameux m6): tab switches get the light
       // impact the platform convention expects (Android; see haptics.ts for
       // the iOS venue law).
@@ -376,6 +426,10 @@ const OfflineConnectionPill: React.FC = () => {
 const RootNavigator = () => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const isLoading = useAuthStore((state) => state.isLoading);
+  // S-mui-019: the root-stack header chrome follows the live palette, one
+  // memoized derivation shared by every registered screen.
+  const palette = useThemePalette();
+  const chrome = useMemo(() => navigatorChrome(palette), [palette]);
   // S-mui-032 (finding mobile-ui-042): one-shot slot for the replay-failure
   // notice. Null = nothing to say; the drain effect fills it ONLY on the
   // 'failed' arm, and the auto-retire timer below clears it on its own.
@@ -460,8 +514,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Profiles',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -470,8 +523,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Dashboard',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -480,8 +532,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Users',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -490,8 +541,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Libraries',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -500,8 +550,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Plugins',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -510,8 +559,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Auth Providers',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -520,8 +568,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Server Settings',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -530,8 +577,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Backup',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -540,8 +586,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Logs',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -550,8 +595,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'File Browser',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             {/* S-mobile-once-37b: admin parity slice routes (screens from
@@ -562,8 +606,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Health',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -572,8 +615,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Active Streams',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -582,8 +624,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Tasks',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -592,8 +633,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Live TV',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -602,8 +642,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Recordings',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -612,8 +651,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Music',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -622,8 +660,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Album',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -632,8 +669,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Photos',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -642,8 +678,7 @@ const RootNavigator = () => {
               options={({ route }) => ({
                 headerShown: true,
                 title: route.params?.title ?? 'Album',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               })}
             />
             <Stack.Screen
@@ -658,7 +693,7 @@ const RootNavigator = () => {
                 headerShown: false,
                 presentation: 'fullScreenModal',
                 animation: 'fade',
-                contentStyle: { backgroundColor: '#000' },
+                contentStyle: { backgroundColor: palette.black },
               }}
             />
             <Stack.Screen
@@ -667,8 +702,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Collections',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -677,8 +711,7 @@ const RootNavigator = () => {
               options={({ route }) => ({
                 headerShown: true,
                 title: route.params?.title ?? 'Collection',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               })}
             />
             <Stack.Screen
@@ -687,8 +720,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Favorites',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -697,8 +729,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Watch History',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -707,8 +738,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Passkeys',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             {/* phlix-mobile-ui-001 (review mobile__ui QA R-001, critical): the
@@ -724,8 +754,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Parental Controls',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             {/* S-mobile-once-44 (phlix-mobile-once-044): Settings→About.
@@ -738,8 +767,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'About',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             {/* S-mobile-once-33 (phlix-mobile-once-033): the Quick-Connect
@@ -754,8 +782,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Quick Connect',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             {/* S-mobile-once-10 (phlix-mobile-once-008): the hub member
@@ -772,8 +799,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Shared With Me',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -782,8 +808,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Requests',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -792,8 +817,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Accept Invite',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -802,8 +826,7 @@ const RootNavigator = () => {
               options={{
                 headerShown: true,
                 title: 'Cast',
-                headerStyle: { backgroundColor: '#1a1a2e' },
-                headerTintColor: '#fff',
+                ...chrome.header,
               }}
             />
             <Stack.Screen
@@ -845,8 +868,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   // M-MOBILE-36: scale 1.1 on an emoji was nearly invisible as a "selected"
-  // signal; the active tab now also sits in a tinted pill (same 0066cc family
-  // as the active tint).
+  // signal; the active tab now also sits in a tinted pill. The fill stays an
+  // rgba() composite (MW-123 scope note: no alpha family yet — PlayerScreen
+  // and SyncPlayModal carry the same precedent), while the icon INK above it
+  // follows the palette's link token (S-mui-019).
   tabIconFocused: {
     transform: [{ scale: 1.1 }],
     backgroundColor: 'rgba(0,102,204,0.22)',
@@ -863,12 +888,12 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#2d2d44',
+    backgroundColor: colors.cardSurface,
     borderRadius: 22,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderWidth: 1,
-    borderColor: '#ff9f0a',
+    borderColor: colors.warningInk,
     zIndex: 1001,
     elevation: 8,
   },
@@ -877,7 +902,7 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   offlinePillText: {
-    color: '#fff',
+    color: colors.textPrimary,
     fontSize: 14,
     fontWeight: '600',
     maxWidth: 240,
@@ -885,23 +910,23 @@ const styles = StyleSheet.create({
   // S-mui-032: the offline pill's box shape (the repo's notice idiom) in
   // neutral ink — a spoken drop, not an alarm. zIndex one above the
   // offline pill's 1001: the notice is transient and must be READ while
-  // it stands. Text rides refreshNotice's own ink (#ccc / 14).
+  // it stands. Text rides refreshNotice's own ink (the noticeInk token / 14).
   deepLinkNotice: {
     position: 'absolute',
     // bottom is derived per-device from the tab-band law above
     // (never a static number — M-MOBILE-77).
     alignSelf: 'center',
-    backgroundColor: '#2d2d44',
+    backgroundColor: colors.cardSurface,
     borderRadius: 22,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderWidth: 1,
-    borderColor: '#888',
+    borderColor: colors.textSecondary,
     zIndex: 1002,
     elevation: 8,
   },
   deepLinkNoticeText: {
-    color: '#ccc',
+    color: colors.noticeInk,
     fontSize: 14,
     fontWeight: '600',
     maxWidth: 240,

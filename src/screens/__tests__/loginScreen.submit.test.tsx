@@ -152,9 +152,13 @@ jest.mock('../../stores/useAuthStore', () => {
 });
 
 jest.mock('../../stores/useSettingsStore', () => {
+  const tokens = jest.requireActual('../../theme/tokens');
   const state = {
     serverUrl: '',
     setServerUrl: jest.fn(),
+    // S-mui-019: LoginScreen's stylesheet now follows the LIVE palette, so
+    // the hook needs the slot (tokens.ts defaults — the boot palette).
+    themePalette: tokens.colors,
   };
   const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
     getState: () => state,

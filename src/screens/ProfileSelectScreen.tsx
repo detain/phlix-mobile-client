@@ -6,7 +6,7 @@
  */
 
 // src/screens/ProfileSelectScreen.tsx
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -23,9 +23,15 @@ import ModalSheet from '../components/ui/ModalSheet'; // MW-116
 import ProfilePinSheet from '../components/ui/ProfilePinSheet'; // S-mobile-once-09: server-verified PIN gate
 import { LoadingSpinner, ErrorView, EmptyState } from '../components/ui';
 import { useAuthStore } from '../stores/useAuthStore';
+import { colors } from '../theme/tokens'; // S-mui-019: AA placeholder ink (S-ui-17 token)
 import { useProfileStore } from '../stores/useProfileStore';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
 import { CHIP_TOUCH_LAYOUT } from '../utils/touchTargets'; // S-mui-021 (phlix-mobile-ui-024): 44pt chip floor
+// S-mui-019 (findings mobile-ui-021/022/025): the convicted #0066cc ink sites
+// (active border, badge, action buttons, fills) and the #dc3545 Delete ink
+// move to the AA palette slots, and the whole sheet follows the live theme.
+import { useThemePalette } from '../theme/useTheme';
+import type { MobilePalette } from '../theme/serverTheme';
 import {
   Profile,
   ratingToLabel,
@@ -44,6 +50,10 @@ const RATING_OPTIONS: ContentRatingLabel[] = [
 ];
 
 const ProfileSelectScreen: React.FC = () => {
+  // S-mui-019: the whole stylesheet follows the live theme (memoized per
+  // palette); the convicted #0066cc/#dc3545 inks are gone with it.
+  const palette = useThemePalette();
+  const styles = useMemo(() => makeStyles(palette), [palette]);
   const user = useAuthStore((state) => state.user);
   const userId = user?.id;
 
@@ -333,7 +343,7 @@ const ProfileSelectScreen: React.FC = () => {
             <TextInput
               style={styles.input}
               placeholder="Profile name"
-              placeholderTextColor="#888"
+              placeholderTextColor={colors.placeholderText}
               value={draftName}
               onChangeText={setDraftName}
               maxLength={50}
@@ -404,18 +414,27 @@ const ProfileSelectScreen: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+/**
+ * S-mui-019 (findings mobile-ui-021/022/025): the palette-derived stylesheet.
+ * The active-profile border, badge, action-button and chip/fill inks rode the
+ * retired CON-23 #0066cc (3.06 on this sheet — sub-AA) and Delete rode
+ * #dc3545 (3.77); they now read colors.link / colors.dangerText through the
+ * live palette. Fills that move to the amber accent pair with the dark
+ * on-accent ink (white-on-amber is 2.1:1).
+ */
+function makeStyles(palette: MobilePalette) {
+  return StyleSheet.create({
   header: {
     paddingHorizontal: 20,
     paddingVertical: 16,
   },
   headerTitle: {
-    color: '#fff',
+    color: palette.textPrimary,
     fontSize: 24,
     fontWeight: '700',
   },
   headerSubtitle: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 14,
     marginTop: 4,
   },
@@ -425,7 +444,7 @@ const styles = StyleSheet.create({
     flexGrow: 1,
   },
   profileCard: {
-    backgroundColor: '#1a1a2e',
+    backgroundColor: palette.sheetBackground,
     borderRadius: 12,
     marginBottom: 12,
     overflow: 'hidden',
@@ -433,7 +452,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   profileCardActive: {
-    borderColor: '#0066cc',
+    borderColor: palette.link,
   },
   profileMain: {
     flexDirection: 'row',
@@ -450,13 +469,13 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: '#0066cc',
+    backgroundColor: palette.link,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 16,
   },
   avatarPlaceholderText: {
-    color: '#fff',
+    color: palette.textOnAccent,
     fontSize: 20,
     fontWeight: '600',
   },
@@ -464,24 +483,24 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   profileName: {
-    color: '#fff',
+    color: palette.textPrimary,
     fontSize: 16,
     fontWeight: '600',
   },
   profileMeta: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 13,
     marginTop: 4,
   },
   activeBadge: {
-    color: '#0066cc',
+    color: palette.link,
     fontSize: 12,
     fontWeight: '600',
   },
   profileActions: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    borderTopColor: '#2d2d44',
+    borderTopColor: palette.cardSurface,
   },
   actionButton: {
     flex: 1,
@@ -489,17 +508,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   actionButtonText: {
-    color: '#0066cc',
+    color: palette.link,
     fontSize: 14,
     fontWeight: '500',
   },
   actionButtonDanger: {
-    color: '#dc3545',
+    color: palette.dangerText,
     fontSize: 14,
     fontWeight: '500',
   },
   addButton: {
-    backgroundColor: '#0066cc',
+    backgroundColor: palette.link,
     marginHorizontal: 20,
     marginBottom: 20,
     paddingVertical: 14,
@@ -507,7 +526,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   addButtonText: {
-    color: '#fff',
+    color: palette.textOnAccent,
     fontSize: 16,
     fontWeight: '600',
   },
@@ -519,28 +538,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalCard: {
-    backgroundColor: '#1a1a2e',
+    backgroundColor: palette.sheetBackground,
     borderRadius: 16,
     padding: 24,
     width: '85%',
   },
   modalTitle: {
-    color: '#fff',
+    color: palette.textPrimary,
     fontSize: 20,
     fontWeight: '600',
     marginBottom: 16,
     textAlign: 'center',
   },
   input: {
-    backgroundColor: '#2d2d44',
+    backgroundColor: palette.cardSurface,
     borderRadius: 8,
     padding: 14,
     marginBottom: 16,
-    color: '#fff',
+    color: palette.textPrimary,
     fontSize: 16,
   },
   fieldLabel: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 13,
     marginBottom: 8,
   },
@@ -553,7 +572,7 @@ const styles = StyleSheet.create({
     // S-mui-021 (phlix-mobile-ui-024): 44pt floor from the shared pure
     // layout — the chip was a ~25pt pill (paddingVertical 6 on 13pt ink).
     ...CHIP_TOUCH_LAYOUT,
-    backgroundColor: '#2d2d44',
+    backgroundColor: palette.cardSurface,
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -561,24 +580,24 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   ratingChipActive: {
-    backgroundColor: '#0066cc',
+    backgroundColor: palette.link,
   },
   ratingChipText: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 13,
   },
   ratingChipTextActive: {
-    color: '#fff',
+    color: palette.textOnAccent,
     fontWeight: '600',
   },
   submitButton: {
-    backgroundColor: '#0066cc',
+    backgroundColor: palette.link,
     borderRadius: 8,
     padding: 14,
     alignItems: 'center',
   },
   submitButtonText: {
-    color: '#fff',
+    color: palette.textOnAccent,
     fontSize: 16,
     fontWeight: '600',
   },
@@ -588,9 +607,10 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   cancelButtonText: {
-    color: '#888',
+    color: palette.textSecondary,
     fontSize: 16,
   },
-});
+  });
+}
 
 export default ProfileSelectScreen;

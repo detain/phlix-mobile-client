@@ -144,6 +144,17 @@ jest.mock('../../stores/useAuthStore', () => {
   return { __state: state, useAuthStore: hook };
 });
 
+// S-mui-019 (findings mobile-ui-021/022/025): the navigator chrome now reads
+// the LIVE palette through useThemePalette(), which is this store — and the
+// real hook is a zustand useSyncExternalStore the HookHost above cannot host.
+// Inert selector hook over the tokens.ts defaults (useTheme.test.ts shape).
+jest.mock('../../stores/useSettingsStore', () => {
+  const tokens = jest.requireActual('../../theme/tokens');
+  const state = { themePalette: tokens.colors };
+  const hook = (sel: (s: unknown) => unknown) => sel(state);
+  return { __state: state, useSettingsStore: hook };
+});
+
 // Navigators and chrome become inert element types: RootNavigator builds
 // the whole screen tree at module scope and this suite must not require
 // any of it. Screen registration SHAPE is source-pinned elsewhere

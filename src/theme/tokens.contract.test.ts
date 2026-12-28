@@ -97,6 +97,15 @@ const DELIBERATE_EXCLUSIONS: Partial<Record<ColorToken, string>> = {
     'destructive ground (#cc3333) of the MW-123 palette; nocturne --error is #ef5e57',
   dangerText:
     'destructive ink (#ff6666) deliberately lighter than danger on dark grounds; nocturne --error is #ef5e57',
+  // S-mui-019 (findings mobile-ui-021/022/025): the two status inks the
+  // ratchet migration surfaced. Both keep the app-palette value they shipped
+  // since before the package (LoginScreen noticeText, the offline pill
+  // border); textOnAccent is deliberately NOT listed — its literal equals
+  // nocturne --text-on-accent, so the sweep passes it aligned.
+  successText:
+    'MW-123-era positive notice ink (#28a745, 6.07 on the app shell) predating the package; nocturne --success is #61c073',
+  warningInk:
+    'iOS system warning amber (#ff9f0a) the offline pill has bordered with since phlix-mobile-ui-060 (6.51 on its card ground); nocturne --warning is #e8a33d',
 };
 
 describe('every MOBILE_SLOT_SOURCE_TOKENS literal default vs nocturne (S-tokens-021)', () => {

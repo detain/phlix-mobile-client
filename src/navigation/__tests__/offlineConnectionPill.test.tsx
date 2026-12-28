@@ -197,6 +197,15 @@ jest.mock('../../stores/useAuthStore', () => {
   const hook = (sel: (s: unknown) => unknown) => sel(state);
   return { __state: state, useAuthStore: hook };
 });
+// S-mui-019: the chrome now reads the LIVE palette through this store and the
+// real hook is a zustand useSyncExternalStore the HookHost cannot host — inert
+// selector hook over the tokens.ts defaults (rootNavigatorSecurity shape).
+jest.mock('../../stores/useSettingsStore', () => {
+  const tokens = jest.requireActual('../../theme/tokens');
+  const state = { themePalette: tokens.colors };
+  const hook = (sel: (s: unknown) => unknown) => sel(state);
+  return { __state: state, useSettingsStore: hook };
+});
 jest.mock('@react-navigation/native-stack', () => ({
   createNativeStackNavigator: () => ({ Navigator: 'Navigator', Screen: 'Screen' }),
 }));
