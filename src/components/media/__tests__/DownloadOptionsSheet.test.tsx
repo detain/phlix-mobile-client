@@ -140,6 +140,9 @@ jest.mock('../../../stores/useSettingsStore', () => {
 
 // ── wire fixtures (contracts playback.d.ts shapes, all required fields) ───
 import type { Rendition, SubtitleTrack } from '../../../types/playback';
+// S-monce-021: the estimated-bytes readout renders through the app-wide
+// formatter; the test pins the exact rendered string.
+import { formatFileSize } from '../../../utils/formatters';
 
 const baseRendition = (over: Partial<Rendition>): Rendition => ({
   id: '1080p',
@@ -174,8 +177,10 @@ import DownloadOptionsSheet, {
   buildSubtitleChoices,
   seedSubtitleChoiceForLanguage,
   defaultDownloadOptions,
+  estimateRungBytes,
   ORIGINAL_QUALITY,
   NO_SUBTITLE,
+  SERVER_SUPPORT_NOTE,
 } from '../DownloadOptionsSheet';
 
 const mockSettings = (jest.requireMock('../../../stores/useSettingsStore') as any)
@@ -233,6 +238,7 @@ const renderSheet = (
     itemName: string;
     ladder?: readonly Rendition[] | null;
     subtitleTracks?: readonly SubtitleTrack[] | null;
+    durationSeconds?: number | null;
     onCancel: jest.Mock;
     onConfirm: jest.Mock;
   },
@@ -244,6 +250,7 @@ const renderSheet = (
       itemName: props.itemName,
       ladder: props.ladder,
       subtitleTracks: props.subtitleTracks,
+      durationSeconds: props.durationSeconds,
       onCancel: props.onCancel,
       onConfirm: props.onConfirm,
     })
@@ -270,12 +277,40 @@ describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
         baseRendition({ id: '720p', label: '', height: 720, width: 1280 }),
         baseRendition({ id: '480p', label: '', height: 0, width: 0 }),
       ];
+      // S-monce-021: the rung rows now carry gated:true (the single-URL
+      // bridge cannot honor them). No duration passed ⇒ no estimates. The
+      // leading Original row is NOT gated (it is the lane that ships).
       expect(buildQualityChoices(ladder)).toEqual([
         { id: 'original', label: 'Original' },
-        { id: '1080p', label: '1080p HD' },
-        { id: '720p', label: '720p' },
-        { id: '480p', label: '480p' },
+        { id: '1080p', label: '1080p HD', gated: true },
+        { id: '720p', label: '720p', gated: true },
+        { id: '480p', label: '480p', gated: true },
       ]);
+    });
+
+    it('S-monce-021: with a duration, every rung with a bitrate carries estimatedBytes (rung bandwidth × duration)', () => {
+      const ladder = [
+        // 8 Mbps over 3600s = 8_000_000/8 * 3600 = 3_600_000_000 bytes.
+        baseRendition({ id: '1080p', label: '1080p HD', bitrate: 8_000_000 }),
+        baseRendition({ id: '480p', label: '480p', bitrate: 2_000_000, height: 480, width: 854 }),
+      ];
+      const choices = buildQualityChoices(ladder, 3600);
+      expect(choices[1]).toEqual({
+        id: '1080p',
+        label: '1080p HD',
+        gated: true,
+        estimatedBytes: 3_600_000_000,
+      });
+      expect(choices[2].estimatedBytes).toBe(900_000_000);
+    });
+
+    it('estimateRungBytes is honest: zero/absent/garbage inputs yield no size', () => {
+      expect(estimateRungBytes(8_000_000, 3600)).toBe(3_600_000_000);
+      expect(estimateRungBytes(8_000_000, 0)).toBeUndefined();
+      expect(estimateRungBytes(8_000_000, null)).toBeUndefined();
+      expect(estimateRungBytes(0, 3600)).toBeUndefined();
+      expect(estimateRungBytes(undefined, 3600)).toBeUndefined();
+      expect(estimateRungBytes(NaN, 3600)).toBeUndefined();
     });
   });
 
@@ -290,11 +325,13 @@ describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
         baseSubtitleTrack({ id: 's-2', label: '', language: 'spa' }),
         baseSubtitleTrack({ id: 's-3', label: '', language: '' }),
       ];
+      // S-monce-021: every track row is gated (no sidecar delivery today);
+      // 'None' leads ungated as the only selectable pick.
       expect(buildSubtitleChoices(tracks)).toEqual([
         { id: NO_SUBTITLE, label: 'None' },
-        { id: 's-1', label: 'English (CC)' },
-        { id: 's-2', label: 'spa' },
-        { id: 's-3', label: 's-3' },
+        { id: 's-1', label: 'English (CC)', gated: true },
+        { id: 's-2', label: 'spa', gated: true },
+        { id: 's-3', label: 's-3', gated: true },
       ]);
     });
   });
@@ -445,7 +482,7 @@ describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
       expect(rowFor(tree, 'subtitle', 's-1')).toBeDefined();
     });
 
-    it('confirm carries BOTH selections in one DownloadOptions payload', () => {
+    it('S-monce-021: gated picks are visible but NOT selectable — confirm carries Original + None', () => {
       const host = new HookHost();
       const onConfirm = jest.fn();
       let tree = renderSheet(host, {
@@ -455,17 +492,77 @@ describe('DownloadOptionsSheet (phlix-mobile-once-030)', () => {
         onCancel: jest.fn(),
         onConfirm,
       });
+      // Tapping a gated rung / track must not move the pick the bridge
+      // cannot honor: the rows render but their press is a no-op.
       press(rowFor(tree, 'quality', '1080p'));
       press(rowFor(tree, 'subtitle', 's-2'));
       tree = host.rerender();
-      // Exactly one selection per section after the picks.
-      expect(isRowSelected(rowFor(tree, 'quality', '1080p'))).toBe(true);
-      expect(isRowSelected(rowFor(tree, 'quality', 'original'))).toBe(false);
-      expect(isRowSelected(rowFor(tree, 'subtitle', 's-2'))).toBe(true);
-      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(false);
+      expect(isRowSelected(rowFor(tree, 'quality', '1080p'))).toBe(false);
+      expect(isRowSelected(rowFor(tree, 'quality', 'original'))).toBe(true);
+      expect(isRowSelected(rowFor(tree, 'subtitle', 's-2'))).toBe(false);
+      expect(isRowSelected(rowFor(tree, 'subtitle', null))).toBe(true);
+      // The gated rows carry the visible 'server support needed' note and
+      // the disabled flag; Original + None stay selectable.
+      expect(rowFor(tree, 'quality', '1080p')?.props.disabled).toBe(true);
+      const qNote = findOne(
+        tree,
+        (el) => el.props.testID === 'download-option-note-quality-1080p'
+      );
+      expect(qNote).toBeDefined();
+      expect(qNote!.props.children).toBe(SERVER_SUPPORT_NOTE);
+      const sNote = findOne(
+        tree,
+        (el) => el.props.testID === 'download-option-note-subtitle-s-2'
+      );
+      expect(sNote).toBeDefined();
+      expect(sNote!.props.children).toBe(SERVER_SUPPORT_NOTE);
+      expect(rowFor(tree, 'quality', 'original')?.props.disabled).toBeFalsy();
+      expect(rowFor(tree, 'subtitle', null)?.props.disabled).toBeFalsy();
       press(confirmButton(tree));
       expect(onConfirm).toHaveBeenCalledTimes(1);
-      expect(onConfirm).toHaveBeenCalledWith({ quality: '1080p', subtitleTrackId: 's-2' });
+      expect(onConfirm).toHaveBeenCalledWith({ quality: 'original', subtitleTrackId: null });
+    });
+
+    it('S-monce-021: with a duration, quality rows show an estimated-bytes readout', () => {
+      const host = new HookHost();
+      const sizedLadder = [
+        // 8 Mbps over 3600s = 3.6e9 bytes ≈ 3.36 GB.
+        baseRendition({ id: '1080p', label: '1080p HD', bitrate: 8_000_000 }),
+      ];
+      const tree = renderSheet(
+        host,
+        {
+          itemName: 'Item',
+          ladder: sizedLadder,
+          subtitleTracks: [],
+          onCancel: jest.fn(),
+          onConfirm: jest.fn(),
+          durationSeconds: 3600,
+        },
+        true
+      );
+      const estimate = findOne(
+        tree,
+        (el) => el.props.testID === 'download-option-estimate-quality-1080p'
+      );
+      expect(estimate).toBeDefined();
+      expect(estimate!.props.children).toBe(`~${formatFileSize(3_600_000_000)}`);
+      // No duration ⇒ no estimate is rendered (never an invented size).
+      const host2 = new HookHost();
+      const tree2 = renderSheet(
+        host2,
+        {
+          itemName: 'Item',
+          ladder: sizedLadder,
+          subtitleTracks: [],
+          onCancel: jest.fn(),
+          onConfirm: jest.fn(),
+        },
+        true
+      );
+      expect(
+        findOne(tree2, (el) => el.props.testID === 'download-option-estimate-quality-1080p')
+      ).toBeUndefined();
     });
 
     it('confirming without a touch sends Original + None', () => {

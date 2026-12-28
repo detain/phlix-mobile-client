@@ -174,7 +174,7 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   until completion. The Downloads tab lists active tasks first under a
   **Storage Used** capacity bar, and deleting a finished download names the
   bytes it frees. Tasks persist across app restarts, and the *Download over
-  Wi-Fi only* setting holds queued work until you're back on Wi-Fi. A creation-time options sheet lets you pick a quality and subtitle track for each download; those picks are stored on the download, but the native download still fetches the original file for now.<!-- S-mobile-once-32 -->
+  Wi-Fi only* setting holds queued work until you're back on Wi-Fi. A creation-time options sheet shows a quality and subtitle pick for each download; until the server ships a quality-parameterized download lane, every pick the native bridge cannot honor is visibly gated with a "server support needed" note (only **Original** quality and **None** subtitles are selectable) and each quality rung shows an estimated size, so the download always fetches the original file — your picks ride the task and are applied for real the day the server lane lands.<!-- S-mobile-once-32 -->
 - **Multi-user Profiles**: Manage per-user profiles (name, max content rating, optional PIN gate) and switch the active profile from Settings → Profiles
 - **Parental Controls**: **Settings → Parental controls → Schedules, Tags & Limits**
   opens a screen scoped to the **active profile** (with none selected it tells

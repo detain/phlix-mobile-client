@@ -668,14 +668,17 @@ class DownloadService {
       }
 
       // E2: getStreamUrl resolves the signed direct-play URL from media detail.
-      // phlix-mobile-once-030 honesty note: the creation-sheet selections
-      // (task.quality / task.subtitleTrackId) RIDE the task through queue,
-      // retry and persistence, but are not consumed on this lane yet — the
-      // server offers no quality-parameterized single-file route (direct play
-      // forwards the original container; ladder rungs are HLS media-playlists,
-      // not files), and the 5-arg native bridge takes a single URL. Until the
-      // rung-file / subtitle-sidecar lanes land, this fetches original bytes,
-      // exactly as before this step.
+      // S-monce-021 (finding phlix-mobile-once-022) restates this lane's law
+      // to what actually ships: this fetches the ORIGINAL bytes, and that is
+      // now the whole honest story because the creation sheet GATES every
+      // pick the single-URL bridge cannot honor — non-Original rungs and all
+      // subtitle rows are disabled and flagged 'server support needed'
+      // (DownloadOptionsSheet), so no user can believe a 480p pick is being
+      // downloaded. task.quality / task.subtitleTrackId still RIDE the task
+      // through queue, retry and persistence — the recorded preference the
+      // rung-file / subtitle-sidecar server lane will consume the day it
+      // lands; until then the only selectable quality is Original, which is
+      // exactly what this fetch delivers.
       // The total size is not known up front (no transcode probe here) — pass 0
       // and let the native downloader report the real size as it streams.
       // TODO(E3): use the transcode probe / Content-Length for an accurate total.
