@@ -55,7 +55,7 @@ See the source tree for the full `src/api/`, `src/stores/`, `src/screens/`, `src
 
 Jest preset `react-native` (`jest.config.js`). Setup in `jest.setup.js`. Test layout: `src/<dir>/__tests__/<file>.test.ts`. `moduleNameMapper`: `^@/(.*)$` → `<rootDir>/src/$1`.
 
-Route gate: `src/api/test/routeManifest.gate.test.ts` (a `test/` dir, not `__tests__/`) pins every URL this client can put on the wire tuple-exact against `src/api/test/server-route-manifest.json` — a byte-for-byte copy of `@phlix/contracts` `dist/server-route-manifest.json`. Re-vendor that file from contracts and move its `serverSha` pin; never regenerate it from this client.
+Route gate: `src/api/test/routeManifest.gate.test.ts` (a `test/` dir, not `__tests__/`) pins every URL this client can put on the wire tuple-exact against `src/api/test/server-route-manifest.json` — a byte-for-byte copy of the `dist/server-route-manifest.json` shipped by the EXACT contracts pin `github:detain/phlix-contracts#v0.5.9`, so a fresh `npm ci` reproduces the vendored file (mobile-once-007 / S-monce-005). Re-vendor that file from the INSTALLED package at the pinned tag and move its `serverSha` pin; never regenerate it from this client, and never vendor bytes from contracts master beyond the pinned tag — the contracts release train carries the regen, then mobile re-pins and re-vendors in step.
 
 ```bash
 npm test                                       # run full jest suite

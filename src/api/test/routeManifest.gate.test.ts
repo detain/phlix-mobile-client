@@ -9,7 +9,9 @@
  * WHAT IT PINS: every URL the mobile app's request-issuing code can put on
  * the wire is tuple-exact against the VENDORED phlix-server route manifest.
  * The expected set comes from the SERVER side only — `server-route-manifest.json`
- * is a byte-for-byte copy of `@phlix/contracts` `dist/server-route-manifest.json`
+ * is a byte-for-byte copy of the `dist/server-route-manifest.json` shipped by
+ * the EXACT pinned tag `github:detain/phlix-contracts#v0.5.9` — a fresh
+ * `npm ci` must reproduce this file (S-monce-005 / reviews mobile-once-007) —
  * (provenance: server sha inside) — never from anything derived off this
  * client. A manifest derived from the client it checks would self-adjust and
  * pass every defect it exists to catch (S276/S279/S264 all shipped BECAUSE no
@@ -223,20 +225,28 @@ const TOTAL_SITES = Object.values(PER_MODULE_COVERAGE).reduce((a, b) => a + b, 0
 export const CS46_CURRENCY_TOKEN = 'CS46CURRENCYPINX9X1';
 
 describe('S280 route gate — vendored manifest integrity', () => {
-  it('is the contracts artifact derived from phlix-server 90b1dd4b', () => {
-    // S-mobile-once-58 (2026-12-11): re-vendor to contracts master
-    // `febbeac8370370f767893a164204166eb962fe1a` dist artifact (md5
-    // 8c1bc53169a8bcb02766257ad460e02d — regen #42 @ serverSha 90b1dd4b:
-    // 436 tuples, Application 395 / WebPortal 43 / shared 2). The advance is
-    // additions-only across regens #40-#42 (8bd6a271-era 419 → 434 → 436);
-    // every tuple mobile issues stayed tuple-exact, so the ONLY conviction at
-    // re-vendor was this era's provenance pins (measured red, then rotated).
-    // The server tip has since moved again (d5a06d02 era, 2026-12-10); the
-    // manifest SSOT is contracts' scheduled route-currency gate, and mobile
-    // vendoring beyond contracts' published regen would fork the artifact —
-    // so 90b1dd4b is the estate-current pin, not a stale choice. Sibling
-    // consumers (ui/tizen/roku/console) vendor older eras — lag rows for the
-    // closeout plate. Prior era, verbatim below.
+  it('is the contracts artifact shipped by the pinned tag v0.5.9 (server 262f01d3)', () => {
+    // S-monce-005 (2026-12-28, reviews mobile-once-007): the vendored file is
+    // NOW the byte-for-byte `dist/server-route-manifest.json` of the EXACT
+    // package.json pin `github:detain/phlix-contracts#v0.5.9` (md5
+    // 626e475b3ad74a7b670d0554ae0c027e — regen #39 @ serverSha 262f01d3:
+    // 418 tuples, Application 379 / WebPortal 50 / shared 11; cmp-verified
+    // tag blob → installed package → this file). The PRIOR era (this file at
+    // md5 8c1bc531…, regen #42 @ serverSha 90b1dd4b, 436 tuples) was vendored
+    // from UNTAGGED contracts master `febbeac8…` by S-mobile-once-58 on
+    // 2026-12-11 — ahead of any contracts release carrying those bytes — so a
+    // fresh `npm ci` at the v0.5.9 pin could not reproduce the file the law
+    // describes, and a contributor following "re-vendor from contracts" would
+    // silently drop 18 tuples (provenance skew, not test rot). The shrink is
+    // safe for THIS client: all 18 delta tuples (livetv rails, people, lyrics,
+    // readiness, auth password legs, playlists import/export, admin plugins
+    // jobs) are never issued from this tree — every scanned site is
+    // tuple-exact against the 418-route set (measured: zero unserved). The
+    // 436-tuple bytes return the moment contracts tags a release carrying
+    // regen #42+ and mobile re-vendors to THAT tag — vendoring beyond the
+    // published pin is what forked the artifact here and is forbidden by this
+    // law: pin first, vendor second, one tag, one byte string.
+    // Earlier eras, verbatim below.
     // Byte-for-byte copy of @phlix/contracts dist/server-route-manifest.json
     // at UNTAGGED master `6335d818…` (md5 c2111cd37f2d1f3148c7ff741e214570 —
     // regen @ serverSha 413765b6: 418 tuples), taken by the 5-client lag cure
@@ -258,9 +268,9 @@ describe('S280 route gate — vendored manifest integrity', () => {
     // (POST /auth/logout, GET/DELETE /auth/sessions) are never issued from
     // this tree: additions-only, every other leg of this gate unchanged.
     // Provenance below is the artifact's own, never re-derived here.
-    expect(manifest.provenance.serverSha).toBe('90b1dd4b45ab89906b8dbee6b7a24de075017708');
-    expect(manifest.provenance.total).toBe(436);
-    expect(manifest.routes).toHaveLength(436);
+    expect(manifest.provenance.serverSha).toBe('262f01d3785f9a674ab18293809f3462c64ea077');
+    expect(manifest.provenance.total).toBe(418);
+    expect(manifest.routes).toHaveLength(418);
     expect(manifest.provenance.generator).toBe('scripts/generate-server-route-manifest.mjs');
   });
 });
