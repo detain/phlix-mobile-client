@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 # Top-level least privilege (review phlix-mobile-once-021): every job in this
-# quartet only READS the repository (checkout + artifact uploads). The single
+# quintet only READS the repository (checkout + artifact uploads). The single
 # writer — release-latest in build-android.yml — keeps its explicit job-level
 # `permissions: contents: write`, which overrides this default for that job.
 #
@@ -331,6 +331,73 @@ jobs:
               --target "$GITHUB_SHA" --title "Latest (master)" \
               --notes-file "$notes" --prerelease --latest=false
           fi
+
+  # S-monce-002 (review mobile-once-001): the native-compile leg that makes a
+  # Kotlin break un-parkable on master. The 49a6234 class — PhlixPlayerView.kt
+  # calling SubtitleView members that do not exist in media3 1.4.1 — sat on
+  # master for two weeks with every Android job red, because nothing gated the
+  # MERGE on a native compile: the JS suite (test.yml) cannot see Kotlin, and
+  # the legs this file already runs are the slow, APK-producing
+  # assembleDebug/assembleRelease shape. This job runs ONLY
+  # :app:compileDebugKotlin — the exact task that reddened, without packaging,
+  # uploading or touching a release — so it is the fastest native verdict a
+  # push or PR can produce, and the check the owner marks REQUIRED in branch
+  # protection (owner console; the repo-side half is this leg existing and
+  # being unable to pass quietly — pinned in
+  # src/__tests__/sMonce002NativeCompileLeg.gate.test.ts).
+  # Deliberately has NO `if:` of its own: a required check must report on
+  # pull_request events, and the master-only gating the release legs carry
+  # would strand a PR with no verdict at all. Placed BEFORE android-r8-probe,
+  # which stays the file's last job (its no-upload/no-publish posture is
+  # pinned by a slice to EOF in androidReleaseNotes.gate.test.ts).
+  android-compile-probe:
+    name: Android Compile Probe (Debug)
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+
+      - name: Install dependencies
+        # Lock-verbatim (review mobile__devops MAJ-2): the RN gradle plugin
+        # shells out to the RN cli during configuration, so this leg needs
+        # node_modules exactly as pinned. Counted in the leg census of
+        # workflowInstalls.gate.test.ts.
+        run: npm ci --allow-git=all
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4.0.1
+        with:
+          packages: 'platform-tools'
+
+      # Identical key inputs to the other Android jobs — whichever runs first
+      # seeds the cache for the rest (M36 rationale at the debug leg), and on
+      # a PR this compile-only probe is the one that usually runs first.
+      - name: Cache Gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties', 'package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Compile Kotlin (debug)
+        run: cd android && ./gradlew :app:compileDebugKotlin
+        # Nothing is uploaded on purpose: this is a verdict, not an artifact.
 
   # S-mobile-once-30 (review phlix-mobile-once-025). Until this leg existed,
   # NOTHING ever ran R8 against this app's dependency graph: the release job
