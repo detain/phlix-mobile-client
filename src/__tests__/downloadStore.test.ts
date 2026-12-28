@@ -60,6 +60,9 @@ describe('downloadStore', () => {
       isLoading: false,
       error: null,
       totalStorageUsed: 0,
+      // S-mdata-039: the hydration slot is store state like the rest, so
+      // every case starts from a clean slate.
+      lastHydrationError: null,
     });
   });
 
@@ -885,6 +888,86 @@ describe('downloadStore', () => {
       expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['good']);
       expect(useDownloadStore.getState().totalStorageUsed).toBe(123);
       expect('availableStorage' in useDownloadStore.getState()).toBe(false);
+    });
+  });
+
+  // S-mdata-039 (finding mobile-data-043): cold-boot hydration failures
+  // become observable. The restore used to fail in silence — a storage
+  // rejection or a corrupt-but-parseable blob reached state only as a
+  // console line while the library stayed empty for no visible reason.
+  // The fail-soft availability choice stands (the boot still proceeds on
+  // whatever the door kept), but the silence ends: both failure classes
+  // populate `lastHydrationError` — the slot the ui lane's non-blocking
+  // banner consumes — and the next clean load clears it.
+  describe('lastHydrationError slot (S-mdata-039 / data-043)', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    it('a storage rejection populates the slot and the boot stays fail-soft', async () => {
+      // Manual property swap (jest.spyOn would reuse and mutate the mock's
+      // own jest.fn — see the serialization test's note). A zero-argument
+      // thrower is assignable to the getItem signature.
+      const originalGetItem = AsyncStorage.getItem;
+      AsyncStorage.getItem = (() => {
+        throw new Error('disk on fire');
+      }) as typeof AsyncStorage.getItem;
+      try {
+        await useDownloadStore.getState().loadPersistedTasks();
+      } finally {
+        AsyncStorage.getItem = originalGetItem;
+      }
+      const state = useDownloadStore.getState();
+      // Fail-soft availability unchanged: no throw out of the load, the
+      // library simply stays empty…
+      expect(state.tasks).toEqual({});
+      // …but the silence ended: the reason names the failure class.
+      expect(state.lastHydrationError).toContain(
+        'Failed to restore downloads from device storage'
+      );
+      expect(state.lastHydrationError).toContain('disk on fire');
+    });
+
+    it('a corrupt-but-parseable blob (rows dropped at the door) populates the slot', async () => {
+      await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
+        good: { id: 'good', itemId: 'media-1', status: 'completed', localPath: '/Documents/m.mp4', item: { id: 'media-1' }, quality: 'original' },
+        scalar: 42,
+      }));
+      await useDownloadStore.getState().loadPersistedTasks();
+      const state = useDownloadStore.getState();
+      // The honest row still restores (fail-soft); the corruption is named.
+      expect(Object.keys(state.tasks)).toEqual(['good']);
+      expect(state.lastHydrationError).toContain('malformed');
+    });
+
+    it('a non-object blob populates the slot', async () => {
+      await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify('not-an-object'));
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().lastHydrationError).toContain('malformed');
+    });
+
+    it('the next clean load clears the notice a failed boot left', async () => {
+      useDownloadStore.setState({ lastHydrationError: 'stale notice' });
+      await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
+        good: { id: 'good', itemId: 'media-1', status: 'completed', localPath: '/Documents/m.mp4', item: { id: 'media-1' }, quality: 'original' },
+      }));
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().lastHydrationError).toBeNull();
+    });
+
+    it('a clean load on an empty slot leaves it untouched (conditional clear)', async () => {
+      await AsyncStorage.setItem(DOWNLOADS_KEY, JSON.stringify({
+        good: { id: 'good', itemId: 'media-1', status: 'completed', localPath: '/Documents/m.mp4', item: { id: 'media-1' }, quality: 'original' },
+      }));
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().lastHydrationError).toBeNull();
     });
   });
 

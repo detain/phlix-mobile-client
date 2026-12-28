@@ -130,6 +130,7 @@ describe('hubStore', () => {
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
     (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
@@ -794,6 +795,66 @@ describe('hubStore', () => {
 
       expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
       expect(useHubStore.getState().hubUrl).toBeNull();
+    });
+
+    // S-mdata-039 (finding mobile-data-043): the fail-soft availability
+    // choice of data-020 stands — an offline cold boot still commits the
+    // session and hydrates `servers` empty — but the silence ends: the
+    // roster failure populates the hydration slot the ui lane's banner
+    // consumes, and the next successful load retires the notice.
+    describe('lastHydrationError slot (S-mdata-039 / data-043)', () => {
+      const blob = JSON.stringify({
+        hubUrl: 'https://hub.example.com',
+        session: mockSession,
+        activeServerId: 'server-2',
+        connectionMode: 'direct' as const,
+      });
+
+      it('a roster fetch failure populates the slot while the fail-soft commit stands', async () => {
+        (AsyncStorage.getItem as jest.Mock).mockResolvedValue(blob);
+        mockedHubAuthService.hubAuthService.listServers.mockRejectedValue(
+          new Error('Network Error')
+        );
+
+        await expect(
+          useHubStore.getState().loadPersistedState()
+        ).resolves.toBeUndefined();
+
+        const state = useHubStore.getState();
+        // The availability choice is unchanged: session committed, roster
+        // empty, URL unreadable-as-unselected. Only the silence ends.
+        expect(state.session).toEqual(anchored(mockSession));
+        expect(state.servers).toEqual([]);
+        expect(state.lastHydrationError).toBe('Network Error');
+      });
+
+      it('the next successful roster fill clears the notice the failed boot left', async () => {
+        (AsyncStorage.getItem as jest.Mock).mockResolvedValue(blob);
+        mockedHubAuthService.hubAuthService.listServers.mockRejectedValue(
+          new Error('Network Error')
+        );
+        await useHubStore.getState().loadPersistedState();
+        expect(useHubStore.getState().lastHydrationError).toBe('Network Error');
+
+        // Fresh cold boot (the memo is once-per-process), this time the
+        // roster answers: the fill frame retires the stale notice.
+        __resetHubHydrationForTests();
+        mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mockServers);
+        await useHubStore.getState().loadPersistedState();
+
+        const state = useHubStore.getState();
+        expect(state.servers).toEqual(mockServers);
+        expect(state.lastHydrationError).toBeNull();
+      });
+
+      it('a clean boot never touches the slot', async () => {
+        (AsyncStorage.getItem as jest.Mock).mockResolvedValue(blob);
+        mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mockServers);
+
+        await useHubStore.getState().loadPersistedState();
+
+        expect(useHubStore.getState().lastHydrationError).toBeNull();
+      });
     });
   });
 
@@ -1534,6 +1595,7 @@ describe('hubStore display-name persistence (MW-025)', () => {
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(servers);
   });
@@ -1636,6 +1698,7 @@ describe('hubStore bootstrap hydration idempotency (MW-099)', () => {
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
     (AsyncStorage.removeItem as jest.Mock).mockResolvedValue(undefined);
@@ -1766,6 +1829,7 @@ describe('hub/session blob-vault commit-marker sweeps (S-data-11)', () => {
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
     (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
@@ -1994,6 +2058,7 @@ describe('hub access-token refresh wiring (S-data-08)', () => {
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
     (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
@@ -2361,6 +2426,7 @@ describe('hub session expiry re-anchors to elapsed monotonic time (S-mdata-006)'
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
     (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
@@ -2560,6 +2626,7 @@ describe('hubStore persist-commit discipline (S-mdata-003)', () => {
       serverGeneration: 0,
       isLoading: false,
       error: null,
+      lastHydrationError: null,
     });
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
     (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);

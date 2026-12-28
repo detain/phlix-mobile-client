@@ -50,6 +50,16 @@ interface HubState {
   // UI state
   isLoading: boolean;
   error: string | null;
+  /**
+   * S-mdata-039 (finding mobile-data-043): the cold-boot hydration lane's
+   * observability slot. The fail-soft availability choice of data-020
+   * stands — a roster fetch that dies keeps the committed session and
+   * leaves `servers` empty — but the silence ends: the failure populates
+   * this slot and the next successful hydration clears it. The
+   * non-blocking banner that consumes the slot is the ui lane's belt
+   * (registered there, not implemented here).
+   */
+  lastHydrationError: string | null;
 
   // Actions
   signInToHub: (
@@ -254,6 +264,7 @@ export const useHubStore = create<HubState>((set, get) => {
   serverGeneration: 0,
   isLoading: false,
   error: null,
+  lastHydrationError: null,
 
   signInToHub: async (
     hubUrl: string,
@@ -826,21 +837,38 @@ export const useHubStore = create<HubState>((set, get) => {
               // Roster-only fill: the identity has not moved, so waking the
               // switch law again would be a stampede. The mode/active-id are
               // read LIVE so a mid-flight toggle or select stays coherent.
+              // S-mdata-039: this leg is also "the next successful load" for
+              // the hydration slot — a notice an earlier dead roster left
+              // behind retires here.
               set({
                 servers,
                 effectiveServerUrl: resolveEffectiveUrl(
                   server,
                   get().connectionMode
                 ),
+                lastHydrationError: null,
               });
             }
-          } catch {
+          } catch (err) {
             // Roster failure is fail-soft BY DESIGN (data-020): the committed
             // session stands, servers hydrate empty, and fetchServers (or the
             // next cold boot) refreshes later. It must NOT reach the outer
             // catch — that arm re-arms the memo for the vault-deferral
             // migration law (M-MOBILE-12 case 4), and a dead network is not a
-            // deferred migration.
+            // deferred migration. Fail-soft is not silent, though
+            // (S-mdata-039 / finding mobile-data-043): the verdict lands in
+            // the hydration slot for the ui lane's banner. The same
+            // freshness guard that drops an abandoned restore's roster rows
+            // keeps it from stamping its failure onto a session that has
+            // since moved on.
+            if (get().session === hydrated) {
+              set({
+                lastHydrationError: apiErrorMessage(
+                  err,
+                  'Failed to load your hub server list at boot.'
+                ),
+              });
+            }
           }
         }
       } else {

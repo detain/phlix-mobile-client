@@ -256,6 +256,18 @@ interface DownloadState {
   // a native free-disk probe lands (S-native lane), the honest meter is the
   // bytes this feature's rows own; capacity is simply not claimed.
   totalStorageUsed: number;
+  /**
+   * S-mdata-039 (finding mobile-data-043): the cold-boot hydration lane's
+   * observability slot. The restore used to fail entirely in silence — a
+   * storage rejection or a corrupt-but-parseable blob reached state only
+   * as a console line, and the library stayed empty with no visible
+   * reason. The fail-soft availability choice stands (the boot still
+   * proceeds on an empty map), but the silence ends: restore failure and
+   * dropped-at-door corruption populate this slot, and the next clean
+   * load clears it. The non-blocking banner consuming the slot is the ui
+   * lane's belt (registered there, not implemented here).
+   */
+  lastHydrationError: string | null;
 
   addDownload: (item: MediaItem, options?: DownloadOptions | string) => Promise<string>;
   removeDownload: (taskId: string) => Promise<void>;
@@ -373,6 +385,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   isLoading: false,
   error: null,
   totalStorageUsed: 0,
+  lastHydrationError: null,
 
   addDownload: async (item: MediaItem, options: DownloadOptions | string = {}) => {
     // phlix-mobile-once-030 — the second parameter was historically a bare
@@ -753,6 +766,12 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   loadPersistedTasks: async (opts?: { requeueZombies?: boolean }) => {
     try {
       let prunedAtRestore = false;
+      // S-mdata-039 (finding mobile-data-043): "corrupt but parseable" —
+      // the blob read and parsed, but the M-MOBILE-31 door threw rows
+      // away (or the container itself was no object at all). Tracked
+      // separately from prunedAtRestore because that flag also rides
+      // zombie rewrites, which are repairs, not corruption.
+      let corruptAtRestore = false;
       const [data, storageData, legacyData] = await Promise.all([
         AsyncStorage.getItem(DOWNLOADS_KEY),
         AsyncStorage.getItem(STORAGE_KEY),
@@ -788,6 +807,15 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         // entries are dropped, not trusted.
         const raw = JSON.parse(data);
         const clean = sanitizeTasksBlob(raw);
+        // S-mdata-039: corruption verdict at the restore door — a
+        // non-object container (sanitize warns and returns {}), or a
+        // row count the door shrank. The console.warn stays; this is
+        // the store-visible half.
+        corruptAtRestore =
+          typeof raw !== 'object' ||
+          raw === null ||
+          Array.isArray(raw) ||
+          Object.keys(clean).length !== Object.keys(raw as object).length;
         // S-native-12 (finding mobile-native-011): a persisted 'downloading'
         // row is a provable zombie — the native downloader registries died
         // with the JS process and cannot re-attach. Restored verbatim they
@@ -923,7 +951,32 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       if (prunedAtRestore) {
         await get().persistTasks();
       }
-    } catch (err) { console.error('[downloadStore] Failed to load:', err); }
+      // S-mdata-039 (finding mobile-data-043): the load reached the end of
+      // its try arm, so the disk read itself succeeded. Corruption the
+      // door absorbed (dropped rows, garbage container) now populates the
+      // hydration slot instead of living only in console.warn; a clean
+      // read retires a notice an earlier boot left behind — the same
+      // conditional-set discipline as the S-data-04 persist-success
+      // clear above, so clean loads stay identity-stable.
+      if (corruptAtRestore) {
+        set({
+          lastHydrationError:
+            'Some saved downloads were malformed and were dropped when restoring the library.',
+        });
+      } else if (get().lastHydrationError !== null) {
+        set({ lastHydrationError: null });
+      }
+    } catch (err) {
+      console.error('[downloadStore] Failed to load:', err);
+      // Fail-soft availability stands (the boot proceeds with whatever
+      // state already holds), but the silence ends (S-mdata-039): a
+      // storage rejection or an unparseable blob names its reason in the
+      // hydration slot, mirroring persistTasks' S-data-04 copy shape.
+      const reason = err instanceof Error ? err.message : String(err);
+      set({
+        lastHydrationError: `Failed to restore downloads from device storage (${reason})`,
+      });
+    }
   },
 
   persistTasks: async () => {
