@@ -141,12 +141,12 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   rail; tapping a card opens its detail page (series keep their episode
   chooser), and the rail re-pulls as the server recomputes from what you've
   watched.<!-- S-mobile-once-32 -->
-- **SyncPlay rooms**: The player carries a SyncPlay control for
-  synchronized co-watching: create a room (optionally **public**, with an
-  optional password), or join one by room ID from the modal's browse/join
-  surface. The host's play/pause/seek commands drive the room — members'
-  timelines follow the host and manual member seeks defer to the room
-  clock. Failures arrive as stable server error codes and are shown as
+- **SyncPlay watch groups**: The player carries a SyncPlay control for
+  synchronized co-watching: create a watch group (optionally **public**, with
+  an optional password), or join one by watch group code from the modal's
+  browse/join surface. The host's play/pause/seek commands drive the group —
+  members' timelines follow the host and manual member seeks defer to the
+  group clock. Failures arrive as stable server error codes and are shown as
   readable sentences from a client-side catalog instead of raw protocol
   text. The feature runs over BOTH connection shapes — the direct server
   WebSocket (`:8097`) and the hub-relay route (`:8804/syncplay/{server_id}`)
@@ -295,7 +295,13 @@ actually runs or is tested (a real device, an emulator, CI, a given OS).
 **mint / re-mint** — to issue fresh credentials or tokens server-side (e.g.
 a profile switch issues new session tokens). **rails** — the server API
 endpoints a feature is built on (e.g. the "continue-watching rails" are the
-watch-history routes).
+watch-history routes). **watch group** — the user-facing name for a SyncPlay
+party (S-mui-040, finding mobile-ui-053; owner ruling 2026-12-28): every
+string a viewer reads across the estate says *watch group*, never *room*.
+The vocabulary below the copy stays as it is — the HTTP surface is the
+`/syncplay/groups` rails, store state is `currentGroup`, and legacy
+identifiers (`roomName`, `connectWithRoom`, the `SyncPlayRoom` view model)
+are code furniture, not user-facing terms.
 
 Maintenance scripts: `npm run copyright` (`scripts/add-copyright.mjs`) idempotently
 inserts the `@copyright` header into non-test TS/JS sources — re-running it

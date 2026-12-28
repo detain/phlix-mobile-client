@@ -351,7 +351,7 @@ class SyncPlayManager {
     if (typeof roomId !== 'string' || roomId === '') {
       throw new SyncPlayCreateError(
         'missing_group_id',
-        "We couldn't open your room. Please try again."
+        "We couldn't open your watch group. Please try again."
       );
     }
     return { roomId, sessionId: roomId, serverUrl: '' };

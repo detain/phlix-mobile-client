@@ -189,7 +189,7 @@ const SyncPlayOverlay: React.FC<SyncPlayOverlayProps> = ({ onPress, notice = nul
         <TouchableOpacity
           testID="syncPlayChatToggle"
           onPress={() => useSyncplayStore.getState().setShowChatComposer(true)}
-          accessibilityLabel="Room chat"
+          accessibilityLabel="Watch group chat"
           accessibilityRole="button"
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >

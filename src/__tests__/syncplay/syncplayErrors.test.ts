@@ -74,7 +74,7 @@ describe('describeSyncPlayError — doctrine precedence', () => {
   it('code-catalog hit beats the server message', () => {
     expect(
       describeSyncPlayError('NOT_HOST', 'Only the host can control playback')
-    ).toBe('Only the room host can do that.');
+    ).toBe('Only the watch group host can do that.');
   });
 
   it('unknown code falls through to the server message', () => {
@@ -86,19 +86,19 @@ describe('describeSyncPlayError — doctrine precedence', () => {
   it("the service's 'UNKNOWN' sentinel degrades like an unknown code", () => {
     expect(describeSyncPlayError('UNKNOWN', 'boom')).toBe('boom');
     expect(describeSyncPlayError('UNKNOWN')).toBe(
-      'Something went wrong in the SyncPlay room.'
+      'Something went wrong in the watch group.'
     );
   });
 
   it('unknown code + missing/blank message degrades to the generic fallback', () => {
     expect(describeSyncPlayError('FUTURE_SERVER_CODE')).toBe(
-      'Something went wrong in the SyncPlay room.'
+      'Something went wrong in the watch group.'
     );
     expect(describeSyncPlayError('FUTURE_SERVER_CODE', '   ')).toBe(
-      'Something went wrong in the SyncPlay room.'
+      'Something went wrong in the watch group.'
     );
     expect(describeSyncPlayError(undefined, undefined)).toBe(
-      'Something went wrong in the SyncPlay room.'
+      'Something went wrong in the watch group.'
     );
   });
 
@@ -117,7 +117,7 @@ describe('describeSyncPlayRestError — REST-envelope doctrine (R15-10)', () => 
 
   it('a catalog code in the body beats the server English text', () => {
     const err = restFailure({ error: 'Group is full', code: 'syncplay.group_full' });
-    expect(describeSyncPlayRestError(err)).toBe('That SyncPlay room is full.');
+    expect(describeSyncPlayRestError(err)).toBe('That watch group is full.');
   });
 
   it("reads the SPEC order: error_code before 'code'", () => {
@@ -126,7 +126,7 @@ describe('describeSyncPlayRestError — REST-envelope doctrine (R15-10)', () => 
       code: 'syncplay.group_full',
     });
     expect(describeSyncPlayRestError(err)).toBe(
-      'That password is not correct for this SyncPlay room.'
+      'That password is not correct for this watch group.'
     );
   });
 
@@ -143,15 +143,15 @@ describe('describeSyncPlayRestError — REST-envelope doctrine (R15-10)', () => 
   it('never surfaces raw err.message — the defect this replaced', () => {
     const transport = 'Request failed with status code 503';
     expect(describeSyncPlayRestError(restFailure({}, transport))).toBe(
-      'Something went wrong in the SyncPlay room.'
+      'Something went wrong in the watch group.'
     );
     expect(describeSyncPlayRestError(new Error(transport))).toBe(
-      'Something went wrong in the SyncPlay room.'
+      'Something went wrong in the watch group.'
     );
   });
 
   it('bodyless and non-Error throws degrade to the generic fallback', () => {
-    const generic = 'Something went wrong in the SyncPlay room.';
+    const generic = 'Something went wrong in the watch group.';
     expect(describeSyncPlayRestError('a bare string')).toBe(generic);
     expect(describeSyncPlayRestError(undefined)).toBe(generic);
     expect(describeSyncPlayRestError(null)).toBe(generic);
@@ -161,7 +161,7 @@ describe('describeSyncPlayRestError — REST-envelope doctrine (R15-10)', () => 
 
   it('non-string body fields are ignored, not rendered', () => {
     const err = restFailure({ error: { nested: true }, code: 42 });
-    expect(describeSyncPlayRestError(err)).toBe('Something went wrong in the SyncPlay room.');
+    expect(describeSyncPlayRestError(err)).toBe('Something went wrong in the watch group.');
   });
 });
 
@@ -177,7 +177,7 @@ describe('describeSyncPlayRestError — REST-envelope doctrine (R15-10)', () => 
 // lives in src/utils/__tests__/quarantineProse.test.ts).
 
 describe('S-data-30 — hostile syncplay prose through the real chain', () => {
-  const GENERIC = 'Something went wrong in the SyncPlay room.';
+  const GENERIC = 'Something went wrong in the watch group.';
   const restFailure = (data: unknown) =>
     Object.assign(new Error('Request failed with status code 400'), { response: { data } });
 
@@ -210,7 +210,7 @@ describe('S-data-30 — hostile syncplay prose through the real chain', () => {
 
   it('a catalog code still beats hostile text (precedence is not bypassed by the quarantine)', () => {
     const out = describeSyncPlayError('NOT_HOST', 'Click https://phish.test now');
-    expect(out).toBe('Only the room host can do that.');
+    expect(out).toBe('Only the watch group host can do that.');
     expect(out).not.toMatch(/https?:\/\//i);
   });
 

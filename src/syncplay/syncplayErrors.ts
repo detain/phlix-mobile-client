@@ -59,7 +59,7 @@ import type { SyncPlayErrorCode } from '@phlix/contracts';
 import { quarantineServerProse } from '../utils/quarantineProse';
 
 /** Last-resort copy when neither the code nor the server text can help. */
-const GENERIC_ROOM_ERROR = 'Something went wrong in the SyncPlay room.';
+const GENERIC_ROOM_ERROR = 'Something went wrong in the watch group.';
 
 /**
  * User-facing English sentences per wire code. Keyed by the exact wire value
@@ -67,31 +67,31 @@ const GENERIC_ROOM_ERROR = 'Something went wrong in the SyncPlay room.';
  */
 const SYNCPLAY_USER_MESSAGES: Record<SyncPlayErrorCode, string> = {
   // ── Legacy SCREAMING codes — live wire traffic today (error_code field) ──
-  UNKNOWN_MESSAGE: 'That message was not recognized in the SyncPlay room.',
-  HANDLER_ERROR: 'The SyncPlay room hit an internal error. Please try again.',
+  UNKNOWN_MESSAGE: 'That message was not recognized in the watch group.',
+  HANDLER_ERROR: 'The watch group hit an internal error. Please try again.',
   NOT_AUTHENTICATED: 'Please sign in to use SyncPlay.',
-  NOT_IN_GROUP: 'You are no longer in a SyncPlay room.',
-  NOT_HOST: 'Only the room host can do that.',
-  INVALID_NEW_HOST: 'That member cannot take over the room.',
-  MEMBER_NOT_FOUND: 'That member is no longer in the room.',
+  NOT_IN_GROUP: 'You are no longer in a watch group.',
+  NOT_HOST: 'Only the watch group host can do that.',
+  INVALID_NEW_HOST: 'That member cannot take over the watch group.',
+  MEMBER_NOT_FOUND: 'That member is no longer in the watch group.',
   SAME_HOST: 'That member is already the host.',
-  CREATE_FAILED: 'Could not create the SyncPlay room. Please try again.',
-  JOIN_FAILED: 'Could not join the SyncPlay room. Please try again.',
-  LEAVE_FAILED: 'Could not leave the SyncPlay room cleanly. Please try again.',
+  CREATE_FAILED: 'Could not create the watch group. Please try again.',
+  JOIN_FAILED: 'Could not join the watch group. Please try again.',
+  LEAVE_FAILED: 'Could not leave the watch group cleanly. Please try again.',
   PROTOCOL_VERSION_MISMATCH:
     'Please update the Phlix app — this server speaks a newer SyncPlay protocol.',
 
   // ── Dotted `syncplay.*` twins — 7 LIVE since srv #798, 1 RESERVED ──────
-  'syncplay.create_failed': 'Could not create the SyncPlay room. Please try again.',
+  'syncplay.create_failed': 'Could not create the watch group. Please try again.',
   'syncplay.group_limit_reached':
-    'This server has reached its SyncPlay room limit. Try again later.',
-  'syncplay.join_failed': 'Could not join the SyncPlay room. Please try again.',
-  'syncplay.group_not_found': 'That SyncPlay room no longer exists.',
-  'syncplay.invalid_password': 'That password is not correct for this SyncPlay room.',
-  'syncplay.group_full': 'That SyncPlay room is full.',
-  'syncplay.leave_failed': 'Could not leave the SyncPlay room cleanly. Please try again.',
+    'This server has reached its watch group limit. Try again later.',
+  'syncplay.join_failed': 'Could not join the watch group. Please try again.',
+  'syncplay.group_not_found': 'That watch group no longer exists.',
+  'syncplay.invalid_password': 'That password is not correct for this watch group.',
+  'syncplay.group_full': 'That watch group is full.',
+  'syncplay.leave_failed': 'Could not leave the watch group cleanly. Please try again.',
   'syncplay.queue_limit_exceeded':
-    "This SyncPlay room's playback queue is full. Try again once it catches up.",
+    "This watch group's playback queue is full. Try again once it catches up.",
 };
 
 /** True when `code` is a wire value this catalog renders a sentence for. */

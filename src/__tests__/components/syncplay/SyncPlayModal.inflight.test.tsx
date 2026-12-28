@@ -312,7 +312,7 @@ describe('SyncPlayModal — MW-023 refresh in-flight discipline', () => {
     await flush();
 
     expect(findRefresh(render()).props.disabled).toBe(false);
-    expect(textLabels(render()).join(' ')).toContain('Could not create the SyncPlay room');
+    expect(textLabels(render()).join(' ')).toContain('Could not create the watch group');
   });
 });
 
@@ -327,10 +327,10 @@ describe('SyncPlayModal — MW-026 refuse the dial with no group id', () => {
     findButtonByText(render(), 'Create').props.onPress();
   };
   const fillRoomName = (name: string) => {
-    findInputByPlaceholder(render(), 'Enter room name').props.onChangeText(name);
+    findInputByPlaceholder(render(), 'Enter watch group name').props.onChangeText(name);
   };
   const pressCreateRoom = async () => {
-    findButtonByText(render(), 'Create Room').props.onPress();
+    findButtonByText(render(), 'Create Watch Group').props.onPress();
     await flush();
   };
 
@@ -352,7 +352,7 @@ describe('SyncPlayModal — MW-026 refuse the dial with no group id', () => {
     expect(mockConnectWithRoom).not.toHaveBeenCalled();
     // ui-033: the sheet carries a plain sentence; the wire anatomy (empty
     // group id, server-version advice) rides the console.warn above it.
-    expect(textLabels(render()).join(' ')).toContain("We couldn't open your room");
+    expect(textLabels(render()).join(' ')).toContain("We couldn't open your watch group");
   });
 
   it('a well-formed create still dials (positive control)', async () => {
@@ -380,7 +380,7 @@ describe('SyncPlayModal — MW-026 refuse the dial with no group id', () => {
 
     expect(mockJoinRoom).not.toHaveBeenCalled();
     // ui-033: plain sentence on screen, malformed-response diagnosis in the log.
-    expect(textLabels(render()).join(' ')).toContain("We couldn't open that room");
+    expect(textLabels(render()).join(' ')).toContain("We couldn't open that watch group");
   });
 });
 
@@ -417,13 +417,13 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
   it('gated create: REST proves the plaintext, the socket carries the SPEC §4 digest', async () => {
     pressTab('Create');
     const toggle = findEl(render(), (e) => typeof e.props.onValueChange === 'function');
-    if (!toggle) throw new Error('Public Room switch not rendered');
+    if (!toggle) throw new Error('Public Watch Group switch not rendered');
     toggle.props.onValueChange(false); // lower the gate field
-    fill('Enter room name', 'Party');
+    fill('Enter watch group name', 'Party');
     fill('Enter password', 'hunter2');
     mockCreateRoom.mockResolvedValueOnce({ roomId: 'g7', sessionId: 'sess-7', serverUrl: '' });
 
-    press('Create Room');
+    press('Create Watch Group');
     await flush();
 
     expect(mockCreateRoom).toHaveBeenCalledWith({
@@ -444,10 +444,10 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
 
   it('ungated create: no password on the REST wire, no digest on the dial', async () => {
     pressTab('Create');
-    fill('Enter room name', 'Open party');
+    fill('Enter watch group name', 'Open party');
     mockCreateRoom.mockResolvedValueOnce({ roomId: 'g8', sessionId: 'sess-8', serverUrl: '' });
 
-    press('Create Room');
+    press('Create Watch Group');
     await flush();
 
     expect(mockCreateRoom).toHaveBeenCalledWith({
@@ -460,22 +460,22 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
 
   it('create without a name is refused before the REST leg', async () => {
     pressTab('Create');
-    press('Create Room');
+    press('Create Watch Group');
     await flush();
 
     expect(mockCreateRoom).not.toHaveBeenCalled();
-    expect(textLabels(render()).join(' ')).toContain('Room name is required.');
+    expect(textLabels(render()).join(' ')).toContain('Watch group name is required.');
   });
 
   // ── ui-044 leg 2: JOIN ────────────────────────────────────────────────────
 
-  it('join by room code: plaintext to REST, digest to the socket, gate cleared on success', async () => {
+  it('join by watch group code: plaintext to REST, digest to the socket, gate cleared on success', async () => {
     pressTab('Join');
-    fill('Enter room code', 'abc123');
+    fill('Enter watch group code', 'abc123');
     fill('Enter password', 'hunter2');
     mockJoinRoom.mockResolvedValueOnce({ sessionId: 'sess-9' });
 
-    press('Join Room');
+    press('Join Watch Group');
     // dial in flight: the pressed button became a disabled spinner
     expect(findBusyButton(render()).props.disabled).toBe(true);
     await flush();
@@ -492,32 +492,32 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
 
   it('a blank join code is refused locally and names the field', async () => {
     pressTab('Join');
-    press('Join Room');
+    press('Join Watch Group');
     await flush();
 
     expect(mockJoinRoom).not.toHaveBeenCalled();
-    expect(textLabels(render()).join(' ')).toContain('Room code is required.');
+    expect(textLabels(render()).join(' ')).toContain('Watch group code is required.');
   });
 
   it('a failed join surfaces the catalog sentence and clears the busy state', async () => {
     pressTab('Join');
-    fill('Enter room code', 'abc123');
+    fill('Enter watch group code', 'abc123');
     mockJoinRoom.mockRejectedValueOnce({
       response: { data: { error_code: 'syncplay.join_failed' } },
     });
 
-    press('Join Room');
+    press('Join Watch Group');
     await flush();
 
-    expect(textLabels(render()).join(' ')).toContain('Could not join the SyncPlay room');
+    expect(textLabels(render()).join(' ')).toContain('Could not join the watch group');
     expect(mockConnectWithRoom).not.toHaveBeenCalled();
     // the label came back and the button is live again (finally arm ran)
-    expect(findButtonByText(render(), 'Join Room').props.disabled).toBe(false);
+    expect(findButtonByText(render(), 'Join Watch Group').props.disabled).toBe(false);
   });
 
   // ── ui-044 leg 3: LEAVE ───────────────────────────────────────────────────
 
-  it('in-group panel shows the shareable code; Leave Room disconnects and closes', () => {
+  it('in-group panel shows the shareable code; Leave Watch Group disconnects and closes', () => {
     mockStoreState = {
       currentGroup: {
         id: 'g9',
@@ -536,9 +536,9 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
     expect(labels).toContain('Friday night');
     expect(labels).toContain('You are the host');
     expect(labels).toContain('g9'); // M-MOBILE-06: the selectable share code
-    expect(labels.join(' ')).toContain('Send the room code above to friends');
+    expect(labels.join(' ')).toContain('Send the watch group code above to friends');
 
-    press('Leave Room');
+    press('Leave Watch Group');
 
     expect(mockLeaveGroup).toHaveBeenCalledTimes(1);
     expect(onCloseMock).toHaveBeenCalledTimes(1);
@@ -554,22 +554,22 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
         .replace(/\s+/g, ' ')
         .toLowerCase();
 
-    expect(sweep()).not.toContain('room id'); // browse tab
+    expect(sweep()).not.toContain('group id'); // browse tab
     pressTab('Create');
-    expect(sweep()).not.toContain('room id');
+    expect(sweep()).not.toContain('group id');
     pressTab('Join');
-    expect(sweep()).toContain('room code'); // the renamed affordance
-    press('Join Room'); // blank-code guard arm
+    expect(sweep()).toContain('watch group code'); // the renamed affordance
+    press('Join Watch Group'); // blank-code guard arm
     await flush();
-    expect(sweep()).toContain('room code is required');
+    expect(sweep()).toContain('watch group code is required');
 
     // create refusal arm: sentence on screen, mechanism in the log
     mockCreateRoom.mockResolvedValueOnce({ roomId: '', sessionId: '', serverUrl: '' });
     pressTab('Create');
-    fill('Enter room name', 'Ghost');
-    press('Create Room');
+    fill('Enter watch group name', 'Ghost');
+    press('Create Watch Group');
     await flush();
-    expect(sweep()).toContain("we couldn't open your room");
+    expect(sweep()).toContain("we couldn't open your watch group");
     expect(sweep()).not.toContain('server version');
     expect(sweep()).not.toContain('contract violation');
     expect(warnSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('empty group id');
@@ -581,9 +581,9 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
     await flush();
     findRoomRow(render()).props.onPress();
     await flush();
-    expect(sweep()).toContain("we couldn't open that room");
+    expect(sweep()).toContain("we couldn't open that watch group");
     expect(sweep()).not.toContain('malformed');
-    expect(sweep()).not.toContain('room id');
+    expect(sweep()).not.toContain('group id');
     // ui-033 'details to logs' law binds BOTH MW-026 refusals: the join-arm
     // diagnosis must ride its own console.warn, not just the on-screen
     // sentence. 'join refused' / 'malformed server response' are markers
@@ -592,14 +592,14 @@ describe('SyncPlayModal — S-ui-27 dial legs (join/create/leave) + user-copy la
     expect(warnSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('join refused');
     expect(warnSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('malformed server response');
 
-    // in-group panel: the share row is a "room code", never a "room ID"
+    // in-group panel: the share row is a "watch group code", never a "group ID"
     mockStoreState = {
       currentGroup: { id: 'g9', name: 'Party', hostId: 'h1', members: [] },
       isHost: false,
       timeSyncStable: true,
     };
-    expect(sweep()).not.toContain('room id');
-    expect(sweep()).toContain('room code');
+    expect(sweep()).not.toContain('group id');
+    expect(sweep()).toContain('watch group code');
 
     warnSpy.mockRestore();
   });

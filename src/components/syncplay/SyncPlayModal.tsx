@@ -96,7 +96,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
 
   const handleCreateRoom = async () => {
     if (!roomName.trim()) {
-      setError('Room name is required.');
+      setError('Watch group name is required.');
       return;
     }
 
@@ -120,7 +120,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
         console.warn(
           '[SyncPlayModal] create refused the dial: 2xx create carried an empty group id (contract violation — check server version)'
         );
-        setError("We couldn't open your room. Please try again.");
+        setError("We couldn't open your watch group. Please try again.");
         return;
       }
 
@@ -159,7 +159,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
       console.warn(
         '[SyncPlayModal] join refused: pressed list row carried an empty group id (malformed server response)'
       );
-      setError("We couldn't open that room. Refresh the list and try again.");
+      setError("We couldn't open that watch group. Refresh the list and try again.");
       return;
     }
     setIsJoining(true);
@@ -199,7 +199,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
 
   const handleJoinById = async () => {
     if (!joinRoomId.trim()) {
-      setError('Room code is required.');
+      setError('Watch group code is required.');
       return;
     }
     // M4 (review mobile__gameux): the Join tab had no password field even
@@ -256,14 +256,14 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                 — and the host can hand it to friends. */}
             {currentGroup.id !== '' && (
               <View style={styles.roomIdRow}>
-                <Text style={styles.roomIdLabel}>Room code</Text>
+                <Text style={styles.roomIdLabel}>Watch group code</Text>
                 <Text style={styles.roomIdValue} selectable numberOfLines={1}>
                   {currentGroup.id}
                 </Text>
               </View>
             )}
             <Text style={styles.roomIdHint}>
-              Sharing a private room? Send the room code above to friends —
+              Sharing a private watch group? Send the watch group code above to friends —
               they enter it on the Join tab.
             </Text>
 
@@ -287,7 +287,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
               style={styles.leaveButton}
               onPress={handleLeaveRoom}
             >
-              <Text style={styles.leaveButtonText}>Leave Room</Text>
+              <Text style={styles.leaveButtonText}>Leave Watch Group</Text>
             </TouchableOpacity>
 
             {error && (
@@ -366,7 +366,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
               {isLoadingRooms ? (
                 <ActivityIndicator size="large" color={colors.textPrimary} />
               ) : publicRooms.length === 0 ? (
-                <Text style={styles.emptyText}>No public rooms available</Text>
+                <Text style={styles.emptyText}>No public watch groups available</Text>
               ) : (
                 <ScrollView style={styles.roomList}>
                   {publicRooms.map((room) => (
@@ -414,17 +414,17 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
           {/* Create Tab */}
           {activeTab === 'create' && (
             <View style={styles.tabContent}>
-              <Text style={styles.inputLabel}>Room Name</Text>
+              <Text style={styles.inputLabel}>Watch Group Name</Text>
               <TextInput
                 style={styles.textInput}
                 value={roomName}
                 onChangeText={setRoomName}
-                placeholder="Enter room name"
+                placeholder="Enter watch group name"
                 placeholderTextColor={colors.textSecondary}
               />
 
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Public Room</Text>
+                <Text style={styles.switchLabel}>Public Watch Group</Text>
                 <Switch
                   value={isPublic}
                   onValueChange={setIsPublic}
@@ -455,7 +455,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                 {isCreating ? (
                   <ActivityIndicator size="small" color={colors.textPrimary} />
                 ) : (
-                  <Text style={styles.actionButtonText}>Create Room</Text>
+                  <Text style={styles.actionButtonText}>Create Watch Group</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -464,18 +464,18 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
           {/* Join Tab */}
           {activeTab === 'join' && (
             <View style={styles.tabContent}>
-              <Text style={styles.inputLabel}>Room code</Text>
+              <Text style={styles.inputLabel}>Watch group code</Text>
               <TextInput
                 style={styles.textInput}
                 value={joinRoomId}
                 onChangeText={setJoinRoomId}
-                placeholder="Enter room code"
+                placeholder="Enter watch group code"
                 placeholderTextColor={colors.textSecondary}
               />
 
               {/* M4: gated rooms are exactly what a shared room code implies —
                * the password arm of the join form. */}
-              <Text style={styles.inputLabel}>Password (if the room has one)</Text>
+              <Text style={styles.inputLabel}>Password (if the watch group has one)</Text>
               <TextInput
                 style={styles.textInput}
                 value={joinPassword}
@@ -493,7 +493,7 @@ const SyncPlayModal: React.FC<SyncPlayModalProps> = ({ visible, onClose, itemId:
                 {isJoining ? (
                   <ActivityIndicator size="small" color={colors.textPrimary} />
                 ) : (
-                  <Text style={styles.actionButtonText}>Join Room</Text>
+                  <Text style={styles.actionButtonText}>Join Watch Group</Text>
                 )}
               </TouchableOpacity>
             </View>

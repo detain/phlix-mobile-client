@@ -295,7 +295,7 @@ describe('SyncPlayOverlay chat composer (S-mobile-once-35)', () => {
   it('closed pill carries the chat affordance but none of the composer', () => {
     arm();
     const texts = rendered(render());
-    expect(texts).toContain('[label]Room chat');
+    expect(texts).toContain('[label]Watch group chat');
     expect(texts).not.toContain('Message…');
     expect(texts).not.toContain('Send');
     expect(findTestID(render(), 'syncPlayChatInput')).toBeNull();

@@ -1445,7 +1445,7 @@ describe('PlayerScreen — SyncPlay onError surfaces a user-visible Alert', () =
     await bootDirectPlay();
     grabErrorHandler()('NOT_HOST', 'Only the host can control playback');
 
-    expect(alertSpy).toHaveBeenCalledWith('SyncPlay error', 'Only the room host can do that.');
+    expect(alertSpy).toHaveBeenCalledWith('SyncPlay error', 'Only the watch group host can do that.');
     // Dev diagnostics stay (console.warn kept on purpose), user visibility is NEW.
     expect(warnSpy).toHaveBeenCalledWith('SyncPlay error [NOT_HOST]: Only the host can control playback');
   });
