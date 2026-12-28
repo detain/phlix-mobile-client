@@ -60,8 +60,8 @@ interface HubState {
   signOutOfHub: () => Promise<void>;
   refreshHubSession: () => Promise<void>;
   fetchServers: () => Promise<void>;
-  setActiveServer: (serverId: string) => void;
-  setConnectionMode: (mode: ConnectionMode) => void;
+  setActiveServer: (serverId: string) => Promise<void>;
+  setConnectionMode: (mode: ConnectionMode) => Promise<void>;
   clearError: () => void;
   loadPersistedState: () => Promise<void>;
 }
@@ -190,6 +190,60 @@ export const useHubStore = create<HubState>((set, get) => {
     return get().serverGeneration + 1;
   };
 
+  /**
+   * S-mdata-003 (findings phlix-mobile-data-003 + phlix-mobile-data-049): the
+   * ONE persist-commit seam. Every hub flip that must survive a process kill
+   * runs through here, and it is the only place a store action may call
+   * `persistSession`.
+   *
+   * The ORDER is the cure. The sanitized AsyncStorage row is the COMMIT
+   * MARKER for the vault pair (S-data-11), so the durable write LEADS and the
+   * memory patch TRAILS: a rejected write leaves memory exactly where it was
+   * — the previous serverId, the previous session, the previous mode — which
+   * is the S-data-04 end state ("memory and disk agree") reached with no
+   * restoring code to run, and with no window in which a screen could
+   * subscribe to a session the disk never attested. Two of the three sites
+   * had it backwards: `setActiveServer` committed the flip and then FLUNG
+   * `persistSession()` un-awaited, so a vault rejection was an unhandled
+   * rejection sitting on a half-commit (memory on the new server, disk on the
+   * old), and `setConnectionMode` never persisted at all, so a direct↔relay
+   * choice died with the process and the next boot silently re-dialed the
+   * other lane. `signInToHub` committed before it wrote for the same reason
+   * it now does not.
+   *
+   * The helper fills the `error` slot from its own catch and RETURNS the
+   * verdict instead of rejecting: its callers are tap handlers that own no
+   * recovery path (S-data-09's honest-signature law, the S-data-04 settings
+   * precedent), while `signInToHub` — whose contract has always rejected —
+   * rethrows what it gets back. A successful write retires a stale
+   * persist-failure notice, again per S-data-04.
+   *
+   * `refreshHubSession` is deliberately NOT routed here: a persist failure on
+   * the refresh leg is a credential-taxonomy event, and its existing catch
+   * classifies the throw through `hubRefreshProvesDeath` and disposes the pair
+   * through `signOutOfHub` — the same memory/disk agreement, owned by the arm
+   * that holds the credential.
+   */
+  const persistCommit = async (
+    persist: () => Promise<void>,
+    commit: () => void,
+    failureCopy: string
+  ): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+    try {
+      await persist();
+    } catch (err) {
+      console.error('hubStore: hub session write failed:', err);
+      set({ error: apiErrorMessage(err, failureCopy) });
+      return { ok: false, error: err };
+    }
+    if (get().error !== null) {
+      // S-data-04: disk and memory agree again — retire the stale notice.
+      set({ error: null });
+    }
+    commit();
+    return { ok: true };
+  };
+
   return {
   hubUrl: null,
   session: null,
@@ -212,35 +266,49 @@ export const useHubStore = create<HubState>((set, get) => {
       const servers = await hubAuthService.listServers(hubUrl, session);
 
       const activeServerId = servers.length > 0 ? servers[0].serverId : null;
+      const connectionMode = get().connectionMode;
       const effectiveServerUrl = resolveEffectiveUrl(
         servers.find((s) => s.serverId === activeServerId) ?? null,
-        get().connectionMode
+        connectionMode
       );
 
-      // A sign-in that lands the user on a different active server than the
-      // app last knew (cold case: null → first server) moves the server
-      // identity — same atomic cascade + wake-up law as setActiveServer.
-      const nextGeneration = switchServerIdentity(activeServerId);
-      const patch: Partial<HubState> = {
-        hubUrl,
-        session,
-        servers,
-        activeServerId,
-        effectiveServerUrl,
-        isLoading: false,
-      };
-      if (nextGeneration !== null) {
-        patch.serverGeneration = nextGeneration;
+      // S-mdata-003: the write leads the commit, so the marker and the vault
+      // pair are settled before any screen can observe this session (the
+      // order exemplar is useAuthStore.login, which awaits its credential
+      // save before the store `set()`). A rejected write throws out of here
+      // with memory untouched — the hub answer simply never became the app's
+      // session, which is what "failed to sign in" is supposed to mean.
+      const outcome = await persistCommit(
+        () => persistSession(hubUrl, session, activeServerId, connectionMode),
+        () => {
+          // A sign-in that lands the user on a different active server than
+          // the app last knew (cold case: null → first server) moves the
+          // server identity — same atomic cascade + wake-up law as
+          // setActiveServer.
+          const nextGeneration = switchServerIdentity(activeServerId);
+          const patch: Partial<HubState> = {
+            hubUrl,
+            session,
+            servers,
+            activeServerId,
+            effectiveServerUrl,
+            isLoading: false,
+          };
+          if (nextGeneration !== null) {
+            patch.serverGeneration = nextGeneration;
+          }
+          set(patch);
+
+          // S-data-12: bind the relay-token cache to the signed-in hub user; a
+          // different account than the last holder evicts the previous
+          // identity's providers before any resolve can serve them.
+          setHubRelayIdentity(session.userId);
+        },
+        'Failed to sign in to Hub.'
+      );
+      if (!outcome.ok) {
+        throw outcome.error;
       }
-      set(patch);
-
-      // S-data-12: bind the relay-token cache to the signed-in hub user; a
-      // different account than the last holder evicts the previous identity's
-      // providers before any resolve can serve them.
-      setHubRelayIdentity(session.userId);
-
-      // Persist session
-      await persistSession(hubUrl, session, activeServerId);
     } catch (err) {
       set({
         // M-MOBILE-34: hub failures ride the same `{ error, code }` contract —
@@ -322,7 +390,12 @@ export const useHubStore = create<HubState>((set, get) => {
         // S-data-12: same user → idempotent no-op (rotation must not drop the
         // cache); a hub answer naming a different user is an identity move.
         setHubRelayIdentity(merged.userId);
-        await persistSession(hubUrl, merged, get().activeServerId);
+        await persistSession(
+          hubUrl,
+          merged,
+          get().activeServerId,
+          get().connectionMode
+        );
       } catch (err) {
         // S-data-08 (finding phlix-mobile-data-004): classify BEFORE disposing.
         // A 4xx (or a shapeless local throw, fail-closed) proves the pair is
@@ -397,39 +470,96 @@ export const useHubStore = create<HubState>((set, get) => {
     }
   },
 
-  setActiveServer: (serverId: string) => {
-    const { servers, connectionMode } = get();
+  setActiveServer: async (serverId: string) => {
+    const { servers, connectionMode, hubUrl, session } = get();
     const server = servers.find((s) => s.serverId === serverId);
     if (!server) {
       return;
     }
-
-    const nextGeneration = switchServerIdentity(serverId);
-    if (nextGeneration === null) {
+    if (get().activeServerId === serverId) {
       // Re-selecting the active server: its caches are still the truth on
       // the wire we already speak. Waking every mounted screen to refetch
-      // identical rows would be a stampede, not a cure.
+      // identical rows would be a stampede, not a cure — and S-mdata-003 adds
+      // the other half: the disk already names this server, so there is no
+      // write to make either (no persist churn).
       return;
     }
 
-    // Order law (see switchServerIdentity): caches drop BEFORE the
-    // generation bumps, so the synchronous subscriber wake-up can never
-    // read a row of the server being left.
     const effectiveServerUrl = resolveEffectiveUrl(server, connectionMode);
-    set({ activeServerId: serverId, effectiveServerUrl, serverGeneration: nextGeneration });
+    const commitSwitch = () => {
+      const { session: liveSession } = get();
+      if (liveSession !== session) {
+        // The session moved under the write (a sign-out, a heal that
+        // disposed the pair, another restore). The marker just committed
+        // belongs to a lineage this store no longer speaks — dropping the
+        // late flip is the same freshness arm `loadPersistedState` runs on its
+        // roster leg; reviving it would put a dead hub's server back on screen.
+        return;
+      }
+      // Order law (see switchServerIdentity): caches drop BEFORE the
+      // generation bumps, so the synchronous subscriber wake-up can never
+      // read a row of the server being left.
+      const nextGeneration = switchServerIdentity(serverId);
+      const patch: Partial<HubState> = { activeServerId: serverId, effectiveServerUrl };
+      if (nextGeneration !== null) {
+        patch.serverGeneration = nextGeneration;
+      }
+      set(patch);
+    };
 
-    // Persist active server ID
-    const { hubUrl, session } = get();
-    if (hubUrl && session) {
-      persistSession(hubUrl, session, serverId);
+    if (hubUrl === null || session === null) {
+      // Nothing signed in: there is no marker on disk to attest the move, so
+      // memory cannot disagree with it. The flip is in-memory only.
+      commitSwitch();
+      return;
     }
+    await persistCommit(
+      () => persistSession(hubUrl, session, serverId, connectionMode),
+      commitSwitch,
+      'Failed to switch server.'
+    );
   },
 
-  setConnectionMode: (mode: ConnectionMode) => {
-    const { activeServerId, servers } = get();
-    const server = servers.find((s) => s.serverId === activeServerId) ?? null;
-    const effectiveServerUrl = resolveEffectiveUrl(server, mode);
-    set({ connectionMode: mode, effectiveServerUrl });
+  setConnectionMode: async (mode: ConnectionMode) => {
+    const { activeServerId, connectionMode, hubUrl, session } = get();
+    if (connectionMode === mode) {
+      // Same lane: nothing to flip in memory and no marker to rewrite — the
+      // disk already names this mode (S-mdata-003, mirroring the
+      // re-select-no-op law of setActiveServer).
+      return;
+    }
+
+    const commitMode = () => {
+      if (get().session !== session) {
+        // Freshness arm, same law as setActiveServer's commit: a marker
+        // written for a session the store no longer holds must not flip the
+        // lane of whatever session replaced it.
+        return;
+      }
+      // The active server is read LIVE, not captured: a switch that landed
+      // during the write resolves its URL against the mode we are committing.
+      const liveServer =
+        get().servers.find((s) => s.serverId === get().activeServerId) ?? null;
+      set({
+        connectionMode: mode,
+        effectiveServerUrl: resolveEffectiveUrl(liveServer, mode),
+      });
+    };
+
+    if (hubUrl === null || session === null) {
+      commitMode();
+      return;
+    }
+    // S-mdata-003 (finding phlix-mobile-data-049): the mode rides the SAME
+    // marker as the session, so a direct↔relay choice now survives a process
+    // kill — `loadPersistedState` reads it back off the blob. The write names
+    // the NEW mode (persistSession takes it as a parameter precisely because
+    // this call trails nothing: the store still holds the old one).
+    await persistCommit(
+      () => persistSession(hubUrl, session, activeServerId, mode),
+      commitMode,
+      'Failed to change the connection mode.'
+    );
   },
 
   clearError: () => set({ error: null }),
@@ -810,13 +940,20 @@ function resolveEffectiveUrl(
  * no marker (blob-absent or corrupt boot) treats it as crash residue and
  * sweeps it; signOutOfHub tears down in the same direction (vault first,
  * marker last). Same shape as AuthManager.saveCredentials server-side.
+ *
+ * S-mdata-003: the connection mode is a PARAMETER, not a live store read.
+ * Every caller now runs this write BEFORE its memory commit, so a live read
+ * would stamp the blob with the mode the flip is trying to leave behind — the
+ * exact fiction `loadPersistedState`'s revive arm already avoids by writing
+ * the local mode (see the note there). The store action names what it is
+ * attesting.
  */
 async function persistSession(
   hubUrl: string,
   session: HubSession,
-  activeServerId: string | null
+  activeServerId: string | null,
+  connectionMode: ConnectionMode
 ): Promise<void> {
-  const { connectionMode } = useHubStore.getState();
   await secureStorage.storeHubTokens(session.accessToken, session.refreshToken, hubUrl);
   await AsyncStorage.setItem(
     HUB_STORAGE_KEY,

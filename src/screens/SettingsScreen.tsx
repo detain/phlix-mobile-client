@@ -1151,7 +1151,15 @@ const SettingsScreen: React.FC = () => {
                         styles.modeOption,
                         connectionMode === 'direct' && styles.modeOptionActive,
                       ]}
-                      onPress={() => setConnectionMode('direct')}
+                      onPress={() => {
+                        // S-mdata-003: the mode flip now persists BEFORE it
+                        // commits; a rejected write leaves the store on the
+                        // previous lane and fills the hub error slot. The
+                        // handler owns no recovery path — discharged, not
+                        // floated.
+                        // eslint-disable-next-line no-void -- intentional discharge (S-mdata-003 mode door)
+                        void setConnectionMode('direct');
+                      }}
                       // S-ui-17 (phlix-mobile-ui-052): selected-mode cue was
                       // color-only; the ServerSwitcher mode-rail idiom (MW-102)
                       // carries the announcement.
@@ -1172,7 +1180,11 @@ const SettingsScreen: React.FC = () => {
                         styles.modeOption,
                         connectionMode === 'relay' && styles.modeOptionActive,
                       ]}
-                      onPress={() => setConnectionMode('relay')}
+                      onPress={() => {
+                        // S-mdata-003: see the direct arm above.
+                        // eslint-disable-next-line no-void -- intentional discharge (S-mdata-003 mode door)
+                        void setConnectionMode('relay');
+                      }}
                       // S-ui-17: see the direct option above.
                       accessibilityRole="button"
                       accessibilityState={{ selected: connectionMode === 'relay' }}

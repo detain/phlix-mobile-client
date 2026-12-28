@@ -84,7 +84,13 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
               text: 'Switch anyway',
               style: 'destructive',
               onPress: () => {
-                setActiveServer(item.serverId);
+                // S-mdata-003: the switch persists BEFORE it commits (the
+                // action is now honestly async); the failure verdict lands in
+                // the store's error slot, which the rows already read — the
+                // handler owns no second recovery path, so the promise is
+                // discharged, not floated.
+                // eslint-disable-next-line no-void -- intentional discharge (S-mdata-003 switch door)
+                void setActiveServer(item.serverId);
                 onClose();
               },
             },
@@ -92,7 +98,9 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
         );
         return;
       }
-      setActiveServer(item.serverId);
+      // S-mdata-003: see the offline arm above — honest async, discharged.
+      // eslint-disable-next-line no-void -- intentional discharge (S-mdata-003 switch door)
+      void setActiveServer(item.serverId);
       onClose();
     };
 
@@ -161,7 +169,14 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
                 styles.modeButton,
                 connectionMode === 'direct' && styles.modeButtonActive,
               ]}
-              onPress={() => setConnectionMode('direct')}
+              onPress={() => {
+                // S-mdata-003: the mode flip now rides the same awaited
+                // persist-commit seam as the server switch; a rejected write
+                // leaves the store on the previous lane and fills the error
+                // slot. Discharged here — the handler owns no recovery.
+                // eslint-disable-next-line no-void -- intentional discharge (S-mdata-003 mode door)
+                void setConnectionMode('direct');
+              }}
               // MW-102: 8pt padding on 13pt text measured ~33pt tall; the
               // mode rail is now a real 44pt control with selected-state
               // announcement.
@@ -182,7 +197,11 @@ const ServerSwitcher: React.FC<ServerSwitcherProps> = ({ visible, onClose }) => 
                 styles.modeButton,
                 connectionMode === 'relay' && styles.modeButtonActive,
               ]}
-              onPress={() => setConnectionMode('relay')}
+              onPress={() => {
+                // S-mdata-003: see the direct arm above.
+                // eslint-disable-next-line no-void -- intentional discharge (S-mdata-003 mode door)
+                void setConnectionMode('relay');
+              }}
               accessibilityRole="button"
               accessibilityState={{ selected: connectionMode === 'relay' }}
             >

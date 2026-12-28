@@ -297,7 +297,7 @@ describe('hubStore', () => {
         'testpass'
       );
 
-      useHubStore.getState().setActiveServer('server-2');
+      await useHubStore.getState().setActiveServer('server-2');
 
       const state = useHubStore.getState();
       expect(state.activeServerId).toBe('server-2');
@@ -313,8 +313,10 @@ describe('hubStore', () => {
         'testpass'
       );
 
-      useHubStore.getState().setConnectionMode('relay');
-      useHubStore.getState().setActiveServer('server-1');
+      // S-mdata-003: the actions persist BEFORE they commit, so the flip is
+      // only observable once the awaited write settles.
+      await useHubStore.getState().setConnectionMode('relay');
+      await useHubStore.getState().setActiveServer('server-1');
 
       const state = useHubStore.getState();
       expect(state.connectionMode).toBe('relay');
@@ -331,7 +333,7 @@ describe('hubStore', () => {
       );
 
       const initialUrl = useHubStore.getState().effectiveServerUrl;
-      useHubStore.getState().setActiveServer('nonexistent');
+      await useHubStore.getState().setActiveServer('nonexistent');
 
       expect(useHubStore.getState().effectiveServerUrl).toBe(initialUrl);
     });
@@ -356,7 +358,7 @@ describe('hubStore', () => {
         'testpass'
       );
 
-      useHubStore.getState().setActiveServer('server-lan');
+      await useHubStore.getState().setActiveServer('server-lan');
       expect(useHubStore.getState().effectiveServerUrl).toBe(
         'http://192.168.1.50:8096'
       );
@@ -381,7 +383,7 @@ describe('hubStore', () => {
           'testpass'
         );
 
-        useHubStore.getState().setActiveServer('server-evil');
+        await useHubStore.getState().setActiveServer('server-evil');
         expect(useHubStore.getState().effectiveServerUrl).toBe('');
 
         // MW-022 era note: the roster no longer carries any relay string to
@@ -389,7 +391,7 @@ describe('hubStore', () => {
         // the old fixture arm was fiction). The relay lane is BUILT from the
         // parsed serverId with the secnet-m8 encode law, so switching modes
         // on the same row lands on the estate-pinned, id-encoded URL.
-        useHubStore.getState().setConnectionMode('relay');
+        await useHubStore.getState().setConnectionMode('relay');
         expect(useHubStore.getState().effectiveServerUrl).toBe(
           'https://relay.phlix.app/relay/server-evil'
         );
@@ -414,7 +416,7 @@ describe('hubStore', () => {
         'https://192.168.1.100:32400'
       );
 
-      useHubStore.getState().setConnectionMode('relay');
+      await useHubStore.getState().setConnectionMode('relay');
 
       expect(useHubStore.getState().connectionMode).toBe('relay');
       expect(useHubStore.getState().effectiveServerUrl).toBe(
@@ -430,9 +432,9 @@ describe('hubStore', () => {
         'testuser',
         'testpass'
       );
-      useHubStore.getState().setConnectionMode('relay');
+      await useHubStore.getState().setConnectionMode('relay');
 
-      useHubStore.getState().setConnectionMode('direct');
+      await useHubStore.getState().setConnectionMode('direct');
 
       expect(useHubStore.getState().connectionMode).toBe('direct');
       expect(useHubStore.getState().effectiveServerUrl).toBe(
@@ -1395,7 +1397,7 @@ describe('hubStore', () => {
       expect(useHubStore.getState().serverGeneration).toBe(1);
 
       mockResetServerScopedState.mockClear();
-      useHubStore.getState().setActiveServer('server-2');
+      await useHubStore.getState().setActiveServer('server-2');
 
       expect(mockResetServerScopedState).toHaveBeenCalledTimes(1);
       expect(useHubStore.getState().serverGeneration).toBe(2);
@@ -1410,7 +1412,7 @@ describe('hubStore', () => {
       mockResetServerScopedState.mockClear();
       (AsyncStorage.setItem as jest.Mock).mockClear();
 
-      useHubStore.getState().setActiveServer('server-1'); // already active
+      await useHubStore.getState().setActiveServer('server-1'); // already active
 
       expect(mockResetServerScopedState).not.toHaveBeenCalled();
       expect(useHubStore.getState().serverGeneration).toBe(1); // unchanged
@@ -1422,7 +1424,7 @@ describe('hubStore', () => {
       await signIn();
       mockResetServerScopedState.mockClear();
 
-      useHubStore.getState().setActiveServer('nonexistent');
+      await useHubStore.getState().setActiveServer('nonexistent');
 
       expect(mockResetServerScopedState).not.toHaveBeenCalled();
       expect(useHubStore.getState().serverGeneration).toBe(1);
@@ -1448,8 +1450,8 @@ describe('hubStore', () => {
       await signIn();
       mockResetServerScopedState.mockClear();
 
-      useHubStore.getState().setConnectionMode('relay');
-      useHubStore.getState().setConnectionMode('direct');
+      await useHubStore.getState().setConnectionMode('relay');
+      await useHubStore.getState().setConnectionMode('direct');
 
       expect(mockResetServerScopedState).not.toHaveBeenCalled();
       expect(useHubStore.getState().serverGeneration).toBe(1);
@@ -2461,5 +2463,283 @@ describe('hub session expiry re-anchors to elapsed monotonic time (S-mdata-006)'
     expect(store).not.toMatch(/expiresAt\s*<=\s*Math\.floor\(Date\.now\(\)/);
     expect(store).toContain('hubSessionIsExpired(hydrated)');
     expect(store).toContain('hubSessionIsExpired(session)');
+  });
+});
+
+// ============================================================================
+// S-mdata-003 (findings phlix-mobile-data-003 + phlix-mobile-data-049): hub
+// commit discipline. Every persisted hub flip — sign-in, active-server
+// switch, connection-mode toggle — now funnels through ONE awaited
+// persist-commit helper in hubStore, and the durable write LEADS the memory
+// patch. Pre-cure, `setActiveServer` committed the flip and then FLUNG
+// `persistSession()` un-awaited, so a vault rejection was an unhandled
+// rejection sitting on a half-commit (memory on the new server, disk on the
+// old), and `setConnectionMode` never persisted at all, so a direct↔relay
+// choice died with the process and the next boot silently re-dialed the other
+// lane. The cases below drive the end state the findings demand (S-data-04
+// doctrine): on reject, memory never moved, the error slot fills, and memory
+// and disk agree.
+// ============================================================================
+describe('hubStore persist-commit discipline (S-mdata-003)', () => {
+  const keychainMock = jest.requireMock('react-native-keychain') as {
+    __resetKeychainMock: () => void;
+    setGenericPassword: jest.Mock;
+  };
+  // Captured at collection time, before any case swaps it (the M-MOBILE-12
+  // precedent): an assertion failure mid-swap must not poison later cases.
+  const innerKeychainWrite = keychainMock.setGenericPassword.getMockImplementation();
+  const HUB_ACCESS_SERVICE = 'com.phlix.mobile.hub.access';
+  const BLOB_KEY = 'phlix_hub_session';
+
+  const flipSession = {
+    accessToken: 'hub-access-token',
+    refreshToken: 'hub-refresh-token',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    userId: 'user-123',
+  };
+
+  const flipRoster = [
+    {
+      serverId: 'server-1',
+      serverName: 'My Server',
+      version: '1.0.0',
+      status: 'online' as const,
+      hostname: 'https://192.168.1.100:32400',
+    },
+    {
+      serverId: 'server-2',
+      serverName: 'Other Server',
+      version: '0.9.0',
+      status: 'online' as const,
+      hostname: 'https://192.168.1.101:32400',
+    },
+  ];
+
+  /** Make the native keychain refuse hub writes; other services pass through. */
+  function failHubVaultWrites(): void {
+    keychainMock.setGenericPassword.mockImplementation(
+      async (username: string, password: string, options?: { service?: string }) => {
+        if (options?.service === HUB_ACCESS_SERVICE) {
+          throw new Error('keychain unavailable');
+        }
+        return innerKeychainWrite!(username, password, options);
+      }
+    );
+  }
+
+  /** The marker currently on disk, parsed (the LAST blob write). */
+  function diskMarker(): Record<string, unknown> {
+    const calls = (AsyncStorage.setItem as jest.Mock).mock.calls.filter(
+      (c) => c[0] === BLOB_KEY
+    );
+    expect(calls.length).toBeGreaterThan(0);
+    return JSON.parse(calls[calls.length - 1][1] as string) as Record<string, unknown>;
+  }
+
+  const signIn = async () => {
+    mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(flipSession);
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(flipRoster);
+    await useHubStore.getState().signInToHub(
+      'https://hub.example.com',
+      'testuser',
+      'testpass'
+    );
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    __resetHubHydrationForTests();
+    useHubStore.setState({
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      connectionMode: 'direct',
+      effectiveServerUrl: '',
+      serverGeneration: 0,
+      isLoading: false,
+      error: null,
+    });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
+    (AsyncStorage.removeItem as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    keychainMock.setGenericPassword.mockImplementation(innerKeychainWrite!);
+  });
+
+  it('a vault rejection on an active-server switch never moves memory (no half-commit)', async () => {
+    await signIn();
+    expect(useHubStore.getState().activeServerId).toBe('server-1');
+    mockResetServerScopedState.mockClear();
+
+    failHubVaultWrites();
+    await useHubStore.getState().setActiveServer('server-2');
+
+    // Memory: still the server we were on. Pre-cure this read 'server-2' —
+    // the flip committed first and the write trailed it, un-awaited.
+    const state = useHubStore.getState();
+    expect(state.activeServerId).toBe('server-1');
+    expect(state.effectiveServerUrl).toBe('https://192.168.1.100:32400');
+    expect(state.serverGeneration).toBe(1);
+    // The switch law stayed asleep: no cascade, no wake-up stampede for a
+    // flip that never became the app's truth.
+    expect(mockResetServerScopedState).not.toHaveBeenCalled();
+    // The error slot carries the reason (S-data-04: never a silent loss).
+    expect(state.error).toBe('keychain unavailable');
+    // Disk: no marker rewrite, so it still names server-1 — memory and disk
+    // agree, with no restoring code and no half-commit window.
+    expect(diskMarker().activeServerId).toBe('server-1');
+    expect(JSON.stringify(diskMarker())).not.toContain('server-2');
+  });
+
+  it('a successful switch rewrites the marker, so disk follows memory', async () => {
+    await signIn();
+    await useHubStore.getState().setActiveServer('server-2');
+
+    expect(useHubStore.getState().activeServerId).toBe('server-2');
+    expect(diskMarker().activeServerId).toBe('server-2');
+    // The mode rides along unchanged: a server flip is not a mode write.
+    expect(diskMarker().connectionMode).toBe('direct');
+  });
+
+  it('setConnectionMode persists through the same helper: a relay choice survives a simulated restart', async () => {
+    await signIn();
+    await useHubStore.getState().setConnectionMode('relay');
+
+    // finding phlix-mobile-data-049: the toggle now WRITES. Pre-cure the blob
+    // said 'direct' forever and the next boot re-dialed the LAN lane.
+    const marker = diskMarker();
+    expect(marker.connectionMode).toBe('relay');
+    expect(marker.activeServerId).toBe('server-1');
+
+    // Simulated process kill: memory gone, disk + vault intact.
+    useHubStore.setState({
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      connectionMode: 'direct',
+      effectiveServerUrl: '',
+      serverGeneration: 0,
+      error: null,
+    });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(JSON.stringify(marker));
+    await useHubStore.getState().loadPersistedState();
+
+    expect(useHubStore.getState().connectionMode).toBe('relay');
+    expect(useHubStore.getState().effectiveServerUrl).toBe(
+      'https://relay.phlix.app/relay/server-1'
+    );
+  });
+
+  it('a vault rejection on a mode toggle leaves memory and disk on the previous lane', async () => {
+    await signIn();
+    failHubVaultWrites();
+    await useHubStore.getState().setConnectionMode('relay');
+
+    const state = useHubStore.getState();
+    expect(state.connectionMode).toBe('direct');
+    expect(state.effectiveServerUrl).toBe('https://192.168.1.100:32400');
+    expect(state.error).toBe('keychain unavailable');
+    expect(diskMarker().connectionMode).toBe('direct');
+  });
+
+  it('signInToHub awaits the persist BEFORE committing the store patch (order exemplar)', async () => {
+    let memoryAtWrite: unknown = 'no-write';
+    (AsyncStorage.setItem as jest.Mock).mockImplementation(async () => {
+      // The moment the marker fires, memory must still be the PRE-sign-in
+      // state — the write leads, the patch trails (useAuthStore.ts:146-152
+      // is the exemplar this bullet names).
+      memoryAtWrite = useHubStore.getState().session;
+    });
+    mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(flipSession);
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(flipRoster);
+
+    await useHubStore.getState().signInToHub('https://hub.example.com', 'u', 'p');
+
+    expect(memoryAtWrite).toBeNull();
+    // …and once the awaited write settles, the patch is in.
+    expect(useHubStore.getState().session).toEqual(flipSession);
+    expect(useHubStore.getState().activeServerId).toBe('server-1');
+  });
+
+  it('a vault rejection at sign-in leaves memory signed out, the error slot filled, and no marker written', async () => {
+    mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(flipSession);
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(flipRoster);
+    failHubVaultWrites();
+
+    await expect(
+      useHubStore.getState().signInToHub('https://hub.example.com', 'u', 'p')
+    ).rejects.toThrow('keychain unavailable');
+
+    const state = useHubStore.getState();
+    expect(state.hubUrl).toBeNull();
+    expect(state.session).toBeNull();
+    expect(state.activeServerId).toBeNull();
+    expect(state.effectiveServerUrl).toBe('');
+    expect(state.error).toBe('keychain unavailable');
+    expect(state.isLoading).toBe(false);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    // The hub answer never became the app's session, so the switch law never
+    // fired either (pre-cure the cascade ran BEFORE the write, so a rejected
+    // sign-in dropped every cached row for a session that did not exist).
+    expect(mockResetServerScopedState).not.toHaveBeenCalled();
+  });
+
+  it('re-selecting the active server or the current mode writes nothing (no persist churn)', async () => {
+    await signIn();
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    await useHubStore.getState().setActiveServer('server-1');
+    await useHubStore.getState().setConnectionMode('direct');
+
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    expect(useHubStore.getState().activeServerId).toBe('server-1');
+    expect(useHubStore.getState().connectionMode).toBe('direct');
+  });
+
+  it('source pin: all three persisted flips funnel through ONE awaited persist-commit helper', () => {
+    const store = fs.readFileSync(
+      path.resolve(__dirname, '../../store/hubStore.ts'),
+      'utf8'
+    );
+    // Three store actions, one seam, every leg awaited.
+    expect(store.match(/await persistCommit\(/g)).toHaveLength(3);
+    // `persistSession` is awaited DIRECTLY exactly once — by
+    // refreshHubSession, the credential-taxonomy leg documented on
+    // persistCommit (its catch owns the disposal).
+    expect(store.match(/await persistSession\(/g)).toHaveLength(1);
+    // The S-mdata-003 bug shape: a `persistSession(...)` STATEMENT with no
+    // await in front of it (the flung half-commit) is gone.
+    expect(store).not.toMatch(/^\s*persistSession\(/m);
+    // Honest async signatures — the interface no longer lies about `void`,
+    // which is what made the floating call site invisible (S-data-09).
+    expect(store).toContain('setActiveServer: (serverId: string) => Promise<void>;');
+    expect(store).toContain('setConnectionMode: (mode: ConnectionMode) => Promise<void>;');
+    // The mode is a PARAMETER of the writer, never a live read inside it:
+    // the write trails nothing now, so a live read would stamp the blob with
+    // the lane the flip is trying to leave behind.
+    expect(store).not.toContain('const { connectionMode } = useHubStore.getState();');
+  });
+
+  it('source pin: the UI doors discharge the now-async actions instead of floating them', () => {
+    const switcher = fs.readFileSync(
+      path.resolve(__dirname, '../../components/ServerSwitcher.tsx'),
+      'utf8'
+    );
+    const settings = fs.readFileSync(
+      path.resolve(__dirname, '../../screens/SettingsScreen.tsx'),
+      'utf8'
+    );
+    expect(switcher.match(/void setActiveServer\(/g)).toHaveLength(2);
+    expect(switcher.match(/void setConnectionMode\(/g)).toHaveLength(2);
+    expect(settings.match(/void setConnectionMode\(/g)).toHaveLength(2);
+    // No bare (floating) call survives at either door.
+    expect(switcher).not.toMatch(/^\s*setActiveServer\(/m);
+    expect(switcher).not.toMatch(/\(\) => setConnectionMode\(/);
+    expect(settings).not.toMatch(/\(\) => setConnectionMode\(/);
   });
 });
