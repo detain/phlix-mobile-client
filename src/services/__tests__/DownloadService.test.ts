@@ -14,6 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { NativeModules as GlobalNativeModules } from 'react-native';
 import { MediaItem } from '../../types/media';
 import { useDownloadStore, isTerminalDownloadStatus, type DownloadTask, type DownloadStatus } from '../../store/downloadStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
@@ -101,6 +102,18 @@ function loadService(opts: { withNative: boolean }): {
     }),
   };
 
+  // S-mdata-018 (finding phlix-mobile-data-005): the unlink moved from the
+  // service into the STORE's confirmation gate, and the store module is the
+  // REAL one passed through the isolate seam below — so it reads
+  // NativeModules off the un-isolated react-native, not off this file's
+  // mock. Publish the same object there so `native.deleteFile` stays the one
+  // bridge both lanes call (and so the assertions below mean what they say).
+  if (native) {
+    (GlobalNativeModules as Record<string, unknown>).PhlixDownloader = native;
+  } else {
+    delete (GlobalNativeModules as Record<string, unknown>).PhlixDownloader;
+  }
+
   let serviceMod!: typeof import('../DownloadService');
   let clientMod!: typeof import('../../api/client');
   const showNotification = jest.fn();
@@ -165,6 +178,10 @@ describe('DownloadService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     jest.resetModules();
+    // S-mdata-018: loadService publishes its native mock on the real
+    // NativeModules for the store's unlink gate — start every case clean so
+    // a stale bridge can never leak into the next one.
+    delete (GlobalNativeModules as Record<string, unknown>).PhlixDownloader;
     await AsyncStorage.clear();
     resetStore();
     mockGetStreamUrl.mockReset();
@@ -725,6 +742,64 @@ describe('DownloadService', () => {
       await service.deleteDownload(taskId);
       expect(native!.deleteFile).not.toHaveBeenCalled();
       expect(useDownloadStore.getState().tasks[taskId]).toBeDefined();
+    });
+
+    // S-mdata-018 (finding phlix-mobile-data-005): the service's delete/cancel
+    // lanes used to call deleteFile themselves inside a catch-everything
+    // try/catch and remove the row regardless — a rejected unlink therefore
+    // produced exactly the finding's invisible orphan (bytes on disk, no row
+    // naming them, meter reporting the space as free). The sweep now rides the
+    // store's confirmation gate, so an unconfirmed delete KEEPS the row
+    // flagged. Both lanes share that one gate.
+    it('S-mdata-018: a rejected deleteFile keeps the completed row flagged instead of orphaning its bytes', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      service.handleNativeComplete(taskId, '/Documents/item_1_Test_Movie.mp4');
+      native!.deleteFile.mockRejectedValue(new Error('EACCES'));
+
+      await service.deleteDownload(taskId);
+      expect(native!.deleteFile).toHaveBeenCalledWith('/Documents/item_1_Test_Movie.mp4');
+      const kept = useDownloadStore.getState().tasks[taskId];
+      expect(kept).toBeDefined();
+      expect(kept.status).toBe('completed');
+      expect(kept.fileOrphaned).toBe(true);
+      // The bytes stay priced: the row is the only name they have.
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(kept.totalBytes);
+    });
+
+    it('S-mdata-018: a rejected cancel unlink keeps the row, flagged, instead of dropping it', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      const owned = useDownloadStore.getState().tasks[taskId].localPath;
+      native!.deleteFile.mockRejectedValue(new Error('EIO'));
+
+      await service.cancelDownload(taskId);
+      expect(native!.cancelDownload).toHaveBeenCalledWith(taskId);
+      const kept = useDownloadStore.getState().tasks[taskId];
+      expect(kept).toBeDefined();
+      expect(kept.fileOrphaned).toBe(true);
+      // The destination claim still retires with the (kept) row — the writer
+      // is gone even though the bytes are not.
+      expect(kept.localPath).toBe(owned);
+    });
+
+    it('S-mdata-018: with no deleteFile verb at all the row is kept flagged, never silently dropped', async () => {
+      mockGetStreamUrl.mockResolvedValue('https://signed/stream.mp4');
+      const { service, native } = loadService({ withNative: true });
+      const taskId = await service.startDownload(makeItem({ id: 'item-1' }));
+      await flush();
+      service.handleNativeComplete(taskId, '/Documents/item_1_Test_Movie.mp4');
+      // A pre-deleteFile build presents exactly this shape.
+      delete (native as Partial<NativeDownloaderMock>).deleteFile;
+
+      await service.deleteDownload(taskId);
+      const kept = useDownloadStore.getState().tasks[taskId];
+      expect(kept).toBeDefined();
+      expect(kept.fileOrphaned).toBe(true);
     });
   });
 

@@ -62,51 +62,150 @@ function isContainedLocalPath(localPath: string): boolean {
 }
 
 /**
- * S-data-02 (phlix-mobile-data-007) — unlink the files a batch removal
- * forgets.
+ * S-mdata-018 (finding phlix-mobile-data-005) — rows vs filesystem,
+ * reconciled on the delete path.
  *
- * Every batch verb on this store (cancelUnfinishedTasks / clearCompleted /
- * clearFailed) used to touch rows only: `deleteFile` existed solely on the
- * service's per-task delete path, so bulk-clearing left each removed row's
- * file — a finished download, or a cancel-race rename, or an abandoned
- * `.part` — on disk forever while the meter, which counted surviving rows
- * only, reported the space as free. The disk filled; the UI lied.
+ * The S-data-02 cure (finding phlix-mobile-data-007) taught every batch
+ * verb to unlink what it forgets, but fire-and-forget: results were
+ * swallowed into Promise.allSettled, so on module absence, verb absence,
+ * a rejection, or a non-true resolution the row dropped ANYWAY and its
+ * bytes outlived their only name — the invisible orphans this finding
+ * convicts. The law now: a row may leave the store only after its bytes
+ * are CONFIRMED gone — native deleteFile resolving true (its published
+ * contract vouches for an already-absent path too, so a stale restored
+ * path is a safe true, never a stuck row). Anything else means
+ * unconfirmed, and an unconfirmed row is KEPT with the `fileOrphaned`
+ * flag and this copy instead of being forgotten — a visible orphan whose
+ * next gesture retries the unlink.
  *
- * Best-effort BY CONTRACT, mirroring the restore boundary's module-absent
- * safety: with no native module (Jest, or a build without the downloader)
- * there is nothing to unlink; a per-path rejection (already gone, I/O error)
- * never aborts the sibling unlinks nor the row removal itself —
- * Promise.allSettled absorbs everything. The native modules re-validate
- * containment per path and their deleteFile resolves true for an absent
- * file, so a stale restored path is a safe no-op, never an escape.
+ * Containment law is unchanged: the native modules re-validate each path,
+ * so a tampered restored path can never escape the download directory.
  */
-function unlinkOwnedFiles(rows: DownloadTask[], survivorPaths: string[]): void {
-  // S-data-02 fix1 (r1 MINOR-1): `localPath` is typed required but the
-  // sanitize restore boundary admits legacy blobs that predate the field —
-  // such a row can carry a literally-undefined path at runtime. The filter
-  // must be type-guarded, not just ''-checked, or the bridge receives a
-  // malformed argument for a pointless rejected round-trip.
-  const usablePath = (p: unknown): p is string => typeof p === 'string' && p !== '';
-  // S-data-02 fix1 (r1 MINOR-2): getLocalPath is deterministic per item and
-  // completed/cancelled rows never block a re-add (data-036), so two rows
-  // can name ONE file. A gesture unlinks only what IT forgets: any path a
-  // surviving row still names (possibly the live stream itself) is skipped
-  // here — the survivor's own cancel/delete lane owns it. Callers pass the
-  // paths of the rows that remain after the gesture's set(), minus the
-  // gesture's own rows (cancelUnfinishedTasks keeps its file-owning marked
-  // rows in the map, so their stale paths are NOT survivor truth).
-  const survivors = new Set(survivorPaths.filter(usablePath));
-  const forgettable = rows.map((t) => t.localPath).filter((p) => usablePath(p) && !survivors.has(p));
-  if (forgettable.length === 0) {
-    return;
-  }
+export const DOWNLOAD_DELETE_UNCONFIRMED =
+  'The downloaded file could not be deleted — it is still using space on this device. Try removing it again.';
+
+async function bytesConfirmedGone(path: string): Promise<boolean> {
   const native = NativeModules.PhlixDownloader as { deleteFile?: (path: string) => Promise<boolean> } | undefined;
   if (!native?.deleteFile) {
+    return false;
+  }
+  try {
+    return (await native.deleteFile(path)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The store `set` narrowed to the updater shape the helpers below use. */
+type DownloadSet = (updater: (state: DownloadState) => Partial<DownloadState>) => void;
+
+function dropRowsById(set: DownloadSet, ids: string[]): void {
+  if (ids.length === 0) {
     return;
   }
-  const deleteFile = native.deleteFile;
-  // eslint-disable-next-line no-void -- fire-and-forget; the row removal never waits on the unlink
-  void Promise.allSettled(forgettable.map((path) => deleteFile(path)));
+  set((state) => {
+    const next = { ...state.tasks };
+    ids.forEach((id) => delete next[id]);
+    return { tasks: next };
+  });
+}
+
+function flagOrphanedRows(set: DownloadSet, ids: string[]): void {
+  if (ids.length === 0) {
+    return;
+  }
+  set((state) => {
+    const next = { ...state.tasks };
+    ids.forEach((id) => {
+      const row = next[id];
+      if (row) {
+        next[id] = { ...row, fileOrphaned: true, error: DOWNLOAD_DELETE_UNCONFIRMED };
+      }
+    });
+    return { tasks: next };
+  });
+}
+
+/**
+ * S-mdata-018: the confirmed-forget engine shared by every verb that DROPS
+ * rows (removeDownload / clearCompleted / clearFailed / clearCancelled).
+ *
+ * The S-data-02 fix1 (r1 MINOR-2) survivor law rides unchanged: a path a
+ * row OUTSIDE the gesture still names is skipped without unlinking — the
+ * survivor owns those bytes (possibly the live stream itself) and its own
+ * lane sweeps them, so the forgotten row's removal orphans nothing. A row
+ * naming no usable path owns nothing to sweep. Both halves drop
+ * SYNCHRONOUSLY, before the first await (an async function body runs to
+ * its first await synchronously), so the server-switch cascade keeps the
+ * same-frame fileless-drop law that carries the S-mdata-017 census cure.
+ *
+ * Everything else probes the bridge one row at a time — one native call
+ * per row's bytes, no stampede — confirmed rows leave as their probe
+ * lands, unconfirmed ones are KEPT and flagged. Returns the orphaned ids.
+ *
+ * S-data-02 fix1 (r1 MINOR-1): `localPath` is typed required but the
+ * sanitize door admits legacy blobs that predate the field — such a row
+ * can carry a literally-undefined path at runtime. The filter stays
+ * type-guarded, not just ''-checked, or the bridge receives a malformed
+ * argument for a pointless rejected round-trip.
+ */
+async function forgetRowsConfirmingUnlink(
+  set: DownloadSet,
+  removed: DownloadTask[],
+  survivorPaths: string[],
+): Promise<string[]> {
+  const usablePath = (p: unknown): p is string => typeof p === 'string' && p !== '';
+  const survivors = new Set(survivorPaths.filter(usablePath));
+  const forgetNow: string[] = [];
+  const needProbe: DownloadTask[] = [];
+  for (const row of removed) {
+    const path = row.localPath;
+    if (!usablePath(path) || survivors.has(path)) {
+      forgetNow.push(row.id);
+    } else {
+      needProbe.push(row);
+    }
+  }
+  dropRowsById(set, forgetNow);
+  const orphaned: string[] = [];
+  for (const row of needProbe) {
+    if (await bytesConfirmedGone(row.localPath)) {
+      dropRowsById(set, [row.id]);
+    } else {
+      orphaned.push(row.id);
+    }
+  }
+  flagOrphanedRows(set, orphaned);
+  return orphaned;
+}
+
+/**
+ * S-mdata-018: the cancel-mark leg. cancelUnfinishedTasks KEEPS its
+ * byte-owning rows (the server-switch law wants that history) but must not
+ * keep their bytes; an unlink the bridge cannot confirm flags the retained
+ * row instead of being swallowed. Survivor-named paths are skipped exactly
+ * as in forgetRowsConfirmingUnlink — those bytes have an owner and need no
+ * flag. Returns the orphaned ids.
+ */
+async function sweepBytesOrFlag(
+  set: DownloadSet,
+  rows: DownloadTask[],
+  survivorPaths: string[],
+): Promise<string[]> {
+  const usablePath = (p: unknown): p is string => typeof p === 'string' && p !== '';
+  const survivors = new Set(survivorPaths.filter(usablePath));
+  const orphaned: string[] = [];
+  for (const row of rows) {
+    const path = row.localPath;
+    if (!usablePath(path) || survivors.has(path)) {
+      continue;
+    }
+    if (!(await bytesConfirmedGone(path))) {
+      orphaned.push(row.id);
+    }
+  }
+  flagOrphanedRows(set, orphaned);
+  return orphaned;
 }
 
 /** One persisted task is usable only if it is an object with the identity and
@@ -152,7 +251,13 @@ function isUsablePersistedTask(value: unknown): value is DownloadTask {
     // gets the same door — a string or nothing. Anything else drops the row.
     (task.constraint === undefined || typeof task.constraint === 'string') &&
     // S-monce-025: same door law for the batch label — a string or nothing.
-    (task.batch === undefined || typeof task.batch === 'string')
+    (task.batch === undefined || typeof task.batch === 'string') &&
+    // S-mdata-018: same door law for the orphan flag — a boolean or nothing.
+    // A row that arrives claiming an unconfirmed unlink must have that
+    // claim proven typed, or the whole row drops: an untypeable flag is
+    // exactly the shape that would let a tampered blob hide orphaned bytes
+    // behind a truthy non-boolean.
+    (task.fileOrphaned === undefined || typeof task.fileOrphaned === 'boolean')
   );
 }
 
@@ -215,6 +320,18 @@ export interface DownloadTask {
    * persisted blob, and the restore door validates it as an optional string.
    */
   batch?: string;
+  /**
+   * S-mdata-018 (finding phlix-mobile-data-005): the row names bytes the
+   * device could NOT confirm are gone. A delete gesture may only forget a
+   * row once `deleteFile` resolves true for its path; when the bridge is
+   * absent, refuses or answers anything but true, the row is KEPT and
+   * flagged instead of dropped — the alternative is an invisible orphan
+   * (bytes on disk with no row naming them, so no meter, no UI, no retry).
+   * The flag rides the persisted blob like `constraint`, the restore door
+   * proves it as an optional boolean, and a confirmed re-delete (or a fresh
+   * re-queued drive) retires it.
+   */
+  fileOrphaned?: boolean;
 }
 
 /**
@@ -242,7 +359,20 @@ function requeuedFrom(task: DownloadTask): DownloadTask {
   // S-mnative-005: the constraint dies with the old drive — a re-queue
   // re-attempts the foreground promotion, so a stale constraint must not
   // haunt the fresh run.
-  return { ...task, status: 'queued', progress: 0, downloadedBytes: 0, error: undefined, resumeOffset: undefined, constraint: undefined };
+  // S-mdata-018: the orphan flag dies with it on the same law. A re-queued
+  // row drives its own destination again, so the bytes a failed unlink
+  // could not confirm are being overwritten by the fresh run; the flag (and
+  // its copy) retire, and a later delete re-probes them honestly.
+  return {
+    ...task,
+    status: 'queued',
+    progress: 0,
+    downloadedBytes: 0,
+    error: undefined,
+    resumeOffset: undefined,
+    constraint: undefined,
+    fileOrphaned: undefined,
+  };
 }
 
 interface DownloadState {
@@ -270,11 +400,24 @@ interface DownloadState {
   lastHydrationError: string | null;
 
   addDownload: (item: MediaItem, options?: DownloadOptions | string) => Promise<string>;
+  /**
+   * S-mdata-018 (phlix-mobile-data-005): the forget is CONFIRMATION-GATED.
+   * The row leaves only once `deleteFile` resolves true for the path it
+   * names (or it names no path / a path a surviving row still owns).
+   * Anything else keeps the row with `fileOrphaned` set, so bytes can never
+   * become invisible.
+   */
   removeDownload: (taskId: string) => Promise<void>;
   pauseDownload: (taskId: string) => void;
   resumeDownload: (taskId: string) => void;
   cancelDownload: (taskId: string) => void;
   retryDownload: (taskId: string) => void;
+  // S-mdata-018 (phlix-mobile-data-005): these batch verbs are async now
+  // because each one awaits the bridge's confirmation per row before it
+  // forgets it. The fileless half of the work still lands synchronously
+  // (see forgetRowsConfirmingUnlink), so the server-switch cascade keeps
+  // its same-frame drop law; awaiting the returned promise observes the
+  // confirmed-forget half too. Resolves with the ids left flagged.
   /**
    * Cancel every not-yet-streaming task (queued/paused) — the server-switch
    * law (M-MOBILE-18). Each task pins the ADD-time server's `itemId`, and the
@@ -293,9 +436,9 @@ interface DownloadState {
    * exist survives (its file is the user-visible history the server-switch
    * law wants kept) until `clearCancelled` forgets it.
    */
-  cancelUnfinishedTasks: () => void;
-  clearCompleted: () => void;
-  clearFailed: () => void;
+  cancelUnfinishedTasks: () => Promise<string[]>;
+  clearCompleted: () => Promise<string[]>;
+  clearFailed: () => Promise<string[]>;
   /**
    * S-mdata-017 (phlix-mobile-data-004): the cancelled-row sweep that never
    * existed. Mirrors `clearFailed`'s unlink-dedupe law — forget every
@@ -305,7 +448,7 @@ interface DownloadState {
    * so the cancelled population stays bounded across N switches instead of
    * accumulating forever.
    */
-  clearCancelled: () => void;
+  clearCancelled: () => Promise<string[]>;
   updateTaskProgress: (taskId: string, downloadedBytes: number, totalBytes: number) => void;
   updateTaskStatus: (taskId: string, status: DownloadStatus, error?: string) => void;
   updateTaskLocalPath: (taskId: string, localPath: string) => void;
@@ -447,17 +590,26 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
   removeDownload: async (taskId: string) => {
     const { tasks } = get();
-    if (!tasks[taskId]) {
+    const row = tasks[taskId];
+    if (!row) {
       return;
     }
-    // phlix-mobile-data-039 — the row is gone; its throttle stamp must not
-    // outlive it (an id re-added later starts from a clean slate).
-    offsetPersistStamps.delete(taskId);
-    set((state) => {
-      const next = { ...state.tasks };
-      delete next[taskId];
-      return { tasks: next };
-    });
+    // S-mdata-018 (phlix-mobile-data-005): the row may leave ONLY once the
+    // bridge confirms its bytes are gone. The old shape deleted the row
+    // first and left the unlink entirely to the caller (DownloadService's
+    // try/catch, which swallowed every failure) — so a rejected deleteFile
+    // produced exactly this finding's invisible orphan: disk full, no row
+    // naming the bytes, meter reporting the space as free.
+    const survivorPaths = Object.values(get().tasks)
+      .filter((t) => t.id !== taskId)
+      .map((t) => t.localPath);
+    const orphaned = await forgetRowsConfirmingUnlink(set, [row], survivorPaths);
+    if (orphaned.length === 0) {
+      // phlix-mobile-data-039 — the row is gone; its throttle stamp must not
+      // outlive it (an id re-added later starts from a clean slate). A row
+      // KEPT by the confirm gate still exists, so its stamp stays.
+      offsetPersistStamps.delete(taskId);
+    }
     await get().persistTasks();
     await get().refreshStorageStats();
   },
@@ -495,12 +647,12 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     }
   },
 
-  cancelUnfinishedTasks: () => {
+  cancelUnfinishedTasks: async () => {
     const { tasks } = get();
     const stale = Object.values(tasks).filter((t) => t.status === 'queued' || t.status === 'paused');
     const staleIds = stale.map((t) => t.id);
     if (staleIds.length === 0) {
-      return;
+      return [];
     }
     // S-mdata-017 (phlix-mobile-data-004): split the marked set by whether the
     // row owns bytes. A row with an empty/absent localPath (a queued task that
@@ -531,52 +683,61 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // S-data-02 (phlix-mobile-data-007): a surviving cancelled row KEEPS its
     // row (the server-switch law wants the history) but must not keep its
     // bytes — the paused rows here can own a partial (or, after a rename race,
-    // final) file on the OLD server's item. Unlink before persisting so the
-    // meter refresh below prices an already-draining disk. The dropped rows
-    // named no file, so there is nothing to unlink for them.
+    // final) file on the OLD server's item. The dropped rows named no file,
+    // so there is nothing to sweep for them.
     // S-data-02 fix1 (r1 MINOR-2): the survivor rows stay IN THE MAP as
     // 'cancelled', so survivor truth is every row this gesture did not
     // touch — a live 'downloading' sibling on the same path keeps its file.
-    unlinkOwnedFiles(
+    // S-mdata-018 (phlix-mobile-data-005): this sweep is no longer
+    // fire-and-forget. A retained row whose bytes the bridge cannot confirm
+    // gone is flagged `fileOrphaned` — the row is the only name those bytes
+    // have, and the server-switch cascade is exactly the gesture that used to
+    // lose them silently by the hundred.
+    const orphaned = await sweepBytesOrFlag(
+      set,
       survivors,
       Object.values(get().tasks)
         .filter((t) => staleIds.indexOf(t.id) === -1)
         .map((t) => t.localPath),
     );
-    // Re-price BEFORE persisting so the on-disk storage blob lands honest
-    // (refresh's set() is synchronous — the persist snapshot sees it).
+    // Re-price AFTER the sweep resolves and BEFORE persisting, so the
+    // on-disk blob prices the disk the bridge just vouched for (refresh's
+    // set() is synchronous — the persist snapshot sees it).
     get().refreshStorageStats();
     get().persistTasks();
+    return orphaned;
   },
 
-  clearCompleted: () => {
+  clearCompleted: async () => {
     const { tasks } = get();
     // S-data-02 (phlix-mobile-data-007): the batch clear must forget the
     // FILES too, not just the rows. Capture the removed rows (their
-    // localPath) while deleting, unlink best-effort, then re-price the
-    // meter — the old shape dropped rows only, so "Clear completed" left
-    // every finished download on disk while totalStorageUsed fell to zero.
+    // localPath) while deleting, unlink, then re-price the meter — the old
+    // shape dropped rows only, so "Clear completed" left every finished
+    // download on disk while totalStorageUsed fell to zero.
+    // S-mdata-018 (phlix-mobile-data-005): the unlink is now CONFIRMED per
+    // row, and a row whose bytes the bridge cannot vouch for is kept and
+    // flagged instead of being forgotten — the same meter lie one gesture
+    // later is exactly the finding's orphan class.
     const removed = Object.values(tasks).filter((t) => t.status === 'completed');
     const completedIds = removed.map((t) => t.id);
+    // S-data-02 fix1 (r1 MINOR-2): survivor truth is every row this gesture
+    // is NOT touching (the old shape read it back from the map after the
+    // delete — the same set, computed before the first await instead).
+    const notThisGesture = new Set(completedIds);
+    const survivorPaths = Object.values(tasks)
+      .filter((t) => !notThisGesture.has(t.id))
+      .map((t) => t.localPath);
     completedIds.forEach((id) => offsetPersistStamps.delete(id));
-    set((state) => {
-      const next = { ...state.tasks };
-      completedIds.forEach((id) => delete next[id]);
-      return { tasks: next };
-    });
-    // S-data-02 fix1 (r1 MINOR-2): the removed rows are already gone from
-    // the map — the survivors ARE every remaining row's path.
-    unlinkOwnedFiles(
-      removed,
-      Object.values(get().tasks).map((t) => t.localPath),
-    );
+    const orphaned = await forgetRowsConfirmingUnlink(set, removed, survivorPaths);
     // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
     // rows' bytes must be gone from BOTH the live meter and the blob.
     get().refreshStorageStats();
     get().persistTasks();
+    return orphaned;
   },
 
-  clearFailed: () => {
+  clearFailed: async () => {
     const { tasks } = get();
     // S-data-02 (phlix-mobile-data-007) — same law as clearCompleted: a
     // failed row can own bytes (the Android `.part` of a broken stream, or
@@ -584,6 +745,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // the row; a failed row's localPath is '' only while nothing was ever
     // streamed (rows that started carry it from the beginDownload latch —
     // see DownloadService), so this is a real unlink on the partial era.
+    // S-mdata-018: confirmed per row, kept-and-flagged otherwise.
     const removed = Object.values(tasks).filter((t) => t.status === 'failed');
     const failedIds = removed.map((t) => t.id);
     // S-data-03 r1 (phlix-mobile-data-039) — mirroring clearCompleted: a late
@@ -591,24 +753,19 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // verb deletes must retire their stamps or the module-level Map strands
     // entries for rows that no longer exist.
     failedIds.forEach((id) => offsetPersistStamps.delete(id));
-    set((state) => {
-      const next = { ...state.tasks };
-      failedIds.forEach((id) => delete next[id]);
-      return { tasks: next };
-    });
-    // S-data-02 fix1 (r1 MINOR-2): the removed rows are already gone from
-    // the map — the survivors ARE every remaining row's path.
-    unlinkOwnedFiles(
-      removed,
-      Object.values(get().tasks).map((t) => t.localPath),
-    );
+    const notThisGesture = new Set(failedIds);
+    const survivorPaths = Object.values(tasks)
+      .filter((t) => !notThisGesture.has(t.id))
+      .map((t) => t.localPath);
+    const orphaned = await forgetRowsConfirmingUnlink(set, removed, survivorPaths);
     // Re-price before persisting (see cancelUnfinishedTasks) — the cleared
     // rows' bytes must be gone from BOTH the live meter and the blob.
     get().refreshStorageStats();
     get().persistTasks();
+    return orphaned;
   },
 
-  clearCancelled: () => {
+  clearCancelled: async () => {
     const { tasks } = get();
     // S-mdata-017 (phlix-mobile-data-004): the cancelled-row sweep that never
     // existed. Mirrors clearFailed's unlink-dedupe law — forget every
@@ -628,22 +785,24 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // write because they are user-gesture verbs; this one doubles as a
     // per-switch janitor and must be a no-op on an empty floor.)
     if (cancelledIds.length === 0) {
-      return;
+      return [];
     }
     cancelledIds.forEach((id) => offsetPersistStamps.delete(id));
-    set((state) => {
-      const next = { ...state.tasks };
-      cancelledIds.forEach((id) => delete next[id]);
-      return { tasks: next };
-    });
-    // The removed rows are already gone from the map — the survivors ARE every
-    // remaining row's path (same shape as clearFailed).
-    unlinkOwnedFiles(
-      removed,
-      Object.values(get().tasks).map((t) => t.localPath),
-    );
+    // S-mdata-018: the same confirmed-forget gate as clearFailed. A cancelled
+    // row the bridge cannot prove empty is KEPT and flagged. The census law
+    // and the orphan law genuinely collide here, and the resolution is the
+    // finding's: bytes that no row names are unrecoverable, a flagged row is
+    // visible history the next sweep retries — so boundedness yields to
+    // visibility, and the flagged remnant is still consumed by the next
+    // clearCancelled (which re-probes and forgets it once the bridge answers).
+    const notThisGesture = new Set(cancelledIds);
+    const survivorPaths = Object.values(tasks)
+      .filter((t) => !notThisGesture.has(t.id))
+      .map((t) => t.localPath);
+    const orphaned = await forgetRowsConfirmingUnlink(set, removed, survivorPaths);
     get().refreshStorageStats();
     get().persistTasks();
+    return orphaned;
   },
 
   updateTaskProgress: (taskId: string, downloadedBytes: number, totalBytes: number) => {
@@ -842,6 +1001,14 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         // landed). Counted separately so the log says what actually
         // happened to the row.
         let settledFromDisk = 0;
+        // S-mdata-018 (phlix-mobile-data-005): 'completed' rows whose file the
+        // GHOST leg found gone, demoted to failed. Counted separately so the
+        // log names which half of the reconcile did what.
+        let ghostRows = 0;
+        // The keys the destination reconcile above just settled FROM DISK —
+        // their existence is already proven this boot, so the ghost leg must
+        // not spend a second native call on them (one fs call per row).
+        const settledFromDiskKeys = new Set<string>();
         if (opts?.requeueZombies) {
           // The reconcile probe runs through the SAME bridge the terminal
           // lane persists against: fileExists re-validates containment
@@ -880,6 +1047,7 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
                   resumeOffset: undefined,
                 };
                 settledFromDisk += 1;
+                settledFromDiskKeys.add(key);
                 try {
                   native?.acknowledgeTerminal?.(key);
                 } catch {
@@ -893,6 +1061,53 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
               }
             }
           }
+          // S-mdata-018 (phlix-mobile-data-005) — the GHOST leg of the same
+          // cold-boot reconcile. A 'completed' row is a promise the device
+          // still holds the bytes, and the restore used to take that promise
+          // on faith: an OS-evicted cache, a user sweeping the files folder,
+          // or a crash between the native rename and the persist left rows
+          // the library rendered as offline-ready until playback failed, with
+          // no demotion and no repair affordance. One native exists-check per
+          // completed row that names a path; a PROVEN miss demotes the row to
+          // failed 'file missing' and clears its phantom byte accounting, so
+          // neither the library nor the meter keeps claiming media that is
+          // gone. Cold-boot only — the same `requeueZombies` restriction as
+          // the zombie sweep: a mid-session mount must never rewrite live
+          // rows it has no business second-guessing.
+          // The leg demotes on a resolved false, never on an unknown: with no
+          // `fileExists` verb (a module-less Jest build, a pre-probe native)
+          // or a rejecting bridge there is nothing to convict the row, and
+          // "cannot prove it is there" is not "proved it is gone" — the
+          // honest target here is no ghost CLAIMS, not destroying the user's
+          // history whenever the bridge is quiet.
+          for (const key of Object.keys(clean)) {
+            const task = clean[key];
+            if (task.status !== 'completed' || !task.localPath) {
+              continue;
+            }
+            if (settledFromDiskKeys.has(key) || !native?.fileExists) {
+              continue;
+            }
+            let fileThere: boolean;
+            try {
+              fileThere = (await native.fileExists(task.localPath)) === true;
+            } catch {
+              continue;
+            }
+            if (!fileThere) {
+              clean[key] = {
+                ...task,
+                status: 'failed',
+                error: 'file missing',
+                progress: 0,
+                downloadedBytes: 0,
+                totalBytes: 0,
+                completedAt: undefined,
+                resumeOffset: undefined,
+              };
+              ghostRows += 1;
+            }
+          }
           if (revivedZombies > 0) {
             console.warn(
               `[downloadStore] Requeued ${revivedZombies} zombie 'downloading' row(s) restored after a process death`,
@@ -901,6 +1116,11 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
           if (settledFromDisk > 0) {
             console.warn(
               `[downloadStore] Settled ${settledFromDisk} zombie row(s) from their existing destination file instead of re-downloading (S-mnative-005)`,
+            );
+          }
+          if (ghostRows > 0) {
+            console.warn(
+              `[downloadStore] Demoted ${ghostRows} 'completed' row(s) to failed: their files are no longer on disk (S-mdata-018)`,
             );
           }
         }
@@ -928,6 +1148,10 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
         prunedAtRestore =
           revivedZombies > 0 ||
           settledFromDisk > 0 ||
+          // S-mdata-018: a demoted ghost rides the same write-back, so the
+          // next boot reads 'failed' and the exists-check is not re-run and
+          // re-warned forever.
+          ghostRows > 0 ||
           (typeof raw === 'object' &&
             raw !== null &&
             !Array.isArray(raw) &&
@@ -1042,14 +1266,26 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     // the volume for the whole stream — and can outlive a crash until the
     // OS reclaims it. (The old row-only sum let the meter drop to 0 while
     // every abandoned partial still filled the volume.)
-    // queued owns nothing (never started) and cancelled owns nothing by
-    // law: every cancel/clear/delete path unlinks what it forgets (the
-    // verbs above, the service cancel, deleteDownload).
+    // queued owns nothing (never started), and a cancelled row owns nothing
+    // EITHER — but that is now a law the code enforces instead of a comment
+    // asserting it. S-mdata-018 (phlix-mobile-data-005) is exactly this
+    // sentence's audit: the pre-fix `unlinkOwnedFiles` fire-and-forgot into
+    // Promise.allSettled, so an absent/rejecting/non-true `deleteFile` dropped
+    // the row ANYWAY and its bytes outlived their only name — invisible to
+    // this sum, to the UI and to any retry. Every forget path now awaits the
+    // bridge's confirmation, so a row leaves only once its bytes are gone,
+    // and the unconfirmed case is KEPT and flagged (the `fileOrphaned` arm
+    // below) — a row the law could not empty is a row the meter still prices.
     let sum = 0;
     for (const t of Object.values(get().tasks)) {
       if (t.status === 'completed') {
         sum += t.totalBytes;
       } else if (t.status === 'downloading' || t.status === 'paused' || t.status === 'failed') {
+        sum += t.downloadedBytes;
+      } else if (t.fileOrphaned === true) {
+        // S-mdata-018: a flagged 'cancelled' (or 'queued') row is the sole
+        // name its surviving bytes have. Pricing them is what keeps the flag
+        // honest instead of decorative.
         sum += t.downloadedBytes;
       }
     }

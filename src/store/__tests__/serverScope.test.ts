@@ -344,12 +344,45 @@ describe('resetServerScopedState — every old-server cache drops (M-MOBILE-18)'
         tasks: { 'p-file': { ...state.tasks['p-file'], localPath: '/Documents/pf.mp4' } },
       }));
       resetServerScopedState();
+      // S-mdata-018 (phlix-mobile-data-005): the forget is confirmation-gated
+      // now, so the row leaves when the bridge answers true — one microtask
+      // round later, not in the same frame. The fileless half of the cascade
+      // still lands synchronously (the 'the download queue drops its old-id
+      // entries' pin above proves that law); only the byte-owning rows wait.
+      await flushMicrotasks();
       // The row is gone after the sweep (marked cancelled, then cleared).
       expect(useDownloadStore.getState().tasks['p-file']).toBeUndefined();
       // Its file was unlinked (best-effort; may fire once or twice across the
       // two verbs, but never left orphaned).
       expect(deleteFile).toHaveBeenCalledWith('/Documents/pf.mp4');
+    } finally {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    }
+  });
+
+  // S-mdata-018 (phlix-mobile-data-005): the cascade's orphan arm. The
+  // per-switch sweep cannot confirm the unlink (the bridge rejects), so the
+  // row it would have forgotten is KEPT flagged — a visible orphan whose
+  // bytes the meter still prices, instead of bytes no row names.
+  it('S-mdata-018: a cascade unlink the bridge cannot confirm keeps the row flagged', async () => {
+    const deleteFile = jest.fn().mockRejectedValue(new Error('EIO'));
+    (NativeModules as Record<string, unknown>).PhlixDownloader = {
+      documentsPath: '/Documents',
+      deleteFile,
+    };
+    try {
+      useDownloadStore.setState({
+        tasks: {
+          'p-file': { ...downloadTask('p-file', 'paused'), localPath: '/Documents/pf.mp4', downloadedBytes: 11 },
+        },
+      });
+      resetServerScopedState();
       await flushMicrotasks();
+      const row = useDownloadStore.getState().tasks['p-file'];
+      expect(row).toBeDefined();
+      expect(row.status).toBe('cancelled');
+      expect(row.fileOrphaned).toBe(true);
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(11);
     } finally {
       delete (NativeModules as Record<string, unknown>).PhlixDownloader;
     }

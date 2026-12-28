@@ -101,6 +101,14 @@ export function resetServerScopedState(): void {
   // clearCancelled then forgets every cancelled row (and its file), so the
   // cancelled census stays bounded across N switches instead of accumulating a
   // full `item` copy per old-server task forever.
+  // S-mdata-018 (phlix-mobile-data-005): both verbs are async now — a row
+  // that names bytes leaves only once the bridge confirms them gone. The
+  // cascade stays synchronous and does NOT await: every fileless drop and
+  // every status mark lands in the same frame as the cache resets above
+  // (each verb's body runs to its first await synchronously), and the
+  // confirmation-gated half writes back through the store's own persist
+  // chain. A row the bridge cannot confirm is kept flagged rather than
+  // silently orphaned — visibility over boundedness, per the finding.
   useDownloadStore.getState().cancelUnfinishedTasks();
   useDownloadStore.getState().clearCancelled();
 }

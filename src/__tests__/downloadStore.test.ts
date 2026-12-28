@@ -297,7 +297,14 @@ describe('downloadStore', () => {
   });
 
   describe('clearCompleted', () => {
-    it('removes all completed tasks', () => {
+    it('removes all completed tasks', async () => {
+      // S-mdata-018: the forget is confirmation-gated, so the bridge must
+      // vouch for the bytes (deleteFile resolves true) and the verb is
+      // awaited. See the S-data-02 block below for the unconfirmed arm.
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile: jest.fn().mockResolvedValue(true),
+      };
       useDownloadStore.setState({
         tasks: {
           'task-1': makeTask({ id: 'task-1', status: 'completed' }),
@@ -305,25 +312,31 @@ describe('downloadStore', () => {
           'task-3': makeTask({ id: 'task-3', status: 'completed' }),
         },
       });
-      useDownloadStore.getState().clearCompleted();
+      await useDownloadStore.getState().clearCompleted();
       const tasks = useDownloadStore.getState().tasks;
       expect(Object.keys(tasks).length).toBe(1);
       expect(tasks['task-2']).toBeDefined();
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
     });
   });
 
   describe('clearFailed', () => {
-    it('removes all failed tasks', () => {
+    it('removes all failed tasks', async () => {
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile: jest.fn().mockResolvedValue(true),
+      };
       useDownloadStore.setState({
         tasks: {
           'task-1': makeTask({ id: 'task-1', status: 'failed' }),
           'task-2': makeTask({ id: 'task-2', status: 'downloading' }),
         },
       });
-      useDownloadStore.getState().clearFailed();
+      await useDownloadStore.getState().clearFailed();
       const tasks = useDownloadStore.getState().tasks;
       expect(Object.keys(tasks).length).toBe(1);
       expect(tasks['task-2']).toBeDefined();
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
     });
   });
 
@@ -333,19 +346,26 @@ describe('downloadStore', () => {
   // cascade re-marked a fresh batch on EVERY hub switch, so the persisted blob
   // grew switches × library size. clearCancelled mirrors clearFailed.
   describe('clearCancelled', () => {
-    it('removes all cancelled tasks and leaves every other status', () => {
+    it('removes all cancelled tasks and leaves every other status', async () => {
+      // S-mdata-018: the forget is confirmation-gated, so the bridge vouches
+      // for the bytes and the verb is awaited (see the S-data-02 block).
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile: jest.fn().mockResolvedValue(true),
+      };
       useDownloadStore.setState({
         tasks: {
-          'c-1': makeTask({ id: 'c-1', status: 'cancelled' }),
-          'c-2': makeTask({ id: 'c-2', status: 'cancelled' }),
-          'downloading': makeTask({ id: 'downloading', status: 'downloading' }),
-          'completed': makeTask({ id: 'completed', status: 'completed' }),
-          'failed': makeTask({ id: 'failed', status: 'failed' }),
+          'c-1': makeTask({ id: 'c-1', itemId: 'c-1', status: 'cancelled', localPath: '/Documents/c1.mp4' }),
+          'c-2': makeTask({ id: 'c-2', itemId: 'c-2', status: 'cancelled', localPath: '/Documents/c2.mp4' }),
+          'downloading': makeTask({ id: 'downloading', itemId: 'd', status: 'downloading', localPath: '/Documents/dl.mp4' }),
+          'completed': makeTask({ id: 'completed', itemId: 'co', status: 'completed', localPath: '/Documents/co.mp4' }),
+          'failed': makeTask({ id: 'failed', itemId: 'f', status: 'failed', localPath: '/Documents/f.mp4' }),
         },
       });
-      useDownloadStore.getState().clearCancelled();
+      await useDownloadStore.getState().clearCancelled();
       const tasks = useDownloadStore.getState().tasks;
       expect(Object.keys(tasks).sort()).toEqual(['completed', 'downloading', 'failed']);
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
     });
 
     it('is a no-op when nothing is cancelled (the per-switch janitor law)', async () => {
@@ -366,9 +386,12 @@ describe('downloadStore', () => {
   // S-data-02 (phlix-mobile-data-007) — the batch deletes used to touch
   // records only: every file the removed rows named stayed on disk forever
   // (and Android stream/pause rows leave their .part siblings). The clear
-  // verbs now hand each removed row's non-empty localPath to the native
-  // deleteFile best-effort; a rejection or a missing module never blocks the
-  // row removal, and the storage meter is re-priced before the persist.
+  // verbs hand each removed row's non-empty localPath to the native
+  // deleteFile, and S-mdata-018 (finding mobile-data-005) closed the
+  // best-effort hole: the row now leaves ONLY once the bridge confirms the
+  // bytes are gone (deleteFile resolves true), so a rejection or a missing
+  // module keeps the row flagged instead of orphaning its bytes invisibly.
+  // The storage meter is re-priced before the persist either way.
   describe('S-data-02 — batch clears unlink the files they forget (data-007)', () => {
     afterEach(() => {
       delete (NativeModules as Record<string, unknown>).PhlixDownloader;
@@ -383,7 +406,7 @@ describe('downloadStore', () => {
       return deleteFile;
     }
 
-    it('clearCompleted hands deleteFile every removed completed path, exactly once each', () => {
+    it('clearCompleted hands deleteFile every removed completed path, exactly once each', async () => {
       const deleteFile = withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -392,13 +415,13 @@ describe('downloadStore', () => {
           'task-3': makeTask({ id: 'task-3', status: 'completed', localPath: '/Documents/b.mp4' }),
         },
       });
-      useDownloadStore.getState().clearCompleted();
+      await useDownloadStore.getState().clearCompleted();
       expect(deleteFile).toHaveBeenCalledTimes(2);
       expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/a.mp4', '/Documents/b.mp4']);
       expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['task-2']);
     });
 
-    it('never names an empty path — rows that own no file simply clear', () => {
+    it('never names an empty path — rows that own no file simply clear', async () => {
       const deleteFile = withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -406,13 +429,13 @@ describe('downloadStore', () => {
           'task-2': makeTask({ id: 'task-2', status: 'completed', localPath: '/Documents/real.mp4' }),
         },
       });
-      useDownloadStore.getState().clearCompleted();
+      await useDownloadStore.getState().clearCompleted();
       expect(deleteFile).toHaveBeenCalledTimes(1);
       expect(deleteFile).toHaveBeenCalledWith('/Documents/real.mp4');
       expect(useDownloadStore.getState().tasks).toEqual({});
     });
 
-    it('clearFailed unlinks the failed rows it drops', () => {
+    it('clearFailed unlinks the failed rows it drops', async () => {
       const deleteFile = withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -420,7 +443,7 @@ describe('downloadStore', () => {
           'task-2': makeTask({ id: 'task-2', status: 'failed', localPath: '/Documents/f2.mp4' }),
         },
       });
-      useDownloadStore.getState().clearFailed();
+      await useDownloadStore.getState().clearFailed();
       expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/f1.mp4', '/Documents/f2.mp4']);
       expect(useDownloadStore.getState().tasks).toEqual({});
     });
@@ -428,7 +451,7 @@ describe('downloadStore', () => {
     // S-mdata-017 (phlix-mobile-data-004) — clearCancelled obeys the SAME
     // unlink-dedupe law as clearFailed: forget every cancelled row's file, but
     // skip a path a surviving row still names (the survivor's own lane owns it).
-    it('clearCancelled unlinks the cancelled rows it drops', () => {
+    it('clearCancelled unlinks the cancelled rows it drops', async () => {
       const deleteFile = withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -436,12 +459,12 @@ describe('downloadStore', () => {
           'c-2': makeTask({ id: 'c-2', status: 'cancelled', localPath: '/Documents/c2.mp4' }),
         },
       });
-      useDownloadStore.getState().clearCancelled();
+      await useDownloadStore.getState().clearCancelled();
       expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/c1.mp4', '/Documents/c2.mp4']);
       expect(useDownloadStore.getState().tasks).toEqual({});
     });
 
-    it('clearCancelled skips a path a surviving sibling row still names', () => {
+    it('clearCancelled skips a path a surviving sibling row still names', async () => {
       const deleteFile = withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -449,12 +472,17 @@ describe('downloadStore', () => {
           'live-1': makeTask({ id: 'live-1', itemId: 'item-s', status: 'downloading', localPath: '/Documents/shared.mp4' }),
         },
       });
-      useDownloadStore.getState().clearCancelled();
+      await useDownloadStore.getState().clearCancelled();
       expect(deleteFile).not.toHaveBeenCalled();
       expect(Object.keys(useDownloadStore.getState().tasks)).toEqual(['live-1']);
     });
 
-    it('a rejected unlink still clears the rows (allSettled absorbs — best-effort is the law)', async () => {
+    // S-mdata-018 (finding phlix-mobile-data-005) — the best-effort inversion.
+    // The pre-fix shape swallowed every unlink failure into allSettled and
+    // dropped the row anyway, which is exactly how bytes became invisible
+    // orphans. A rejection now means UNCONFIRMED, and an unconfirmed row is
+    // kept with the orphan flag + copy instead of being forgotten.
+    it('a rejected unlink KEEPS the row flagged (bytes never vanish silently)', async () => {
       const deleteFile = jest.fn().mockRejectedValue(new Error('EACCES'));
       (NativeModules as Record<string, unknown>).PhlixDownloader = {
         documentsPath: '/Documents',
@@ -463,21 +491,69 @@ describe('downloadStore', () => {
       useDownloadStore.setState({
         tasks: { 'task-1': makeTask({ id: 'task-1', status: 'failed', localPath: '/Documents/x.mp4' }) },
       });
-      useDownloadStore.getState().clearFailed();
+      const orphaned = await useDownloadStore.getState().clearFailed();
       expect(deleteFile).toHaveBeenCalledWith('/Documents/x.mp4');
-      expect(useDownloadStore.getState().tasks).toEqual({});
-      await flushMicrotasks(); // rejection is absorbed here; nothing crashes after
+      expect(orphaned).toEqual(['task-1']);
+      const kept = useDownloadStore.getState().tasks['task-1'];
+      expect(kept).toBeDefined();
+      expect(kept.fileOrphaned).toBe(true);
+      expect(kept.error).toBe('The downloaded file could not be deleted — it is still using space on this device. Try removing it again.');
+      // The flag persists through the write-back, so the next boot still
+      // names the bytes.
+      await flushMicrotasks();
+      const disk = JSON.parse(((await AsyncStorage.getItem('phlix_downloads_v2')) ?? '{}') as string);
+      expect(disk['task-1'].fileOrphaned).toBe(true);
     });
 
-    it('module absent (plain Jest default) keeps the clears working', () => {
+    // A non-true resolution is just as unconfirmed: the bridge promised
+    // boolean, and anything else proves nothing about the bytes.
+    it('a deleteFile that resolves non-true keeps the row flagged too', async () => {
+      const deleteFile = jest.fn().mockResolvedValue(false);
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile,
+      };
       useDownloadStore.setState({
-        tasks: { 'task-1': makeTask({ id: 'task-1', status: 'completed' }) },
+        tasks: { 'task-1': makeTask({ id: 'task-1', status: 'completed', localPath: '/Documents/x.mp4' }) },
       });
-      expect(() => useDownloadStore.getState().clearCompleted()).not.toThrow();
-      expect(useDownloadStore.getState().tasks).toEqual({});
+      const orphaned = await useDownloadStore.getState().clearCompleted();
+      expect(orphaned).toEqual(['task-1']);
+      expect(useDownloadStore.getState().tasks['task-1'].fileOrphaned).toBe(true);
     });
 
-    it('cancelUnfinishedTasks unlinks the queued/paused rows it cancels and keeps the rows', () => {
+    it('module absent: the clear never throws; fileless rows still clear, path rows are kept flagged', async () => {
+      // Plain Jest default — no native module at all.
+      useDownloadStore.setState({
+        tasks: {
+          'fileless': makeTask({ id: 'fileless', status: 'completed', localPath: '' }),
+          'names-file': makeTask({ id: 'names-file', status: 'completed', localPath: '/Documents/x.mp4' }),
+        },
+      });
+      const orphaned = await useDownloadStore.getState().clearCompleted();
+      expect(orphaned).toEqual(['names-file']);
+      expect(useDownloadStore.getState().tasks['fileless']).toBeUndefined();
+      expect(useDownloadStore.getState().tasks['names-file'].fileOrphaned).toBe(true);
+    });
+
+    it('a flagged row is forgotten by the retry once the bridge confirms', async () => {
+      const deleteFile = jest.fn().mockRejectedValue(new Error('EACCES'));
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile,
+      };
+      useDownloadStore.setState({
+        tasks: { 'task-1': makeTask({ id: 'task-1', status: 'failed', localPath: '/Documents/x.mp4' }) },
+      });
+      await useDownloadStore.getState().clearFailed();
+      expect(useDownloadStore.getState().tasks['task-1'].fileOrphaned).toBe(true);
+      // The user's second gesture: the bridge answers true this time.
+      deleteFile.mockResolvedValue(true);
+      const orphaned = await useDownloadStore.getState().clearFailed();
+      expect(orphaned).toEqual([]);
+      expect(useDownloadStore.getState().tasks['task-1']).toBeUndefined();
+    });
+
+    it('cancelUnfinishedTasks unlinks the queued/paused rows it cancels and keeps the rows', async () => {
       const deleteFile = withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -486,7 +562,11 @@ describe('downloadStore', () => {
           d1: makeTask({ id: 'd1', itemId: 'item-d', status: 'downloading', localPath: '/Documents/d.mp4' }),
         },
       });
-      useDownloadStore.getState().cancelUnfinishedTasks();
+      // S-mdata-018: the byte sweep is confirmed per row now (one native
+      // call at a time), so the second unlink lands after the first
+      // resolves — await the verb, then observe both calls.
+      const orphaned = await useDownloadStore.getState().cancelUnfinishedTasks();
+      expect(orphaned).toEqual([]);
       expect(deleteFile).toHaveBeenCalledTimes(2);
       expect(deleteFile.mock.calls.map((c) => c[0]).sort()).toEqual(['/Documents/p.mp4', '/Documents/q.mp4']);
       const tasks = useDownloadStore.getState().tasks;
@@ -494,6 +574,29 @@ describe('downloadStore', () => {
       expect(tasks.q1.status).toBe('cancelled');
       expect(tasks.p1.status).toBe('cancelled');
       expect(tasks.d1.status).toBe('downloading');
+    });
+
+    // S-mdata-018: the mark leg keeps its rows (server-switch history) but a
+    // byte sweep the bridge cannot confirm flags them — the bytes stay named.
+    it('S-mdata-018: cancelUnfinishedTasks flags a row whose bytes it cannot confirm gone', async () => {
+      const deleteFile = jest.fn().mockRejectedValue(new Error('EACCES'));
+      (NativeModules as Record<string, unknown>).PhlixDownloader = {
+        documentsPath: '/Documents',
+        deleteFile,
+      };
+      useDownloadStore.setState({
+        tasks: {
+          'p-file': makeTask({ id: 'p-file', itemId: 'item-pf', status: 'paused', localPath: '/Documents/pf.mp4', downloadedBytes: 7 }),
+        },
+      });
+      const orphaned = await useDownloadStore.getState().cancelUnfinishedTasks();
+      expect(orphaned).toEqual(['p-file']);
+      const row = useDownloadStore.getState().tasks['p-file'];
+      expect(row.status).toBe('cancelled');
+      expect(row.fileOrphaned).toBe(true);
+      // The flagged row keeps its bytes priced in the meter (the arm below
+      // calculateTotalStorageUsed's status law).
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(7);
     });
 
     // S-mdata-017 (phlix-mobile-data-004) — the immortality cure, mark half:
@@ -538,7 +641,7 @@ describe('downloadStore', () => {
       expect(deleteFile).not.toHaveBeenCalled();
     });
 
-    it('PIN (data-007 meter half): after a clear, totalStorageUsed re-prices to the surviving rows only', () => {
+    it('PIN (data-007 meter half): after a clear, totalStorageUsed re-prices to the surviving rows only', async () => {
       withUnlinkMock();
       useDownloadStore.setState({
         tasks: {
@@ -554,13 +657,13 @@ describe('downloadStore', () => {
         },
         totalStorageUsed: 999 * 1024 * 1024, // stale lie from the pre-fix era
       });
-      useDownloadStore.getState().clearFailed();
+      await useDownloadStore.getState().clearFailed();
       // The failed row's 30 MiB of .part bytes leave the meter with the row;
       // the completed row's 100 MiB remain.
       expect(useDownloadStore.getState().totalStorageUsed).toBe(100 * 1024 * 1024);
     });
 
-    it('fix1 MINOR-1: a restored row without the localPath field never reaches the bridge', () => {
+    it('fix1 MINOR-1: a restored row without the localPath field never reaches the bridge', async () => {
       const deleteFile = withUnlinkMock();
       // Legacy blobs predate `localPath`; the sanitize boundary admits such
       // rows (string OR absent), so at runtime the field can be literally
@@ -574,7 +677,7 @@ describe('downloadStore', () => {
           'task-2': makeTask({ id: 'task-2', status: 'completed', localPath: '/Documents/ok.mp4' }),
         },
       });
-      useDownloadStore.getState().clearCompleted();
+      await useDownloadStore.getState().clearCompleted();
       expect(deleteFile).toHaveBeenCalledTimes(1);
       expect(deleteFile).toHaveBeenCalledWith('/Documents/ok.mp4');
       expect(useDownloadStore.getState().tasks).toEqual({});
@@ -1329,6 +1432,191 @@ describe('downloadStore', () => {
       useDownloadStore.setState({ tasks: {} });
       await useDownloadStore.getState().loadPersistedTasks();
       expect(useDownloadStore.getState().tasks.bad).toBeUndefined();
+    });
+  });
+
+  // S-mdata-018 (finding phlix-mobile-data-005) — the GHOST half of the
+  // cold-boot reconcile. A 'completed' row is a promise the device still
+  // holds the bytes, and the restore used to take that promise on faith: an
+  // OS-evicted file, a user sweeping the files folder, or a crash between the
+  // native rename and the persist left rows the library rendered as
+  // offline-ready until playback failed, with no demotion and no repair
+  // affordance.
+  describe('S-mdata-018 — cold-boot exists-check demotes ghost completed rows', () => {
+    const DOWNLOADS_KEY = 'phlix_downloads_v2';
+
+    beforeEach(async () => {
+      await AsyncStorage.clear();
+    });
+
+    afterEach(() => {
+      delete (NativeModules as Record<string, unknown>).PhlixDownloader;
+    });
+
+    function nativeWithExists(exists: boolean | 'throw'): {
+      fileExists: jest.Mock;
+      deleteFile: jest.Mock;
+    } {
+      const fileExists =
+        exists === 'throw'
+          ? jest.fn().mockRejectedValue(new Error('boom'))
+          : jest.fn().mockResolvedValue(exists);
+      const native = { documentsPath: '/Documents', fileExists, deleteFile: jest.fn().mockResolvedValue(true) };
+      (NativeModules as Record<string, unknown>).PhlixDownloader = native;
+      return native;
+    }
+
+    async function seedCompletedRow(id: string, localPath: string): Promise<void> {
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          [id]: makeTask({
+            id, itemId: id, status: 'completed', progress: 1, localPath,
+            quality: 'original', totalBytes: 500, downloadedBytes: 500, completedAt: 5,
+          }),
+        })
+      );
+    }
+
+    it('PIN: a completed row whose file is GONE is demoted to failed "file missing" at cold boot', async () => {
+      const native = nativeWithExists(false);
+      await seedCompletedRow('ghost', '/Documents/ghost.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+
+      const row = useDownloadStore.getState().tasks['ghost'];
+      expect(row.status).toBe('failed');
+      expect(row.error).toBe('file missing');
+      expect(native.fileExists).toHaveBeenCalledWith('/Documents/ghost.mp4');
+      // One native fs call for the row — no stampede, no per-pixel probe.
+      expect(native.fileExists).toHaveBeenCalledTimes(1);
+      // The phantom media claim is gone from the meter too: a completed row
+      // priced its whole file; the demoted row prices what it can prove.
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(0);
+      // The demotion is written back, so the next boot reads 'failed' and the
+      // exists-check is not re-run and re-warned forever.
+      await flushMicrotasks();
+      const disk = JSON.parse(((await AsyncStorage.getItem(DOWNLOADS_KEY)) ?? '{}') as string);
+      expect(disk['ghost'].status).toBe('failed');
+      expect(disk['ghost'].error).toBe('file missing');
+    });
+
+    it('a completed row whose file EXISTS keeps its claim, untouched', async () => {
+      const native = nativeWithExists(true);
+      await seedCompletedRow('real', '/Documents/real.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+
+      const row = useDownloadStore.getState().tasks['real'];
+      expect(row.status).toBe('completed');
+      expect(row.error).toBeUndefined();
+      expect(native.fileExists).toHaveBeenCalledTimes(1);
+      expect(useDownloadStore.getState().calculateTotalStorageUsed()).toBe(500);
+    });
+
+    it('a completed row with NO path owns nothing to prove: never probed, never demoted', async () => {
+      const native = nativeWithExists(false);
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({ 'no-path': makeTask({ id: 'no-path', itemId: 'no-path', status: 'completed', progress: 1, localPath: '' }) })
+      );
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+
+      expect(useDownloadStore.getState().tasks['no-path'].status).toBe('completed');
+      expect(native.fileExists).not.toHaveBeenCalled();
+    });
+
+    it('an absent fileExists verb demotes NOTHING — unknown is not proof of absence', async () => {
+      // A module-less Jest build or a pre-probe native must not have the
+      // user's whole offline library erased by a bridge that never answered.
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+      await seedCompletedRow('quiet', '/Documents/quiet.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['quiet'].status).toBe('completed');
+    });
+
+    it('a rejecting fileExists probe demotes NOTHING (fail-closed against destruction)', async () => {
+      nativeWithExists('throw');
+      await seedCompletedRow('throws', '/Documents/throws.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['throws'].status).toBe('completed');
+    });
+
+    it('the mid-session mount (no requeueZombies) never runs the ghost leg', async () => {
+      // DownloadsScreen re-loads on every mount; second-guessing live
+      // completed rows there is not this leg's contract (same restriction law
+      // as the S-native-12 zombie sweep).
+      const native = nativeWithExists(false);
+      await seedCompletedRow('mid', '/Documents/mid.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks();
+      expect(useDownloadStore.getState().tasks['mid'].status).toBe('completed');
+      expect(native.fileExists).not.toHaveBeenCalled();
+    });
+
+    it('the row the destination reconcile just settled from disk is not probed twice', async () => {
+      // S-mnative-005 settles a zombie whose file exists; re-asking the
+      // bridge about the same path in the same boot would break the
+      // acceptance's "one native fs call per row".
+      const native = nativeWithExists(true);
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({ z: makeTask({ id: 'z', itemId: 'z', status: 'downloading', localPath: '/Documents/z.mp4', progress: 0.4 }) })
+      );
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['z'].status).toBe('completed');
+      expect(native.fileExists).toHaveBeenCalledTimes(1);
+    });
+
+    it('a demoted row is retryable: re-adding the item revives it through the failed arm', async () => {
+      nativeWithExists(false);
+      await seedCompletedRow('retry', '/Documents/retry.mp4');
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks({ requeueZombies: true });
+      expect(useDownloadStore.getState().tasks['retry'].status).toBe('failed');
+      // addDownload's failed arm (data-036) revives the row in place — the
+      // repair affordance the finding asked for, already the store's shape.
+      const again = await useDownloadStore.getState().addDownload(makeItem({ id: 'retry' }));
+      expect(again).toBe('retry');
+      expect(useDownloadStore.getState().tasks['retry'].status).toBe('queued');
+    });
+
+    it('restore door: a non-boolean fileOrphaned drops the row (M-MOBILE-31 shaping)', async () => {
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+      await AsyncStorage.setItem(
+        DOWNLOADS_KEY,
+        JSON.stringify({
+          bad: makeTask({ id: 'bad', itemId: 'bad', localPath: '/Documents/bad.mp4', fileOrphaned: 'yes' as unknown as boolean }),
+          good: makeTask({ id: 'good', itemId: 'good', localPath: '/Documents/good.mp4', fileOrphaned: true }),
+        })
+      );
+      useDownloadStore.setState({ tasks: {} });
+      await useDownloadStore.getState().loadPersistedTasks();
+      const tasks = useDownloadStore.getState().tasks;
+      expect(tasks.bad).toBeUndefined();
+      expect(tasks.good).toBeDefined();
+      expect(tasks.good.fileOrphaned).toBe(true);
+    });
+
+    it('a re-queued row retires the orphan flag with the old drive', async () => {
+      (NativeModules as Record<string, unknown>).PhlixDownloader = { documentsPath: '/Documents' };
+      useDownloadStore.setState({
+        tasks: {
+          'orphan-failed': makeTask({
+            id: 'orphan-failed', itemId: 'item-of', status: 'failed',
+            localPath: '/Documents/of.mp4', fileOrphaned: true, error: 'kept',
+          }),
+        },
+      });
+      useDownloadStore.getState().retryDownload('orphan-failed');
+      const row = useDownloadStore.getState().tasks['orphan-failed'];
+      expect(row.status).toBe('queued');
+      expect(row.fileOrphaned).toBeUndefined();
+      expect(row.error).toBeUndefined();
     });
   });
 

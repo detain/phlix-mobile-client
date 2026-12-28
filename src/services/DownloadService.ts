@@ -461,19 +461,14 @@ class DownloadService {
     // S-data-02 (phlix-mobile-data-007): the cancel flag alone orphaned the
     // bytes a started task already owned — Android's writer parked a
     // `<final>.part` on disk and iOS could lose the race where didFinish had
-    // already moved the final file in. Name the row's path at the bridge:
-    // the module unlinks what it owns (containment re-checked natively, an
-    // absent file resolves true), and this call also sweeps the `.part`
-    // sibling on Android's deleteFile. Best-effort: a rejection never blocks
-    // the row removal — the row is being cancelled regardless.
-    if (task.localPath && PhlixDownloader?.deleteFile) {
-      try {
-        await PhlixDownloader.deleteFile(task.localPath);
-      } catch {
-        // Unlink theater is not cancel theater: the row removal below is
-        // the contract; the byte sweep is a nicety on top of it.
-      }
-    }
+    // already moved the final file in. The byte sweep is named at the bridge
+    // (which also sweeps the `.part` sibling on Android and re-validates
+    // containment), and S-mdata-018 (phlix-mobile-data-005) moved that sweep
+    // INSIDE the store's forget gate: this used to be a local try/catch that
+    // swallowed every failure and then removed the row regardless, which is
+    // precisely how a rejected `deleteFile` turned bytes into an invisible
+    // orphan. `removeDownload` below now unlinks and awaits the
+    // confirmation, keeping the row flagged when the bridge cannot vouch.
     this.activeDownloads.delete(taskId);
     this.resumeData.delete(taskId);
     // S-mnative-007: a cancelled row must not haunt the destination ledger —
@@ -539,13 +534,15 @@ class DownloadService {
       return;
     }
 
-    const PhlixDownloader = getNativeDownloader();
-    // A settled row that never reached beginDownload owns no path; the
-    // cancel lane's `task.localPath &&` shape applies here too — an
-    // empty string would only feed the bridge a guaranteed rejection.
-    if (task.localPath && PhlixDownloader?.deleteFile) {
-      try { await PhlixDownloader.deleteFile(task.localPath); } catch {}
-    }
+    // S-mdata-018 (phlix-mobile-data-005): the unlink moved inside the
+    // store's confirmation gate. This leg used to call `deleteFile` here
+    // with a swallow-everything try/catch and then remove the row
+    // regardless — a rejected unlink left bytes on disk with no row naming
+    // them, the invisible orphan the finding convicts. `removeDownload` now
+    // unlinks and only forgets the row once the bridge resolves true for
+    // its path (a settled row that never reached beginDownload names no
+    // path, so it simply clears); anything the bridge cannot confirm keeps
+    // the row flagged.
     await store.removeDownload(taskId);
   }
 
