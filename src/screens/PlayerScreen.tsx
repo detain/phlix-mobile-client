@@ -40,7 +40,7 @@ import type { PrepareHandle } from '../api/TranscodeManager';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useAuthStore } from '../stores/useAuthStore';
-import { StreamInfo, SubtitleTrack, Marker } from '../types/playback';
+import { StreamInfo, SubtitleTrack, Marker, Chapter } from '../types/playback';
 import type { RootStackParamList } from '../types/navigation';
 import type { QualitySelection, Rendition } from '@phlix/contracts';
 import { AUTO_QUALITY } from '@phlix/contracts';
@@ -54,6 +54,9 @@ import {
   type VerticalSwipe,
 } from '../utils/doubleTapSeek';
 import { SkipButton } from '../components/player/SkipButton';
+// S-monce-045 (finding mobile-once-062): the countdown sheet that replaces the
+// silent autoplay replace() at track end.
+import { AutoplayCountdownSheet } from '../components/player/AutoplayCountdownSheet';
 import { QualityMenu } from '../components/player/QualityMenu';
 import { AudioTrackList } from '../components/player/AudioTrackList';
 import { SubtitleTrackList } from '../components/player/SubtitleTrackList';
@@ -686,6 +689,12 @@ const PlayerScreen: React.FC = () => {
   // ── E3: markers (SECONDS) ────────────────────────────────────────────────
   const [introMarker, setIntroMarker] = useState<Marker | null>(null);
   const [outroMarker, setOutroMarker] = useState<Marker | null>(null);
+  // ── S-monce-045 (finding mobile-once-062): the typed chapter rail ────────
+  // Fed by the SAME playback-info call as the skip markers (loadMarkers is the
+  // one feeder — no second request). Empty is today's surface: a no-marker
+  // title, a live stream (markers never load) or a failed rail renders a bar
+  // with no ticks and no arrows.
+  const [chapters, setChapters] = useState<Chapter[]>([]);
   // ── S-monce-030: the item's trickplay sheet for the scrub band ───────────
   // Null is the whole degradation story: no rail on this server, an unreadable
   // sheet, a live stream or a fetch that failed all leave the SeekBar on its
@@ -1569,6 +1578,9 @@ const PlayerScreen: React.FC = () => {
       const info = await markerManager.getPlaybackInfo(itemId);
       setIntroMarker(info.intro_marker);
       setOutroMarker(info.outro_marker);
+      // S-monce-045: the chapter rail rides the SAME response (the one-feeder
+      // law above) and feeds the SeekBar ticks + skip arrows.
+      setChapters(info.chapters);
       setAudioTracks(info.audio_tracks);
       if (!transcodeAttempted.current) {
         setSubtitleTracks(info.subtitle_tracks);
@@ -1610,6 +1622,7 @@ const PlayerScreen: React.FC = () => {
     } catch {
       setIntroMarker(null);
       setOutroMarker(null);
+      setChapters([]); // S-monce-045: a failed rail must not keep stale ticks
       setAudioTracks([]);
       if (!transcodeAttempted.current) {
         setSubtitleTracks([]);
@@ -2026,12 +2039,36 @@ const PlayerScreen: React.FC = () => {
   // replace() into it. Every guard lives here; ANY failure degrades to the
   // stop-behavior this screen had before (that IS the toggle-off behavior).
   //
+  // S-monce-045 (finding mobile-once-062): the replace() is no longer silent.
+  // A resolved advance now OPENS the countdown sheet (AutoplayCountdownSheet,
+  // 5 s, cancel + play-now legs) and the navigation happens only when the
+  // countdown confirms. Every guard above still runs BEFORE the sheet opens —
+  // a refused advance never shows anything — and a cancel is exactly the old
+  // stop-behavior. The repeat-'one' arm keeps its immediate in-place restart:
+  // the mode IS the explicit intent, and replace()-onto-the-same-id does not
+  // remount the param (the discovery that made that arm drive the bridge).
+  //
   // One-shot keyed by itemId: the resolution attempt is registered BEFORE the
   // async fetch, so a failed next-load can never retry-storm (a second
   // 'ended' for the same item is refused; arriving at the next item re-arms
   // because its id differs). Reads go through getState() at event time — no
   // new subscription, no re-render coupling.
   const autoplayAttemptedForRef = useRef<string | null>(null);
+  // S-monce-045: the announced-but-unconfirmed advance. 'queue' carries only
+  // the display title — the CURSOR is the truth, so the confirm leg re-derives
+  // the row through advanceAtEnd() (a cancel never moves the cursor; the
+  // ended-time read is the pure peekNextAtEnd). 'walk' carries the resolved
+  // id plus its fail-soft announcement title.
+  const [pendingAutoplay, setPendingAutoplay] = useState<
+    | { kind: 'queue'; title: string | null; forItem: string }
+    | { kind: 'walk'; itemId: string; title: string | null; forItem: string }
+    | null
+  >(null);
+  // The countdown belongs to the title that ended: any item change (including
+  // the confirm's own replace) closes the sheet.
+  useEffect(() => {
+    setPendingAutoplay(null);
+  }, [itemId]);
   const maybeAutoplayNextEpisode = useCallback(() => {
     if (isLiveStream) {
       return; // live / direct-URL streams have no "next"
@@ -2049,14 +2086,18 @@ const PlayerScreen: React.FC = () => {
         return; // already tried for this item: no retry storm
       }
       autoplayAttemptedForRef.current = itemId;
-      const next = queue.advanceAtEnd();
+      // S-monce-045: the ENDED read is the pure PEEK — the cursor moves only
+      // when the countdown confirms, so a cancel leaves the queue exactly
+      // where it was (advanceAtEnd here would strand the viewer mid-album).
+      const next = queue.peekNextAtEnd();
       if (next === null) {
         return; // end of album with repeat 'off': the disclosed stop
       }
       if (next.id === itemId) {
-        // repeat 'one': restart in place. A replace() onto the SAME id does
-        // not remount the route param, so drive the bridge instead — and
-        // re-arm the one-shot, because a genuine repeat must answer the NEXT
+        // repeat 'one': restart in place — and stays IMMEDIATE (no sheet): a
+        // replace() onto the SAME id does not remount the route param, so the
+        // bridge is what drives it, and the mode IS the explicit intent. The
+        // one-shot re-arms because a genuine repeat must answer the NEXT
         // 'ended' too (the anti-retry-storm law guards a failed resolve, not
         // a mode that fires every track).
         autoplayAttemptedForRef.current = null;
@@ -2064,10 +2105,7 @@ const PlayerScreen: React.FC = () => {
         dispatchPlayerCommand(playerRef, 'play');
         return;
       }
-      const queueNav = navigation as {
-        replace?: (name: string, params: RootStackParamList['Player']) => void;
-      };
-      queueNav.replace?.('Player', { itemId: next.id, startPosition: 0 });
+      setPendingAutoplay({ kind: 'queue', title: next.name, forItem: itemId });
       return;
     }
     if (useSettingsStore.getState().autoPlayNextEpisode !== true) {
@@ -2077,6 +2115,10 @@ const PlayerScreen: React.FC = () => {
       return; // already tried for this item: no retry storm
     }
     autoplayAttemptedForRef.current = itemId;
+    // S-monce-045: the walk's announce carries NO title — the resolver hands
+    // back an id only, and reading the next row's name would be a NEW wire
+    // read at episode end, which the M-MOBILE-15 read-discipline law
+    // forbids. The sheet degrades to its untitled form (heading + clock).
     // S-mobile-once-07: a TRACK with no queue behind it (search play, hub-
     // relay frame, deep link) continues through its album via the sibling-
     // track walk on the /music rail. Every other type keeps the episode
@@ -2090,17 +2132,52 @@ const PlayerScreen: React.FC = () => {
         if (nextId === null) {
           return; // movie / finale / unanchored: the old stop-behavior
         }
-        // replace() (not push): the finished episode leaves the stack, so
-        // Back returns to where the viewer came from, across one-episode-
-        // at-a-time binges. Typed via the route params; optional-call keeps
-        // any container shape safe.
-        const nav = navigation as {
-          replace?: (name: string, params: RootStackParamList['Player']) => void;
-        };
-        nav.replace?.('Player', { itemId: nextId, startPosition: 0 });
+        setPendingAutoplay({ kind: 'walk', itemId: nextId, title: null, forItem: itemId });
       })
       .catch(() => undefined); // wire failure → silent stop, never an Alert ambush at episode end
-  }, [isLiveStream, itemId, navigation]);
+  }, [isLiveStream, itemId]);
+
+  /**
+   * S-monce-045: the countdown's CONFIRM leg — the moment the silent replace()
+   * used to happen. The queue arm re-derives its row through advanceAtEnd()
+   * (the cursor moves NOW, and a queue that moved underneath the countdown is
+   * honoured, not overridden); the walk arm navigates the resolved id. A
+   * pending stamped for a different item (a late resolve racing a navigation)
+   * is dropped — the countdown belongs to the title that ended.
+   */
+  const handleAutoplayConfirm = useCallback(() => {
+    const pending = pendingAutoplay;
+    setPendingAutoplay(null);
+    if (pending === null || pending.forItem !== itemId) {
+      return;
+    }
+    const nav = navigation as {
+      replace?: (name: string, params: RootStackParamList['Player']) => void;
+    };
+    if (pending.kind === 'queue') {
+      const next = useQueueStore.getState().advanceAtEnd();
+      if (next === null || next.id === itemId) {
+        return; // the queue moved (or repeat-one took the bridge path): stop
+      }
+      nav.replace?.('Player', { itemId: next.id, startPosition: 0 });
+      return;
+    }
+    // replace() (not push): the finished episode leaves the stack, so Back
+    // returns to where the viewer came from, across one-episode-at-a-time
+    // binges. Typed via the route params; optional-call keeps any container
+    // shape safe.
+    nav.replace?.('Player', { itemId: pending.itemId, startPosition: 0 });
+  }, [pendingAutoplay, itemId, navigation]);
+
+  /**
+   * S-monce-045: the CANCEL leg — drop the announced advance and stay exactly
+   * where the stop-behavior left the player (paused at the end, queue cursor
+   * unmoved). The one-shot stays spent: a cancel is final for this item, and
+   * a second 'ended' must not nag.
+   */
+  const handleAutoplayCancel = useCallback(() => {
+    setPendingAutoplay(null);
+  }, []);
 
   /**
    * S-mnative-015 (finding mobile-native-015): the lock-screen / headset skip
@@ -2994,6 +3071,9 @@ const PlayerScreen: React.FC = () => {
                 // S-monce-030: the sprite tile for the scrubbed instant while a
                 // drag is in flight; null keeps the time-only preview.
                 trickplay={trickplayPreview}
+                // S-monce-045: the typed chapter rail — ticks on the bar plus
+                // the next/prev arrows (the arrows obey canSeek inside).
+                chapters={chapters}
                 // Members follow the host timeline (host-only wire command,
                 // SPEC §9) — the bar goes display-only for them.
                 canSeek={currentGroup === null || isHost}
@@ -3107,6 +3187,20 @@ const PlayerScreen: React.FC = () => {
           selectedRate={playbackRate}
           onSelect={selectPlaybackRate}
           onClose={() => setShowSpeedMenu(false)}
+        />
+      )}
+
+      {/* S-monce-045 (finding mobile-once-062): the autoplay countdown sheet —
+          the moment the silent replace() used to steal. Mount-gated per the
+          S-ui-07 law (closed means UNMOUNTED, so its 1 Hz repaint never
+          reaches the screen): it exists exactly while an advance is announced
+          but unconfirmed. Cancel keeps today's stop-behavior. */}
+      {pendingAutoplay !== null && (
+        <AutoplayCountdownSheet
+          visible
+          nextTitle={pendingAutoplay.title}
+          onConfirm={handleAutoplayConfirm}
+          onCancel={handleAutoplayCancel}
         />
       )}
 

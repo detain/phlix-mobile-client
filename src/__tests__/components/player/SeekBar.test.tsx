@@ -544,3 +544,169 @@ describe('SeekBar — S-monce-030 trickplay drag band', () => {
     expect(findBand(h.renderTree())!.props.accessibilityElementsHidden).toBe(true);
   });
 });
+
+// ── S-monce-045 (finding mobile-once-062): chapter ticks + skip arrows ─────
+//
+// The nav math is pure and convicted directly; the render law is the same
+// degradation doctrine as the trickplay band above — no chapters (the wire
+// rail is empty on a no-marker title) renders EXACTLY the previous surface,
+// so the pre-existing scrub laws cannot be disturbed by this feature. Ticks
+// are paint (non-capturing, screen-reader-hidden, visible to members too);
+// the arrows are SEEKS (gated on canSeek like the track) and commit through
+// onSeek — the screen's single choke point.
+
+import {
+  chapterTickFractions,
+  nextChapterStart,
+  prevChapterStart,
+  CHAPTER_PREV_HOLD_SECONDS,
+} from '../../../components/player/SeekBar';
+import type { Chapter } from '../../../types/playback';
+
+const chapter = (start: number, end: number, title: string): Chapter => ({
+  start_seconds: start,
+  end_seconds: end,
+  title,
+});
+
+describe('chapterTickFractions — pure tick geometry', () => {
+  const RAIL = [chapter(0, 120, 'A'), chapter(120, 300, 'B'), chapter(300, 600, 'C')];
+
+  it('marks starts STRICTLY inside (0, duration) as 0..1 fractions', () => {
+    expect(chapterTickFractions(RAIL, 600)).toEqual([0.2, 0.5]);
+  });
+
+  it('sorts ascending regardless of the rail order', () => {
+    expect(chapterTickFractions([RAIL[2], RAIL[1], RAIL[0]], 600)).toEqual([0.2, 0.5]);
+  });
+
+  it('an empty rail or unknown duration yields NO ticks', () => {
+    expect(chapterTickFractions([], 600)).toEqual([]);
+    expect(chapterTickFractions(RAIL, 0)).toEqual([]);
+  });
+});
+
+describe('nextChapterStart / prevChapterStart — pure skip law', () => {
+  const RAIL = [chapter(0, 120, 'A'), chapter(120, 300, 'B'), chapter(300, 600, 'C')];
+
+  it('NEXT is the first start strictly after the playhead', () => {
+    expect(nextChapterStart(RAIL, 60)).toBe(120);
+    // Sitting exactly ON a start advances PAST it (the law, made explicit).
+    expect(nextChapterStart(RAIL, 120)).toBe(300);
+    expect(nextChapterStart(RAIL, 301)).toBe(null); // last chapter: nothing to skip to
+    expect(nextChapterStart([], 10)).toBe(null);
+  });
+
+  it('PREV restarts the current chapter deeper in', () => {
+    expect(prevChapterStart(RAIL, 200)).toBe(120);
+    expect(prevChapterStart(RAIL, 599)).toBe(300);
+  });
+
+  it(`PREV within ${CHAPTER_PREV_HOLD_SECONDS}s of a start falls back to the PREVIOUS chapter (podcast law)`, () => {
+    expect(prevChapterStart(RAIL, 121)).toBe(0); // just inside B → back to A
+    expect(prevChapterStart(RAIL, 124)).toBe(120); // 4s in → restart B
+    // The very first chapter has no previous: it restarts at 0.
+    expect(prevChapterStart(RAIL, 2)).toBe(0);
+  });
+
+  it('PREV before the first start is null (no chapter to restart)', () => {
+    expect(prevChapterStart([chapter(100, 200, 'X')], 50)).toBe(null);
+    expect(prevChapterStart([], 50)).toBe(null);
+  });
+});
+
+describe('SeekBar — S-monce-045 chapter render + skip law', () => {
+  const TRACK = 300;
+  const DURATION = 600;
+  const RAIL = [chapter(0, 120, 'A'), chapter(120, 300, 'B'), chapter(300, 600, 'C')];
+
+  type Props = {
+    currentTime: number;
+    duration: number;
+    onSeek: jest.Mock;
+    canSeek: boolean;
+    chapters?: Chapter[];
+  };
+
+  function mountMeasured(props: Props) {
+    const host = new SlotHost();
+    const renderTree = () =>
+      host.render(() => (SeekBar as unknown as { type: (p: unknown) => unknown }).type(props));
+    const track = () => findTrack(renderTree())!;
+    (track().props.onLayout as (e: unknown) => void)(layoutEvent(TRACK));
+    renderTree();
+    return { host, renderTree, track };
+  }
+
+  const findTicksLayer = (tree: unknown): El | null =>
+    findEl(tree, (el) => el.props.testID === 'seek-chapter-ticks');
+  const findTickNodes = (tree: unknown): El[] => {
+    const acc: El[] = [];
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const child of node) walk(child);
+        return;
+      }
+      if (node && typeof node === 'object' && 'props' in (node as El)) {
+        const el = node as El;
+        if (el.props.testID === 'seek-chapter-tick') acc.push(el);
+        walk(el.props.children);
+      }
+    };
+    walk(tree);
+    return acc;
+  };
+  const press = (tree: unknown, testID: string): void => {
+    const el = findEl(tree, (n) => n.props.testID === testID);
+    expect(el).not.toBeNull();
+    (el!.props.onPress as () => void)();
+  };
+
+  it('ticks mark every interior chapter start, as a non-capturing layer', () => {
+    const h = mountMeasured({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true, chapters: RAIL });
+    const layer = findTicksLayer(h.renderTree());
+    expect(layer).not.toBeNull();
+    expect(layer!.props.pointerEvents).toBe('none');
+    expect(layer!.props.accessibilityElementsHidden).toBe(true);
+    // 120s and 300s of 600s → 20% and 50%; the 0s start draws nothing.
+    const ticks = findTickNodes(h.renderTree());
+    expect(ticks.map((t) => (Array.isArray(t.props.style) ? t.props.style[1] : t.props.style).left)).toEqual([
+      '20%',
+      '50%',
+    ]);
+  });
+
+  it('arrows render beside a chaptered, seekable bar and skip through onSeek', () => {
+    const onSeek = jest.fn();
+    const h = mountMeasured({ currentTime: 200, duration: DURATION, onSeek, canSeek: true, chapters: RAIL });
+    expect(findEl(h.renderTree(), (el) => el.props.testID === 'seek-chapter-nav')).not.toBeNull();
+    press(h.renderTree(), 'seek-chapter-next');
+    expect(onSeek).toHaveBeenLastCalledWith(300); // NEXT from inside B
+    press(h.renderTree(), 'seek-chapter-prev');
+    expect(onSeek).toHaveBeenLastCalledWith(120); // PREV restarts B (deep in)
+    expect(onSeek).toHaveBeenCalledTimes(2);
+  });
+
+  it('a skip with nowhere to go is a silent no-op (never a bogus seek)', () => {
+    const onSeek = jest.fn();
+    const h = mountMeasured({ currentTime: 400, duration: DURATION, onSeek, canSeek: true, chapters: RAIL });
+    press(h.renderTree(), 'seek-chapter-next'); // inside the LAST chapter
+    expect(onSeek).toHaveBeenCalledTimes(0);
+  });
+
+  it('no chapters → EXACTLY the previous surface (no layer, no arrows)', () => {
+    for (const chapters of [undefined, []]) {
+      const h = mountMeasured({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true, chapters });
+      expect(findTicksLayer(h.renderTree())).toBeNull();
+      expect(findEl(h.renderTree(), (el) => el.props.testID === 'seek-chapter-nav')).toBeNull();
+    }
+  });
+
+  it('a grouped member sees the ticks but grows NO arrows (canSeek law)', () => {
+    const onSeek = jest.fn();
+    const h = mountMeasured({ currentTime: 200, duration: DURATION, onSeek, canSeek: false, chapters: RAIL });
+    expect(findTicksLayer(h.renderTree())).not.toBeNull(); // paint is universal
+    expect(findEl(h.renderTree(), (el) => el.props.testID === 'seek-chapter-nav')).toBeNull();
+    expect(onSeek).toHaveBeenCalledTimes(0);
+  });
+});

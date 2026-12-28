@@ -143,6 +143,13 @@ interface QueueState {
   currentTrack: () => QueueTrack | null;
   /** Player end-of-track seam: end-law advance, mutating the cursor. */
   advanceAtEnd: () => QueueTrack | null;
+  /**
+   * S-monce-045 (finding mobile-once-062): the END-LAW PEEK — the row
+   * `advanceAtEnd` WOULD deliver, without moving the cursor. The autoplay
+   * countdown sheet announces this row; the cursor only moves when the
+   * countdown confirms (a cancel must leave the queue exactly where it was).
+   */
+  peekNextAtEnd: () => QueueTrack | null;
   /** Dock explicit next. */
   nextTrack: () => QueueTrack | null;
   /** Dock explicit previous. */
@@ -200,6 +207,15 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     }
     set({ currentIndex: next });
     return tracks[next];
+  },
+
+  // S-monce-045: the same end law read, never written (see the interface
+  // comment). Deliberately NOT `advanceAtEnd` + rollback — the cursor is the
+  // single mutable truth and only the real advance touches it.
+  peekNextAtEnd: () => {
+    const { tracks, currentIndex, shuffleOrder, repeat } = get();
+    const next = endAdvanceIndex(currentIndex, tracks.length, shuffleOrder, repeat);
+    return next === null ? null : tracks[next];
   },
 
   nextTrack: () => {

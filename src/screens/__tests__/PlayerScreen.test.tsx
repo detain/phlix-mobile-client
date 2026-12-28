@@ -43,6 +43,7 @@ import type { AudioTrack, SubtitleTrack } from '../../types/playback';
 import { SubtitleTrackList } from '../../components/player/SubtitleTrackList';
 import { AudioTrackList } from '../../components/player/AudioTrackList';
 import { SkipButton } from '../../components/player/SkipButton';
+import { AutoplayCountdownSheet } from '../../components/player/AutoplayCountdownSheet';
 import { SleepTimerMenu, SleepTimerDisplay } from '../../components/player/SleepTimer';
 import { SyncPlayOverlay, SyncPlayModal } from '../../components/syncplay';
 import { CastButton } from '../../components/cast/CastButton';
@@ -350,6 +351,10 @@ jest.mock('../../stores/useQueueStore', () => {
   const state = {
     ownsItem: jest.fn(() => false),
     advanceAtEnd: jest.fn(() => null),
+    // S-monce-045 (finding mobile-once-062): the ended read is the PEEK (the
+    // cursor moves only at the countdown's confirm). Default: no successor,
+    // so every sibling suite keeps falling through the queue arm.
+    peekNextAtEnd: jest.fn(() => null),
     // S-mnative-015 (finding mobile-native-015): the lock-screen surface needs
     // the queue's SHAPE, not just its two verbs — PlayerScreen reads
     // tracks/currentIndex/shuffleOrder/repeat to derive the skip flags and uses
@@ -431,7 +436,11 @@ const mockLibrary = (jest.requireMock('../../api/LibraryManager') as any)
   .libraryManager as { getMediaItem: jest.Mock; browseMedia: jest.Mock };
 // S-mobile-once-07: the queue arm's store surface.
 const mockQueueStore = (jest.requireMock('../../stores/useQueueStore') as any)
-  .__state as { ownsItem: jest.Mock; advanceAtEnd: jest.Mock };
+  .__state as {
+    ownsItem: jest.Mock;
+    advanceAtEnd: jest.Mock;
+    peekNextAtEnd: jest.Mock;
+  };
 const mockMusicManager = (jest.requireMock('../../api/MusicManager') as any)
   .musicManager as { getTrack: jest.Mock; getAlbum: jest.Mock };
 const mockSyncPlaySvc = () =>
@@ -585,6 +594,28 @@ const pressPlayPause = (tree: unknown): void => {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+// S-monce-045 (finding mobile-once-062): the resolved autoplay advance now
+// OPENS the countdown sheet before replace()ing. The harness never runs the
+// sheet's body (element-tree law), so its CONFIRM/CANCEL legs are invoked
+// straight from the props — the countdown machine itself is pinned in
+// src/__tests__/components/player/AutoplayCountdownSheet.test.tsx.
+const findSheet = (tree: unknown): El | null =>
+  findEl(tree, (el) => el.type === AutoplayCountdownSheet);
+const confirmCountdown = (h: ReturnType<typeof mount>): void => {
+  h.rerender();
+  const sheet = findSheet(h.host.tree);
+  expect(sheet).not.toBeNull();
+  (sheet!.props.onConfirm as () => void)();
+  h.rerender();
+};
+const cancelCountdown = (h: ReturnType<typeof mount>): void => {
+  h.rerender();
+  const sheet = findSheet(h.host.tree);
+  expect(sheet).not.toBeNull();
+  (sheet!.props.onCancel as () => void)();
+  h.rerender();
+};
+
 const LADDER = {
   masterUrl: 'https://cdn/master.m3u8',
   subtitles: [],
@@ -695,6 +726,8 @@ beforeEach(() => {
   // law), and a leaked ownsItem:true would fake a queue into all of them.
   mockQueueStore.ownsItem = jest.fn(() => false);
   mockQueueStore.advanceAtEnd = jest.fn(() => null);
+  // S-monce-045: same anti-leak law for the countdown's ended-time read.
+  mockQueueStore.peekNextAtEnd = jest.fn(() => null);
   mockMusicManager.getTrack.mockReset();
   mockMusicManager.getAlbum.mockReset();
   mockPlayerStore.subtitleTracks = [];
@@ -2313,16 +2346,46 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     mockLibrary.browseMedia.mockImplementation(impls.browseMedia);
   };
 
-  it('toggle ON + episode with a sibling → replace() into the next id', async () => {
+  it('toggle ON + episode with a sibling → countdown sheet, then replace() into the next id', async () => {
     mockSettings.autoPlayNextEpisode = true;
     installWire(wireItem(EPISODE_M1) as never);
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    // S-monce-045: the replace is no longer silent — a resolved advance
+    // OPENS the sheet and NOTHING navigates until it confirms.
+    h.rerender();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    const sheet = findSheet(h.host.tree);
+    expect(sheet).not.toBeNull();
+    // The walk hands back an id only — reading the next row's NAME would be a
+    // new wire read at episode end, so the sheet degrades to its untitled form.
+    expect(sheet!.props.nextTitle).toBeNull();
+    confirmCountdown(h);
     expect(mockNavigation.replace).toHaveBeenCalledTimes(1);
     expect(mockNavigation.replace).toHaveBeenCalledWith('Player', { itemId: 'm-2', startPosition: 0 });
     // The COMPLETE signal still lands — autoplay does not swallow the finish.
     expect(mockReporter.complete).toHaveBeenCalledWith('m-1');
+  });
+
+  it('S-monce-045: cancel keeps the stop-behavior — no replace, no re-nag', async () => {
+    mockSettings.autoPlayNextEpisode = true;
+    installWire(wireItem(EPISODE_M1) as never);
+    const h = await bootDirectPlay();
+    fireEnded(h);
+    await flush();
+    h.rerender();
+    expect(findSheet(h.host.tree)).not.toBeNull();
+    cancelCountdown(h);
+    expect(findSheet(h.host.tree)).toBeNull();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
+    // The one-shot is SPENT by the resolve, not by the confirm: a second
+    // 'ended' must not reopen the sheet (cancel is final for this item).
+    fireEnded(h);
+    await flush();
+    h.rerender();
+    expect(findSheet(h.host.tree)).toBeNull();
+    expect(mockNavigation.replace).not.toHaveBeenCalled();
   });
 
   it('toggle OFF (default) → the wire is never even asked; stop-behavior holds', async () => {
@@ -2338,10 +2401,13 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     await flush();
     expect(mockLibrary.getMediaItem).not.toHaveBeenCalled();
     expect(mockNavigation.replace).not.toHaveBeenCalled();
+    // S-monce-045: a refused advance never shows the sheet.
+    h.rerender();
+    expect(findSheet(h.host.tree)).toBeNull();
     expect(mockReporter.complete).toHaveBeenCalledWith('m-1');
   });
 
-  it('toggle ON + non-episodic item → null resolution, no replace, no browse', async () => {
+  it('toggle ON + non-episodic item → null resolution, no sheet, no replace, no browse', async () => {
     mockSettings.autoPlayNextEpisode = true;
     const movie = { id: 'm-1', name: 'A Film', type: 'movie' };
     mockLibrary.getMediaItem.mockImplementation(async () => movie);
@@ -2350,6 +2416,9 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     await flush();
     expect(mockLibrary.browseMedia).not.toHaveBeenCalled();
     expect(mockNavigation.replace).not.toHaveBeenCalled();
+    // null resolution = the old stop: the countdown never opens.
+    h.rerender();
+    expect(findSheet(h.host.tree)).toBeNull();
   });
 
   it('next-load failure → silent stop, exactly ONE wire attempt across two ended events', async () => {
@@ -2365,7 +2434,7 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     expect(mockNavigation.replace).not.toHaveBeenCalled();
   });
 
-  it('a successful resolve is still ONE attempt per item (double ended → single replace)', async () => {
+  it('a successful resolve is still ONE attempt per item (double ended → single sheet, single replace)', async () => {
     mockSettings.autoPlayNextEpisode = true;
     installWire(wireItem(EPISODE_M1) as never);
     const h = await bootDirectPlay();
@@ -2374,6 +2443,9 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     await flush();
     fireEnded(h);
     await flush();
+    // S-monce-045: the one-shot spends at RESOLVE time, so the second 'ended'
+    // cannot open a second sheet — and the one that is open replaces once.
+    confirmCountdown(h);
     expect(mockNavigation.replace).toHaveBeenCalledTimes(1);
     expect(mockLibrary.getMediaItem).toHaveBeenCalledTimes(2); // m-1 + s-1, once
   });
@@ -2405,6 +2477,8 @@ describe('PlayerScreen — M-MOBILE-15 autoplay-next wiring', () => {
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    // S-monce-045: the finale-cross resolves → sheet → confirm → replace.
+    confirmCountdown(h);
     expect(mockNavigation.replace).toHaveBeenCalledWith('Player', { itemId: 'n-1', startPosition: 0 });
   });
 
@@ -2465,14 +2539,24 @@ describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
     }));
   };
 
-  it('queue owns the item → replace() into the next track, WITHOUT the episode toggle', async () => {
+  it('queue owns the item → sheet announces the peeked row, confirm replaces, WITHOUT the episode toggle', async () => {
     // The toggle stays OFF (the beforeEach default): queue-first is the whole
     // point — a queued album plays through regardless of the VOD setting.
     mockQueueStore.ownsItem = jest.fn((id: string) => id === 'm-1');
-    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2' }));
+    mockQueueStore.peekNextAtEnd = jest.fn(() => ({ id: 'm-2', name: 'Second' }));
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2', name: 'Second' }));
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    // S-monce-045: the ENDED read is the pure PEEK — the cursor is untouched
+    // until the countdown confirms, so a cancel leaves the queue in place.
+    expect(mockQueueStore.advanceAtEnd).not.toHaveBeenCalled();
+    h.rerender();
+    const sheet = findSheet(h.host.tree);
+    expect(sheet).not.toBeNull();
+    expect(sheet!.props.nextTitle).toBe('Second');
+    confirmCountdown(h);
+    expect(mockQueueStore.advanceAtEnd).toHaveBeenCalledTimes(1);
     expect(mockNavigation.replace).toHaveBeenCalledTimes(1);
     expect(mockNavigation.replace).toHaveBeenCalledWith('Player', {
       itemId: 'm-2',
@@ -2484,29 +2568,38 @@ describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
     expect(mockReporter.complete).toHaveBeenCalledWith('m-1');
   });
 
-  it('queue tail (advance answers null) → the disclosed stop, no replace', async () => {
+  it('queue tail (peek answers null) → the disclosed stop: no sheet, no cursor write', async () => {
     mockQueueStore.ownsItem = jest.fn(() => true);
-    mockQueueStore.advanceAtEnd = jest.fn(() => null);
+    mockQueueStore.peekNextAtEnd = jest.fn(() => null);
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    h.rerender();
+    expect(findSheet(h.host.tree)).toBeNull();
     expect(mockNavigation.replace).not.toHaveBeenCalled();
     expect(mockLibrary.browseMedia).not.toHaveBeenCalled();
+    // The stop never touches the cursor (there is nothing to confirm).
+    expect(mockQueueStore.advanceAtEnd).not.toHaveBeenCalled();
   });
 
-  it('repeat-one (advance returns the SAME id) → no replace, and the one-shot re-arms', async () => {
+  it('repeat-one (peek returns the SAME id) → immediate in-place restart, no sheet, one-shot re-arms', async () => {
     mockQueueStore.ownsItem = jest.fn(() => true);
-    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-1' }));
+    mockQueueStore.peekNextAtEnd = jest.fn(() => ({ id: 'm-1', name: 'A' }));
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
-    // replace() onto the same id does not remount the param — the seam drives
-    // the bridge instead (a no-op under the jest UIManager stub), so the
-    // observable law is: never replace, and answer the NEXT ended too.
+    h.rerender();
+    // S-monce-045: repeat-'one' stays IMMEDIATE — the mode IS the explicit
+    // intent, and replace() onto the same id does not remount the param (the
+    // bridge drives it). No countdown for a viewer who asked for this.
+    expect(findSheet(h.host.tree)).toBeNull();
+    // replace() onto the same id does not remount the route param — the seam
+    // drives the bridge instead (a no-op under the jest UIManager stub), so
+    // the observable law is: never replace, and answer the NEXT ended too.
     expect(mockNavigation.replace).not.toHaveBeenCalled();
     fireEnded(h);
     await flush();
-    expect(mockQueueStore.advanceAtEnd).toHaveBeenCalledTimes(2);
+    expect(mockQueueStore.peekNextAtEnd).toHaveBeenCalledTimes(2);
     expect(mockNavigation.replace).not.toHaveBeenCalled();
   });
 
@@ -2515,11 +2608,13 @@ describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
     // item must not fall through to the episode resolver.
     mockSettings.autoPlayNextEpisode = true;
     mockQueueStore.ownsItem = jest.fn(() => true);
-    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2' }));
+    mockQueueStore.peekNextAtEnd = jest.fn(() => ({ id: 'm-2', name: 'B' }));
+    mockQueueStore.advanceAtEnd = jest.fn(() => ({ id: 'm-2', name: 'B' }));
     const h = await bootDirectPlay();
     mockLibrary.getMediaItem.mockClear(); // boot title read is not an episode-walk read
     fireEnded(h);
     await flush();
+    confirmCountdown(h);
     expect(mockLibrary.getMediaItem).not.toHaveBeenCalled(); // episode walk skipped
     expect(mockNavigation.replace).toHaveBeenCalledWith('Player', { itemId: 'm-2', startPosition: 0 });
   });
@@ -2531,6 +2626,8 @@ describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    // The group guard runs BEFORE the queue arm — not even the peek happens.
+    expect(mockQueueStore.peekNextAtEnd).not.toHaveBeenCalled();
     expect(mockQueueStore.advanceAtEnd).not.toHaveBeenCalled();
     expect(mockNavigation.replace).not.toHaveBeenCalled();
     mockSyncplayStore.currentGroup = null;
@@ -2543,11 +2640,12 @@ describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    expect(mockQueueStore.peekNextAtEnd).not.toHaveBeenCalled();
     expect(mockQueueStore.advanceAtEnd).not.toHaveBeenCalled();
     expect(mockNavigation.replace).not.toHaveBeenCalled();
   });
 
-  it('unqueued TRACK + toggle ON → continues through the album via the music rail', async () => {
+  it('unqueued TRACK + toggle ON → sheet, confirm, continue through the album via the music rail', async () => {
     mockSettings.autoPlayNextEpisode = true;
     bootAsType('track');
     mockMusicManager.getTrack.mockResolvedValue({ id: 'm-1', name: 'A', album: 'Al' });
@@ -2564,6 +2662,8 @@ describe('PlayerScreen — S-mobile-once-07 music-queue advance', () => {
     const h = await bootDirectPlay();
     fireEnded(h);
     await flush();
+    // S-monce-045: the music walk announces through the SAME sheet.
+    confirmCountdown(h);
     expect(mockMusicManager.getTrack).toHaveBeenCalledWith('m-1');
     expect(mockNavigation.replace).toHaveBeenCalledWith('Player', { itemId: 'm-2', startPosition: 0 });
     // The episode walk never ran.
@@ -4231,5 +4331,73 @@ describe('PlayerScreen — S-monce-030 trickplay scrub-preview wiring', () => {
     // The beforeEach default resolves getPreview → null; nothing overrides it.
     const h = await bootDirectPlay();
     expect(findSeekBar(h.trees())!.props.trickplay).toBeNull();
+  });
+});
+
+// ── S-monce-045 (finding mobile-once-062): the chapter rail's screen feed ──
+// The tick/skip GEOMETRY and the arrow law are pinned in
+// src/__tests__/components/player/SeekBar.test.tsx; what THIS block convicts
+// is the one-feeder contract: `chapters` rides the SAME playback-info response
+// as the skip markers (no second request), reaches the SeekBar prop verbatim,
+// and clears on a failed rail — a no-marker title keeps today's bar.
+describe('PlayerScreen — S-monce-045 chapter rail feed', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  const CHAPTERS = [
+    { start_seconds: 0, end_seconds: 120, title: 'Opening' },
+    { start_seconds: 120, end_seconds: 300, title: 'The Chase' },
+    { start_seconds: 300, end_seconds: 590, title: 'Finale' },
+  ];
+
+  it('feeds playback-info chapters into the SeekBar chapters prop', async () => {
+    mockMarkerManager.getPlaybackInfo.mockResolvedValue({
+      item_id: 'm-test',
+      intro_marker: null,
+      outro_marker: null,
+      chapters: CHAPTERS,
+      audio_tracks: [],
+      subtitle_tracks: [],
+    });
+    const h = await bootDirectPlay();
+    expect(findSeekBar(h.trees())!.props.chapters).toEqual(CHAPTERS);
+    // ONE feeder: the chapter rail cost ZERO extra requests — playback-info
+    // is still dialled exactly once for the load.
+    expect(mockMarkerManager.getPlaybackInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it('the honest default (empty rail) keeps today\'s bar: chapters = []', async () => {
+    // The beforeEach stub resolves chapters: [] — a no-marker title.
+    const h = await bootDirectPlay();
+    expect(findSeekBar(h.trees())!.props.chapters).toEqual([]);
+  });
+
+  it('a failed rail on the NEXT load clears the chapters (stale ticks must not linger)', async () => {
+    mockMarkerManager.getPlaybackInfo.mockResolvedValue({
+      item_id: 'm-test',
+      intro_marker: null,
+      outro_marker: null,
+      chapters: CHAPTERS,
+      audio_tracks: [],
+      subtitle_tracks: [],
+    });
+    const h = await bootDirectPlay();
+    expect(findSeekBar(h.trees())!.props.chapters).toEqual(CHAPTERS);
+    // Item change re-runs the load effect (the cast-entry suite's itemId
+    // idiom); this generation FAILS, and the catch arm must wipe the rail
+    // alongside the skip markers.
+    mockMarkerManager.getPlaybackInfo.mockRejectedValue(new Error('500'));
+    const saved = mockReporterRouteParams.itemId;
+    mockReporterRouteParams.itemId = 'm-2';
+    try {
+      h.rerender();
+      await flush();
+      h.rerender();
+      expect(findSeekBar(h.trees())!.props.chapters).toEqual([]);
+    } finally {
+      mockReporterRouteParams.itemId = saved;
+    }
   });
 });

@@ -158,6 +158,23 @@ describe('useQueueStore — cursor mutators over the law', () => {
     expect(useQueueStore.getState().currentIndex).toBe(2);
   });
 
+  it('peekNextAtEnd is the end law READ, never written (S-monce-045)', () => {
+    useQueueStore.getState().setQueue(three, 0);
+    // Same successor advanceAtEnd would deliver, same repeat/shuffle law…
+    expect(useQueueStore.getState().peekNextAtEnd()?.id).toBe('b');
+    // …but the cursor is UNTOUCHED: a countdown cancel leaves the queue where
+    // it was, and the real advance still lands on the peeked row.
+    expect(useQueueStore.getState().currentIndex).toBe(0);
+    useQueueStore.getState().setRepeat('one');
+    expect(useQueueStore.getState().peekNextAtEnd()?.id).toBe('a');
+    useQueueStore.getState().setRepeat('off');
+    expect(useQueueStore.getState().advanceAtEnd()?.id).toBe('b');
+    // At the tail (repeat off) the disclosed stop peeks null too.
+    useQueueStore.getState().advanceAtEnd();
+    expect(useQueueStore.getState().peekNextAtEnd()).toBeNull();
+    expect(useQueueStore.getState().currentIndex).toBe(2);
+  });
+
   it('advanceAtEnd on repeat one re-delivers the current track', () => {
     useQueueStore.getState().setQueue(three, 1);
     useQueueStore.getState().setRepeat('one');
