@@ -696,10 +696,67 @@ const notifyAuthInvalidated = (): void => {
  *     review mobile__exploiter M1, the S-data-25 cleartext-gate refusal, the
  *     MW-022 garbage envelope) stays on the audit-M3 fail-closed leg → death,
  *     with the refresh error re-presented to the caller exactly as before.
+ *
+ * S-mdata-010 (finding phlix-mobile-data-013) narrows the 4xx leg: a 429 (and
+ * a 408 carrying `Retry-After`) is a SLOW-DOWN, not a revocation — see
+ * `provesSlowDown` — and joins the keep class.
  */
+
+/**
+ * S-mdata-010 (finding phlix-mobile-data-013): read a `Retry-After` header off
+ * a refresh-leg response. Axios hands an `AxiosHeaders` (case-insensitive
+ * `.get`); a test/mock envelope is a plain object — accept either shape, and
+ * count only a non-empty value as "the server named a window".
+ */
+function retryAfterValue(response: { headers?: unknown }): string | undefined {
+  const headers = response.headers;
+  if (headers === null || typeof headers !== 'object') {
+    return undefined;
+  }
+  const getter = (headers as { get?: unknown }).get;
+  if (typeof getter === 'function') {
+    const value = (getter as (name: string) => unknown).call(headers, 'retry-after');
+    if ((typeof value === 'string' && value.trim() !== '') || typeof value === 'number') {
+      return String(value);
+    }
+  }
+  const record = headers as Record<string, unknown>;
+  const raw = record['Retry-After'] ?? record['retry-after'];
+  if ((typeof raw === 'string' && raw.trim() !== '') || typeof raw === 'number') {
+    return String(raw);
+  }
+  return undefined;
+}
+
+/**
+ * S-mdata-010 (finding phlix-mobile-data-013): is this refresh-leg ANSWER a
+ * rate-limit slow-down rather than a verdict on the credential?
+ *
+ * A refresh STORM earns exactly this: every queued 401 dials its own heal, the
+ * server throttles the leg, and the blanket `400..499` rule read that throttle
+ * as a revocation — wiping a live vault and dumping the viewer mid-playback
+ * because the server was busy. 429 is the canonical answer; a 408 that names a
+ * `Retry-After` window is the same "come back later" sentence from a server
+ * that gave up waiting before it ever judged the token. Neither says anything
+ * about the pair's validity, so both ride the 5xx/transport keep leg: the
+ * vault and the store stand, the caller rejects with its ORIGINAL 401, and the
+ * next dial retries the refresh naturally. A bare 408 with no window stays on
+ * the 4xx death leg — nothing proves the server meant a slow-down.
+ */
+function provesSlowDown(response: { status?: number; headers?: unknown }): boolean {
+  if (response.status === 429) {
+    return true;
+  }
+  return response.status === 408 && retryAfterValue(response) !== undefined;
+}
+
 const refreshProvesDeath = (refreshError: unknown): boolean => {
   const response = (refreshError as AxiosError | undefined)?.response;
   if (response) {
+    // S-mdata-010: 429 / Retry-After-bearing 408 are slow-downs, not death.
+    if (provesSlowDown(response)) {
+      return false;
+    }
     return response.status >= 400 && response.status < 500;
   }
   const code = (refreshError as AxiosError | undefined)?.code;

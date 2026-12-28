@@ -2567,6 +2567,107 @@ describe('hub access-token refresh wiring (S-data-08)', () => {
     expect(mockedHubAuthService.hubAuthService.signOut).toHaveBeenCalledTimes(1);
   });
 
+  // S-mdata-010 (finding phlix-mobile-data-013) KEEP CLASS, hub mirror: a 429
+  // from /auth/refresh is the hub rate-limiting a heal burst — the hub fronts
+  // every relayed device, so it throttles harder than the server — NOT a
+  // revocation. The session stands for the next dial; only the error
+  // propagates. Same verdict the server lane's refreshProvesDeath now gives.
+  const rateLimited = (retryAfter?: string) =>
+    Object.assign(new Error('Request failed with status code 429'), {
+      isAxiosError: true,
+      response: {
+        status: 429,
+        ...(retryAfter === undefined ? {} : { headers: { 'Retry-After': retryAfter } }),
+      },
+    });
+
+  const requestTimeout = (retryAfter?: string) =>
+    Object.assign(new Error('Request failed with status code 408'), {
+      isAxiosError: true,
+      response: {
+        status: 408,
+        ...(retryAfter === undefined ? {} : { headers: { 'Retry-After': retryAfter } }),
+      },
+    });
+
+  it('refreshHubSession: a 429 slow-down KEEPS the session (no hub sweep)', async () => {
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(rateLimited('30'));
+
+    await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow(
+      'Request failed with status code 429'
+    );
+
+    expect(useHubStore.getState().session?.accessToken).toBe('hub-access-token');
+    expect(mockedHubAuthService.hubAuthService.signOut).not.toHaveBeenCalled();
+    expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith('phlix_hub_session');
+  });
+
+  it('refreshHubSession: a Retry-After-bearing 408 KEEPS the session; a bare 408 still dies', async () => {
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(futureExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(requestTimeout('120'));
+
+    await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow(
+      'Request failed with status code 408'
+    );
+
+    expect(useHubStore.getState().session?.accessToken).toBe('hub-access-token');
+    expect(mockedHubAuthService.hubAuthService.signOut).not.toHaveBeenCalled();
+
+    // The exclusion is narrow: a 408 that names no window is still the
+    // blanket 4xx revocation leg.
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(requestTimeout());
+    await expect(useHubStore.getState().refreshHubSession()).rejects.toThrow(
+      'Request failed with status code 408'
+    );
+    expect(useHubStore.getState().session).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('refresh storm: 429 keeps the pair, the NEXT heal revives it', async () => {
+    // The finding's scenario on the hub lane: concurrent triggers coalesce
+    // (single-flight memo), the hub throttles the leg, and the storm must
+    // walk away with a live session — then heal on the next attempt.
+    useHubStore.setState({ hubUrl: 'https://hub.example.com', session: warmSession(pastExpiresAt()) });
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValueOnce(rateLimited('5'));
+
+    const first = healLapsedHubSession();
+    const second = healLapsedHubSession();
+    await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+
+    // One wire spent by the storm, the pair untouched.
+    expect(mockedHubAuthService.hubAuthService.refresh).toHaveBeenCalledTimes(1);
+    expect(mockedHubAuthService.hubAuthService.signOut).not.toHaveBeenCalled();
+    expect(useHubStore.getState().session?.accessToken).toBe('hub-access-token');
+
+    // The throttle passes; the next leg's refresh heals.
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValueOnce(
+      revivedSession(futureExpiresAt())
+    );
+    await expect(healLapsedHubSession()).resolves.toBe(true);
+    expect(useHubStore.getState().session?.accessToken).toBe('new-access');
+  });
+
+  it('boot: a 429 on the revive leg DEFERS like a transport blip (no sweep)', async () => {
+    // Death-class failure keeps the legacy sweep; a slow-down must NOT —
+    // the marker and vault stand and the memo re-arms for the next read.
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(expiredMarker());
+    mockedHubAuthService.hubAuthService.refresh.mockRejectedValue(rateLimited('60'));
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(rosterServer);
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(useHubStore.getState().session).toBeNull();
+    expect(AsyncStorage.removeItem).not.toHaveBeenCalledWith('phlix_hub_session');
+    expect(await secureStorage.getHubAccessToken()).toBe('hub-access-token');
+
+    // Retry budget intact: the next read runs the revive through.
+    const expiresAt = futureExpiresAt();
+    mockedHubAuthService.hubAuthService.refresh.mockResolvedValueOnce(revivedSession(expiresAt));
+    await useHubStore.getState().loadPersistedState();
+    expect(useHubStore.getState().session?.accessToken).toBe('new-access');
+  });
+
   it('fetchServers: a roster 401 heals once and REPLAYS with the revived pair', async () => {
     // Mid-life expiry between boot and use: the hub rejected the access
     // token we presented — refresh and retry the SAME roster once.

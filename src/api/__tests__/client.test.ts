@@ -677,6 +677,185 @@ describe('401 refresh-failure flow', () => {
     expect(useAuthStore.getState().error).toBeNull();
   });
 
+  // KEEP CLASS (S-mdata-010 / finding phlix-mobile-data-013): a 429 on the
+  // refresh leg is the server saying "slow down", NOT a verdict on the pair.
+  // A refresh storm earns exactly this answer, and the old blanket 400..499
+  // rule read the throttle as a revocation — wiping a live vault mid-
+  // playback. Same keep leg as 5xx: tokens stand, store stays signed in,
+  // caller re-presents its ORIGINAL 401, and the next dial retries the
+  // refresh naturally.
+  it('keeps tokens and re-presents the ORIGINAL 401 when the refresh leg answers 429', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+
+    await secureStorage.storeTokens('acc', 'ref-live', 'https://login.example');
+    mockedAxios.post.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 429'), {
+        response: { status: 429, headers: { 'Retry-After': '30' } },
+      })
+    );
+
+    const original = originalFourOhOne();
+    await expect(responseErrorInterceptor(original)).rejects.toBe(original);
+
+    expect(await secureStorage.getAccessToken()).toBe('acc');
+    expect(await secureStorage.getRefreshToken()).toBe('ref-live');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().error).toBeNull();
+  });
+
+  // KEEP CLASS (S-mdata-010): a 408 that NAMES a Retry-After window is the
+  // same slow-down sentence — the server gave up waiting before it ever
+  // judged the token. Both header shapes count: the plain-object envelope
+  // and the real AxiosHeaders (case-insensitive getter).
+  it('keeps tokens on a 408 carrying a plain Retry-After header', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+
+    await secureStorage.storeTokens('acc', 'ref-live', 'https://login.example');
+    mockedAxios.post.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 408'), {
+        response: { status: 408, headers: { 'Retry-After': '120' } },
+      })
+    );
+
+    const original = originalFourOhOne();
+    await expect(responseErrorInterceptor(original)).rejects.toBe(original);
+
+    expect(await secureStorage.getAccessToken()).toBe('acc');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+  });
+
+  it('keeps tokens on a 408 whose AxiosHeaders answers retry-after via get()', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+
+    await secureStorage.storeTokens('acc', 'ref-live', 'https://login.example');
+    mockedAxios.post.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 408'), {
+        response: {
+          status: 408,
+          headers: {
+            get: (name: string) => (name.toLowerCase() === 'retry-after' ? '120' : undefined),
+          },
+        },
+      })
+    );
+
+    const original = originalFourOhOne();
+    await expect(responseErrorInterceptor(original)).rejects.toBe(original);
+
+    expect(await secureStorage.getAccessToken()).toBe('acc');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+  });
+
+  // DEATH CLASS stays honest (S-mdata-010): the exclusion is narrow. A bare
+  // 408 with no window named proves nothing of the sort, so it rides the
+  // blanket 4xx revocation leg — vault wiped, store signed out.
+  it('still clears the vault on a bare 408 (no Retry-After window named)', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+
+    await secureStorage.storeTokens('acc', 'ref-revoked', 'https://login.example');
+    mockedAxios.post.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 408'), {
+        response: { status: 408 },
+      })
+    );
+
+    await expect(
+      responseErrorInterceptor({
+        config: { headers: {} },
+        response: { status: 401 },
+      })
+    ).rejects.toThrow('Request failed with status code 408');
+
+    expect(await secureStorage.getAccessToken()).toBeNull();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  // The finding's defining scenario (S-mdata-010): a refresh STORM. Three
+  // concurrent 401s coalesce into one refresh leg (S-data-13 single-flight)
+  // and the server throttles that leg with a 429. Pre-cure the throttle was
+  // a revocation: one clearTokens for a perfectly live pair. Now: all three
+  // victims keep their vault, the memo clears, and the NEXT leg's refresh
+  // heals — the replay lands with the rotated bearer.
+  it('drives a refresh storm through a 429: no clearTokens, and the next leg heals', async () => {
+    const { useAuthStore } = require('../../stores/useAuthStore');
+    await useSettingsStore.getState().setServerUrl('https://login.example');
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'bob' },
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    });
+    await secureStorage.storeTokens('acc-old', 'ref-old', 'https://login.example');
+
+    // Storm leg: the single coalesced refresh answers 429.
+    mockedAxios.post.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 429'), {
+        response: { status: 429, headers: { 'Retry-After': '5' } },
+      })
+    );
+
+    const originals = [
+      { config: { headers: {} }, response: { status: 401 }, message: 'storm-1' },
+      { config: { headers: {} }, response: { status: 401 }, message: 'storm-2' },
+      { config: { headers: {} }, response: { status: 401 }, message: 'storm-3' },
+    ];
+    const outcomes = await Promise.allSettled(
+      originals.map((error) => responseErrorInterceptor(error))
+    );
+
+    // One refresh POST for the whole storm, and every victim rejects with
+    // its OWN 401 (object identity) — never the throttle's error.
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < outcomes.length; i++) {
+      expect(outcomes[i].status).toBe('rejected');
+      expect((outcomes[i] as PromiseRejectedResult).reason).toBe(originals[i]);
+    }
+    // The vault stands: no clearTokens, no auth-invalidated rail, store
+    // still signed in with the ORIGINAL (unrotated) pair.
+    expect(await secureStorage.getAccessToken()).toBe('acc-old');
+    expect(await secureStorage.getRefreshToken()).toBe('ref-old');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+
+    // Next leg: the throttle has passed, the refresh succeeds and the
+    // request replays with the rotated bearer.
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { access_token: 'acc-new', refresh_token: 'ref-new' },
+    });
+    const config: any = { headers: {} };
+    const replayed = await responseErrorInterceptor({ config, response: { status: 401 } });
+    expect(replayed).toEqual({ status: 200, data: { replayedWith: 'Bearer acc-new' } });
+    expect(await secureStorage.getAccessToken()).toBe('acc-new');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+  });
+
   // MW-022 (review mobile__exploiter #6 names this path explicitly): a 200
   // whose body is not the documented `{access_token, refresh_token, ...}`
   // envelope used to destructure into `storeTokens(undefined, ...)`.

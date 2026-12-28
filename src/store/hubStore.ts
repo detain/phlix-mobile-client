@@ -302,9 +302,53 @@ async function abandonVaultMigration(
  */
 const HUB_TRANSPORT_ERROR_CODES = new Set(['ERR_NETWORK', 'ETIMEDOUT', 'ECONNABORTED']);
 
+/**
+ * S-mdata-010 (finding phlix-mobile-data-013): the hub twin of
+ * `provesSlowDown` (src/api/client.ts). Same law, same deliberate
+ * duplication: a 429 — or a 408 that names a `Retry-After` window — from
+ * `/auth/refresh` is the hub asking for a slower cadence, NOT a verdict on
+ * the refresh token. The hub rate-limits harder than the server (it fronts
+ * every relayed device), so a concurrent heal burst is the common case, and
+ * the blanket 4xx rule was signing devices out over a throttle. Kept here
+ * rather than imported for the same reason as the classifier itself.
+ */
+function hubRetryAfterValue(response: { headers?: unknown }): string | undefined {
+  const headers = response.headers;
+  if (headers === null || typeof headers !== 'object') {
+    return undefined;
+  }
+  const getter = (headers as { get?: unknown }).get;
+  if (typeof getter === 'function') {
+    const value = (getter as (name: string) => unknown).call(headers, 'retry-after');
+    if ((typeof value === 'string' && value.trim() !== '') || typeof value === 'number') {
+      return String(value);
+    }
+  }
+  const record = headers as Record<string, unknown>;
+  const raw = record['Retry-After'] ?? record['retry-after'];
+  if ((typeof raw === 'string' && raw.trim() !== '') || typeof raw === 'number') {
+    return String(raw);
+  }
+  return undefined;
+}
+
+function hubProvesSlowDown(response: { status?: number; headers?: unknown }): boolean {
+  if (response.status === 429) {
+    return true;
+  }
+  return response.status === 408 && hubRetryAfterValue(response) !== undefined;
+}
+
 function hubRefreshProvesDeath(refreshError: unknown): boolean {
-  const shaped = refreshError as { response?: { status?: number }; code?: string };
+  const shaped = refreshError as {
+    response?: { status?: number; headers?: unknown };
+    code?: string;
+  };
   if (shaped.response) {
+    // S-mdata-010: a slow-down answer says nothing about the pair.
+    if (hubProvesSlowDown(shaped.response)) {
+      return false;
+    }
     const status = shaped.response.status;
     return typeof status === 'number' && status >= 400 && status < 500;
   }
