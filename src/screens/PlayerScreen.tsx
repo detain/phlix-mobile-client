@@ -81,6 +81,7 @@ import {
   SUBTITLE_FONT_SIZE_OPTIONS,
   SUBTITLE_OFFSET_MAX,
 } from '../native/types';
+import { normalizeSubtitleDelaySeconds } from '../native/subtitleDelay';
 import {
   syncPlayService,
   type PlaybackCommand,
@@ -872,6 +873,31 @@ const PlayerScreen: React.FC = () => {
   useEffect(() => {
     forwardSubtitleStyle();
   }, [forwardSubtitleStyle]);
+
+  // ── S-monce-049 (finding phlix-mobile-once-066): subtitle render-delay
+  // forwarding. The store owns persistence (±10 s on a 0.1 s grid, web's
+  // law — src/native/subtitleDelay.ts); this seam owns the bridge. The
+  // command is ANDROID_ONLY like the style arm (AVPlayer's WebVTT layer
+  // exposes no public cue-timing API), so the same Platform guard shape is
+  // load-bearing; the Android view re-stamps the sidecar's cue table at the
+  // next load (SubtitleDelayDataSource.kt — the mobile twin of web's
+  // captionRenderTime window law). Normalize at the door so the bridge and
+  // the persisted value can never disagree on an off-scale number.
+  const subtitleDelaySeconds = useSettingsStore(
+    (state) => state.subtitleDelaySeconds,
+  );
+  const forwardSubtitleDelay = useCallback(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    dispatchPlayerCommand(playerRef, 'setSubtitleDelay', [
+      normalizeSubtitleDelaySeconds(subtitleDelaySeconds),
+    ]);
+  }, [subtitleDelaySeconds]);
+
+  useEffect(() => {
+    forwardSubtitleDelay();
+  }, [forwardSubtitleDelay]);
 
   // ── S-mobile-once-55 (finding phlix-mobile-once-056): slide gestures +
   // aspect selector ──────────────────────────────────────────────────────────

@@ -178,11 +178,17 @@ describe('PhlixPlayerView.kt — live subtitle selection (S-mnative-012)', () =>
     expect(arm).toContain('p.setTrackSelectionParameters(builder.build())');
   });
 
-  it('(4) preparedSubtitleUrl is declared once, reset on empty-src, mirrored at both prepare sites', () => {
+  it('(4) preparedSubtitleUrl is declared once, reset on empty-src, mirrored at every prepare site', () => {
     const s = code();
     expect((s.match(/private var preparedSubtitleUrl/g) ?? []).length).toBe(1);
     expect((s.match(/preparedSubtitleUrl = ""/g) ?? []).length).toBe(1);
-    expect((s.match(/preparedSubtitleUrl = currentSubtitleUrl/g) ?? []).length).toBe(2);
+    // Two sites when this gate was written; S-monce-049 added a third —
+    // setSubtitleDelay's deliberate re-arm (a delay change is a CONTENT
+    // change: the re-stamped sidecar must be re-parsed, disclosed in the
+    // method docblock as the exception to the selection-only law below).
+    // The invariant the count protects is "every rebuild re-mirrors the
+    // sidecar it just prepared", and the third site honors it.
+    expect((s.match(/preparedSubtitleUrl = currentSubtitleUrl/g) ?? []).length).toBe(3);
   });
 
   it('(5) ordinal arm folds the bound into the text-group scan, clears the overrides, then writes', () => {

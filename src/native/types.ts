@@ -156,6 +156,19 @@ export const PHLIX_PLAYER_COMMANDS = {
   // styling API. PlayerScreen never dispatches it on iOS (Platform guard),
   // so the silently-dropped dispatch the pending law fears cannot occur.
   setSubtitleStyle: 'setSubtitleStyle',
+  // S-monce-049 (finding phlix-mobile-once-066): the subtitle render-DELAY
+  // arm — ONE number argument, seconds, web's law (positive = captions
+  // paint later, window ±10 s on a 0.1 s grid; the JS door normalizes, the
+  // view re-clamps — bridge input is untrusted). LIVE on the Android bridge:
+  // SubtitleDelayDataSource re-stamps every WebVTT cue by +delay at read
+  // time (the cue-stamp twin of web's captionRenderTime window law — see
+  // src/native/subtitleDelay.ts). Labeled ANDROID_ONLY below: iOS renders
+  // subtitles inside AVPlayer's own WebVTT layer, which exposes no public
+  // timing API for cue stamps, and the sidecar path there is still the
+  // TODO(E3-native) seam — a fake iOS arm would be the M-MOBILE-33 theater
+  // class, so PlayerScreen gates the dispatch behind Platform.OS (the same
+  // once-14 divergence shape as setSubtitleStyle).
+  setSubtitleDelay: 'setSubtitleDelay',
 } as const;
 
 /** Every command name any supported bridge can receive. */
@@ -225,6 +238,9 @@ export const PHLIX_PLAYER_IOS_ONLY_COMMANDS: readonly PhlixPlayerCommandName[] =
  */
 export const PHLIX_PLAYER_ANDROID_ONLY_COMMANDS: readonly PhlixPlayerCommandName[] = [
   'setSubtitleStyle',
+  // S-monce-049: the delay arm joins for the same reason the styling arm is
+  // here — AVPlayer's WebVTT layer has no public cue-timing API.
+  'setSubtitleDelay',
 ];
 
 /**

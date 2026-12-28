@@ -26,6 +26,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -89,6 +90,13 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     // rename are what kept :app:compileReleaseKotlin red on master).
     private var subtitleEdgeType = CaptionStyleCompat.EDGE_TYPE_NONE
     private var subtitleOffsetFraction = 0f
+    // S-monce-049 (finding phlix-mobile-once-066): subtitle render DELAY in
+    // seconds (positive = captions paint later; web's law, ±10 s on a 0.1 s
+    // grid). Stored view-side and read LAZILY by SubtitleDelayDataSource at
+    // every sidecar open, so a change re-stamps on the next load; the JS door
+    // (src/native/subtitleDelay.ts) normalizes, this view re-clamps — bridge
+    // input is untrusted, same posture as setSubtitleStyle's payload.
+    private var currentSubtitleDelaySeconds: Double = 0.0
     // S-mobile-once-10b (finding mobile-once-010): selected audio rendition by
     // PER-TYPE ordinal index (the server's media_a{index}.m3u8 numbering — the
     // wire AudioTrack.index), or null for "no manual pick" (let Media3's
@@ -336,6 +344,17 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         if (player != null) return
 
         player = ExoPlayer.Builder(context)
+            // S-monce-049 (finding phlix-mobile-once-066): the subtitle
+            // delay is applied at LOAD time by a WebVTT re-stamping data
+            // source (SubtitleDelayDataSource.kt — the cue-stamp twin of
+            // web's captionRenderTime window law). Non-VTT loads — the
+            // video container, HLS playlists/segments, audio — pass
+            // through byte-for-byte via its DefaultDataSource delegate.
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(context, SubtitleDelayDataSourceFactory(context) {
+                    currentSubtitleDelaySeconds
+                }),
+            )
             // M14 (deferred lane): the builder used to ship the player with NO
             // audio attributes — no AudioFocus handling (media3 defaults to
             // handleAudioFocus=false when unset) and no wake lock, so audio
@@ -670,6 +689,52 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         // before first layout, and the next style change or re-adopt fixes it.
         subtitleView.post {
             subtitleView.translationY = -subtitleOffsetFraction * subtitleView.height
+        }
+    }
+
+    /**
+     * S-monce-049 (finding phlix-mobile-once-066): subtitle render-delay arm —
+     * the Android half of the mobile twin of web's captionRenderTime law
+     * (positive = captions paint later than the audio; the JS door in
+     * src/native/subtitleDelay.ts normalizes to ±10 s on a 0.1 s grid, this
+     * view re-clamps because bridge input is untrusted — the same posture as
+     * setSubtitleStyle's payload). Labeled ANDROID_ONLY in src/native/types.ts
+     * because iOS renders subtitles inside AVPlayer's own WebVTT layer, which
+     * exposes no public cue-timing API (and its sidecar path is still the
+     * TODO(E3-native) seam); PlayerScreen gates the dispatch behind
+     * Platform.OS, so no silently-dropped iOS arm exists.
+     *
+     * The delay executes at sidecar LOAD (SubtitleDelayDataSource re-stamps
+     * the cue table when the VTT bytes are read), so a change while a
+     * subtitle is on screen re-arms by reloading the current item — the same
+     * bounded prepare cycle setSubtitleUrl's last-resort arm already owns.
+     * This diverges from S-mnative-012's no-re-prepare law DELIBERATELY and
+     * disclosed: that law covers track SELECTION (a TrackSelectionParameters
+     * write can never re-read the sidecar), while a delay change is a
+     * CONTENT change — the parsed cue table must be rebuilt, and Media3
+     * 1.4.1 (the build.gradle pin) has no live sidecar injection
+     * (replaceMediaItem is 1.5+; that bump is an owner decision). With the
+     * subtitle off there is nothing to re-stamp, so the stored delay simply
+     * arms the next load.
+     * E3-native: compile is CI-gated (Build Android), untested on device.
+     */
+    fun setSubtitleDelay(delaySeconds: Double) {
+        currentSubtitleDelaySeconds =
+            if (!delaySeconds.isFinite()) {
+                0.0
+            } else {
+                delaySeconds.coerceIn(-10.0, 10.0)
+            }
+        val p = player ?: return
+        val src = currentSrc
+        // Off, or no live item: the lazily-read provider arms the next load.
+        if (src.isEmpty() || currentSubtitleUrl.isEmpty()) return
+        val position = p.currentPosition
+        p.setMediaItem(buildMediaItem(src, currentSubtitleUrl))
+        p.prepare()
+        preparedSubtitleUrl = currentSubtitleUrl
+        if (position > 0) {
+            p.seekTo(position)
         }
     }
 

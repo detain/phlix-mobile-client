@@ -33,6 +33,13 @@ import {
   type SubtitleBackgroundMode,
   type SubtitleFontSize,
 } from '../native/types';
+// S-monce-049 (finding phlix-mobile-once-066): the subtitle render-delay law
+// (web's captionRenderTime twin) — bounds, grid and row copy live in the
+// shared module; the store door and the bridge read the SAME normalizer.
+import {
+  SUBTITLE_DELAY_STEP_SECONDS,
+  formatSubtitleDelay,
+} from '../native/subtitleDelay';
 import { useHubStore } from '../store/hubStore';
 import { useShallow } from 'zustand/react/shallow';
 import { apiErrorMessage } from '../api/client';
@@ -118,6 +125,8 @@ const SettingsScreen: React.FC = () => {
     subtitleFontColor,
     subtitleBackgroundMode,
     subtitleOffset,
+    subtitleDelaySeconds,
+    setSubtitleDelaySeconds,
     setSubtitleAppearance,
     serverTheme,
     serverThemeNote,
@@ -146,6 +155,8 @@ const SettingsScreen: React.FC = () => {
       subtitleFontColor: state.subtitleFontColor,
       subtitleBackgroundMode: state.subtitleBackgroundMode,
       subtitleOffset: state.subtitleOffset,
+      subtitleDelaySeconds: state.subtitleDelaySeconds,
+      setSubtitleDelaySeconds: state.setSubtitleDelaySeconds,
       setSubtitleAppearance: state.setSubtitleAppearance,
       serverTheme: state.serverTheme,
       serverThemeNote: state.serverThemeNote,
@@ -1399,6 +1410,42 @@ const SettingsScreen: React.FC = () => {
               </View>,
               () => setSubtitleAppearancePicker('offset')
             )}
+            {/* S-monce-049 (finding phlix-mobile-once-066): subtitle render
+                DELAY — web's ±10 s / 0.1 s stepper (S-ui-once-16) as a row of
+                −/+ arms. Positive = captions paint later than the audio. The
+                store door normalizes and persists; PlayerScreen forwards to
+                the Android bridge (cue-stamp re-shift at sidecar load — the
+                mobile twin of web's captionRenderTime window law; the iOS
+                divergence is labeled in PHLIX_PLAYER_ANDROID_ONLY_COMMANDS,
+                not hidden). The row is device-local like the four above: the
+                /users/me/settings wire carries no delay key and inventing one
+                breaches the contracts door (once-14 doctrine). */}
+            {renderSettingRow(
+              'Subtitle delay',
+              <View style={styles.subtitleDelayControl}>
+                <TouchableOpacity
+                  accessibilityLabel="subtitle-delay-decrease"
+                  style={styles.subtitleDelayButton}
+                  onPress={() =>
+                    setSubtitleDelaySeconds(subtitleDelaySeconds - SUBTITLE_DELAY_STEP_SECONDS)
+                  }
+                >
+                  <Text style={styles.subtitleDelayButtonInk}>−</Text>
+                </TouchableOpacity>
+                <Text style={styles.subtitleDelayValue} accessibilityLabel="subtitle-delay-value">
+                  {formatSubtitleDelay(subtitleDelaySeconds)}
+                </Text>
+                <TouchableOpacity
+                  accessibilityLabel="subtitle-delay-increase"
+                  style={styles.subtitleDelayButton}
+                  onPress={() =>
+                    setSubtitleDelaySeconds(subtitleDelaySeconds + SUBTITLE_DELAY_STEP_SECONDS)
+                  }
+                >
+                  <Text style={styles.subtitleDelayButtonInk}>+</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
 
@@ -1906,6 +1953,31 @@ const styles = StyleSheet.create({
     color: '#888',
     fontSize: 20,
     marginLeft: 4,
+  },
+  // S-monce-049 (finding phlix-mobile-once-066): the subtitle-delay stepper —
+  // −/+ arms flanking the signed value (web's ±10 s / 0.1 s window). The
+  // buttons carry the repo's 44pt touch floor (S-ui-14 idiom: minHeight on
+  // the control, ink centered inside it).
+  subtitleDelayControl: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  subtitleDelayButton: {
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  subtitleDelayButtonInk: {
+    color: '#0066cc',
+    fontSize: 22,
+  },
+  subtitleDelayValue: {
+    color: '#888',
+    fontSize: 16,
+    minWidth: 72,
+    textAlign: 'center',
   },
   // S-mobile-once-57: quality picker rows (sheet card reuses the hub modal
   // surface styles — same centered dialog vocabulary).

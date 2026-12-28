@@ -134,6 +134,16 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     )
                 }
             }
+            // S-monce-049 (finding phlix-mobile-once-066): subtitle render
+            // delay — seconds, web's sign law (positive = captions later).
+            // ANDROID_ONLY like setSubtitleStyle (src/native/types.ts roster;
+            // AVPlayer's WebVTT layer has no public cue-timing API). ONE
+            // number argument; the view re-clamps (bridge input is untrusted).
+            "setSubtitleDelay" -> {
+                if (args != null && args.size() > 0) {
+                    view.setSubtitleDelay(args.getDouble(0))
+                }
+            }
             // S-mobile-once-13 (finding mobile-once-031): PiP arms — iOS
             // PhlixPlayerViewManager.m startPiP/stopPiP parity (no args cross
             // the bridge; the view resolves the activity itself). Declared

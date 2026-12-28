@@ -270,7 +270,7 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity|startPiP|stopPiP|setSubtitleStyle', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity|startPiP|stopPiP|setSubtitleStyle|setSubtitleDelay', () => {
     const android = androidCommandNames();
     expect(android).toEqual([
       'pause',
@@ -280,6 +280,11 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
       'setBrightness',
       'setMuted',
       'setPlaybackRate',
+      // S-monce-049 (finding phlix-mobile-once-066): subtitle render delay —
+      // LIVE on the Android bridge only (SubtitleDelayDataSource re-stamps
+      // the VTT cue table at load); the labeled divergence is pinned by the
+      // ANDROID_ONLY roster test below, exactly like setSubtitleStyle.
+      'setSubtitleDelay',
       // S-mobile-once-14/14b: subtitle appearance — LIVE on the Android
       // bridge only (Media3 CaptionStyleCompat); the labeled divergence is
       // pinned by the ANDROID_ONLY roster test below.
@@ -432,6 +437,24 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(src).toMatch(/translationY = /);
     expect(src).toMatch(/applySubtitleStyle\(\)/);
     expect(src).toMatch(/subtitleStyleApplied/);
+    // S-monce-049 (finding phlix-mobile-once-066): the delay arm is REAL —
+    // a stored, view-side re-clamped seconds value, the manager wiring it,
+    // and the cue-stamp executor (SubtitleDelayDataSource.kt) installed as
+    // the player's media-source DataSource factory so it sees every sidecar
+    // load. The Kotlin twin of the JS law lives in that same file.
+    expect(src).toMatch(/fun setSubtitleDelay\(delaySeconds: Double\)/);
+    expect(src).toMatch(/currentSubtitleDelaySeconds/);
+    expect(src).toMatch(/\.setMediaSourceFactory\(/);
+    expect(src).toMatch(/SubtitleDelayDataSourceFactory\(/);
+    const delaySrc = read(path.join(path.dirname(ANDROID_VIEW), 'SubtitleDelayDataSource.kt'));
+    expect(delaySrc).toMatch(/class SubtitleDelayDataSourceFactory/);
+    expect(delaySrc).toMatch(/fun shift\(text: String, delaySeconds: Double\): String/);
+    expect(delaySrc).toMatch(/fun normalizeDelaySeconds\(raw: Double\): Double/);
+    expect(delaySrc).toMatch(/isWebVtt/);
+    // The pass-through law: only WEBVTT-signature loads are rewritten — a
+    // non-VTT read streams straight through the delegate.
+    expect(delaySrc).toMatch(/pending = signature/);
+    expect(delaySrc).toMatch(/delegate\.read\(buffer, offset, length\)/);
   });
 
   it('PlayerScreen dispatches ONLY live bridge commands and drives the graduated audio switch by ordinal', () => {
@@ -484,6 +507,15 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(screenSrc).toMatch(/fontSizeFraction/);
     expect(screenSrc).toMatch(/offsetFraction/);
     expect(screenSrc).toMatch(/backgroundMode/);
+    // S-monce-049 (finding phlix-mobile-once-066): the delay forward rides
+    // the SAME ANDROID_ONLY guard shape — a Platform-gated helper, never a
+    // raw iOS dispatch — and carries the normalized seconds through the JS
+    // door (the store value passes normalizeSubtitleDelaySeconds at the
+    // call-site, so an off-scale persisted blob can never reach the bridge).
+    expect(screenSrc).toMatch(
+      /const forwardSubtitleDelay[\s\S]{0,500}if \(Platform\.OS !== 'android'\) \{[\s\S]{0,200}return;[\s\S]{0,400}dispatchPlayerCommand\(playerRef, 'setSubtitleDelay', \[/,
+    );
+    expect(screenSrc).toMatch(/normalizeSubtitleDelaySeconds\(subtitleDelaySeconds\)/);
     // The switch rides the ORDINAL join key (wire `index` — the value the
     // server's media_a{index}.m3u8 rendition numbering speaks), never the
     // DB-uuid `id` the manifest never contains.

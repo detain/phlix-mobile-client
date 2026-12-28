@@ -222,6 +222,14 @@ class PhlixPlayerViewWrapper: UIView {
             // arm would be theater, so the name rides the labeled
             // PHLIX_PLAYER_ANDROID_ONLY_COMMANDS roster and PlayerScreen
             // never dispatches it on this platform.
+            // S-monce-049 (finding phlix-mobile-once-066): the same honest
+            // divergence covers setSubtitleDelay — AVPlayer's WebVTT layer
+            // exposes no public cue-timing API either (no re-stamp, no render
+            // window), so the delay arm lives on Android only (the
+            // SubtitleDelayDataSource cue-shift twin of web's
+            // captionRenderTime law) and rides the SAME labeled roster; on
+            // iOS the persisted delay is inert until the sidecar renderer's
+            // TODO above lands.
             if oldValue != subtitleUrl {
                 applySubtitleSelection()
             }

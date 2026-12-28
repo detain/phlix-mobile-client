@@ -20,6 +20,7 @@ import {
   type SubtitleBackgroundMode,
   type SubtitleFontSize,
 } from '../native/types';
+import { normalizeSubtitleDelaySeconds } from '../native/subtitleDelay';
 
 interface SettingsState {
   // Playback settings
@@ -38,6 +39,18 @@ interface SettingsState {
   subtitleFontColor: string;
   subtitleBackgroundMode: SubtitleBackgroundMode;
   subtitleOffset: number;
+  // S-monce-049 (finding phlix-mobile-once-066): subtitle render DELAY in
+  // seconds — the mobile twin of web's subtitleOffsetSeconds (S-ui-once-16):
+  // positive = captions paint later than the audio, window ±10 s on a 0.1 s
+  // grid (the law lives in src/native/subtitleDelay.ts, mirroring web's
+  // captionRenderTime). Device-local like the four appearance fields above:
+  // "syncs to the account default beside the language keys" needs a
+  // /users/me/settings key the server whitelist does not carry, and
+  // inventing one breaches the contracts door (the once-14 doctrine cited
+  // verbatim above) — a PUT today would 200 and silently drop the value,
+  // the exact theater class the estate deletes. The account half waits on a
+  // server row; the wire envelope is unchanged here.
+  subtitleDelaySeconds: number;
 
   // Download settings
   downloadQuality: string;
@@ -110,6 +123,11 @@ interface SettingsState {
   setSubtitleAppearance: (
     patch: Partial<Pick<SettingsState, SubtitleAppearanceFields>>,
   ) => Promise<void>;
+  // S-monce-049 (finding phlix-mobile-once-066): the delay write door —
+  // normalizes (clamp ±10 s, 0.1 s grid, non-finite → 0) at the setter, the
+  // same write-door law setServerUrl applies: state can never hold an
+  // off-scale delay, so the bridge and the row label always agree.
+  setSubtitleDelaySeconds: (seconds: number) => void;
   setDownloadQuality: (quality: string) => void;
   setDownloadPath: (path: string) => void;
   setDownloadOverWifiOnly: (enabled: boolean) => void;
@@ -265,6 +283,16 @@ function sanitizeSettings(parsed: unknown): Partial<typeof defaultSettings> {
     ) {
       continue;
     }
+    // S-monce-049: the delay is the ONE persisted number whose restore door
+    // NORMALIZES instead of dropping — web's reader law (usePreferencesStore
+    // subtitleOffsetSeconds, S-ui-once-16): clamp ±10 s + 0.1 s quantize,
+    // non-finite refuses to 0. A stored 999 MEANS "as late as the window
+    // allows", not "corrupt, forget my setting"; the write door already
+    // normalizes, so this only disciplines tampered/legacy blobs.
+    if (key === 'subtitleDelaySeconds') {
+      safe[key] = normalizeSubtitleDelaySeconds(value);
+      continue;
+    }
     safe[key] = value;
   }
   return safe as Partial<typeof defaultSettings>;
@@ -282,6 +310,8 @@ const defaultSettings = {
   subtitleFontColor: DEFAULT_SUBTITLE_APPEARANCE.subtitleFontColor,
   subtitleBackgroundMode: DEFAULT_SUBTITLE_APPEARANCE.subtitleBackgroundMode,
   subtitleOffset: DEFAULT_SUBTITLE_APPEARANCE.subtitleOffset,
+  // S-monce-049: the delay slot (device-local; web's neutral default too).
+  subtitleDelaySeconds: 0,
   downloadQuality: 'high',
   // The former "Download over Wi-Fi only" key was REMOVED here (review
   // mobile__casualgamer #1, MAJORS queue M-MOBILE-01): zero consumers in the
@@ -344,6 +374,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setSubtitleAppearance: async (patch) => {
     set({ ...patch });
     await get().saveSettings();
+  },
+  // S-monce-049: normalize at the door (interface docblock), then persist
+  // through the shared saveSettings path like every other setter.
+  setSubtitleDelaySeconds: (seconds) => {
+    set({
+      subtitleDelaySeconds: normalizeSubtitleDelaySeconds(seconds),
+    });
+    get().saveSettings();
   },
   setDownloadQuality: (quality) => {
     set({ downloadQuality: quality });
@@ -441,6 +479,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       subtitleFontColor: state.subtitleFontColor,
       subtitleBackgroundMode: state.subtitleBackgroundMode,
       subtitleOffset: state.subtitleOffset,
+      // S-monce-049: explicit persisted key (same write-door law as the
+      // appearance fields above — never a blob-wide spread).
+      subtitleDelaySeconds: state.subtitleDelaySeconds,
       downloadQuality: state.downloadQuality,
       downloadOverWifiOnly: state.downloadOverWifiOnly,
       downloadPath: state.downloadPath,
