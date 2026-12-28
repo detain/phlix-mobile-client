@@ -45,11 +45,16 @@
 //       ride — and NOT the bounded one-label suffix of the rpId binding
 //       matcher (a suffix-lookalike like `phlix.app.evil.example` or
 //       `evilphlix.app` is refused).
-//   (5) the JS gate (option (b)'s hide-the-affordance half) EXECUTES:
+//   (5) the JS gate (option (b)'s hide-the-affordance half) EXECUTES ON iOS:
 //       webAuthnService.isSupported() answers false for a connected host
 //       outside the entitlement WITHOUT consulting the native module, and
 //       passes the native answer through for an entitled host (apex or
 //       subdomain).
+//   (5b) the entitlement arm is iOS-only (r1 fix round, major): an Associated
+//       Domains entitlement is an Apple codesigning fact with no Android
+//       counterpart, so under Platform.OS === 'android' a self-hosted host
+//       must still reach the native Credential-Manager probe and pass its
+//       answer through, in both directions (true and false).
 //   (6) the Swift bridge enforces the same list fail-closed: `entitledDomainCovers`
 //       is defined once and called by BOTH ceremonies, after the S-native-15
 //       binding refusal and before any provider is constructed; the single
@@ -65,6 +70,7 @@
 
 import { existsSync, readFileSync } from 'fs';
 import * as path from 'path';
+import { Platform } from 'react-native';
 import {
   ENTITLED_PLATFORM_PASSKEY_DOMAINS,
   platformPasskeyEntitledForHost,
@@ -90,6 +96,27 @@ const mockedNative = PhlixWebAuthn as jest.Mocked<typeof PhlixWebAuthn>;
 const mockedApiBaseUrl = getApiBaseUrl as jest.MockedFunction<
   typeof getApiBaseUrl
 >;
+
+const realOS = Platform.OS;
+
+// Platform.ios.js exposes OS as a plain property, but flip it through
+// defineProperty anyway — the recorded precedent (PhlixPhotoSaver.test.ts)
+// shows a bare assignment can be silently ignored once the module is
+// transpiled, and a leg that never changes platform proves nothing.
+function setPlatformOS(os: 'android' | 'ios'): void {
+  Object.defineProperty(Platform, 'OS', {
+    value: os,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+}
+
+afterAll(() => {
+  // Same narrowing the PhlixPhotoSaver.test.ts precedent uses: this suite
+  // only ever flips between the two mobile platforms.
+  setPlatformOS(realOS as 'android' | 'ios');
+});
 
 const IOS = path.join(__dirname, '..', '..', 'ios');
 const ENTITLEMENTS = path.join(
@@ -224,7 +251,13 @@ describe('platformPasskeyEntitledForHost — Apple coverage law, not the binding
   });
 });
 
-describe('webAuthnService.isSupported — hidden platform option for non-entitled servers (S-monce-003 leg 5)', () => {
+describe('webAuthnService.isSupported — hidden platform option for non-entitled servers, iOS only (S-monce-003 leg 5)', () => {
+  beforeAll(() => {
+    // Pin the platform, do not lean on the Jest default: leg 5 asserts the
+    // iOS arm of the law.
+    setPlatformOS('ios');
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -246,6 +279,38 @@ describe('webAuthnService.isSupported — hidden platform option for non-entitle
 
   it('passes the native answer through for an entitled subdomain', async () => {
     mockedApiBaseUrl.mockImplementation(() => 'https://api.phlix.app/api/v1');
+    mockedNative.isSupported.mockResolvedValue(false);
+    await expect(webAuthnService.isSupported()).resolves.toBe(false);
+    expect(mockedNative.isSupported).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('webAuthnService.isSupported — the entitlement arm never runs on Android (S-monce-003 leg 5b)', () => {
+  // r1 fix round (major): an Associated Domains entitlement is an Apple
+  // codesigning fact; Android has no `webcredentials:` concept to be entitled
+  // against (Credential Manager answers from its own capability probe). A
+  // platform-blind gate would strip working platform passkeys from every
+  // Android self-hosted server — the law the README scopes "On iOS".
+  beforeAll(() => {
+    setPlatformOS('android');
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('asks the native module for a self-hosted server and passes its YES through', async () => {
+    mockedApiBaseUrl.mockImplementation(() => 'https://home.lan.example/api/v1');
+    mockedNative.isSupported.mockResolvedValue(true);
+    await expect(webAuthnService.isSupported()).resolves.toBe(true);
+    // The Android bridge must reach the question at all: the entitlement list
+    // is consulted iOS-only, so a false here means the codesigning fact
+    // silently disabled a platform it does not govern.
+    expect(mockedNative.isSupported).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the native NO through too (the answer is the device\'s, not the list\'s)', async () => {
+    mockedApiBaseUrl.mockImplementation(() => 'https://home.lan.example/api/v1');
     mockedNative.isSupported.mockResolvedValue(false);
     await expect(webAuthnService.isSupported()).resolves.toBe(false);
     expect(mockedNative.isSupported).toHaveBeenCalledTimes(1);

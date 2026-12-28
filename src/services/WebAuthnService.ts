@@ -56,10 +56,14 @@
 // subdomain of it. `isSupported()` therefore answers the entitlement question
 // too — false for a connected server outside the coverage — so the platform
 // option is hidden for self-hosted rpIds and those users route to
-// security-key / browser (hybrid) passkeys. The iOS bridge enforces the same
-// list fail-closed (`rp_id_not_entitled`). One list, three mirrors: this
+// security-key / browser (hybrid) passkeys. That arm is iOS-only (r1 fix
+// round): an Associated Domains entitlement is an Apple codesigning fact with
+// no Android counterpart, so on Android the native Credential-Manager answer
+// passes through for every host. The iOS bridge enforces the same list
+// fail-closed (`rp_id_not_entitled`). One list, three mirrors: this
 // module, the entitlements file, and the Swift constant — pinned against each
 // other by the S-monce-003 gate test.
+import { Platform } from 'react-native';
 import { webAuthnManager } from '../api/WebAuthnManager';
 import { authManager } from '../api/AuthManager';
 import { getApiBaseUrl } from '../api/client';
@@ -242,10 +246,13 @@ function assertRpIdBound(rpId: unknown): string {
  * bare apex domains; the ride is computed by the helper, not spelled out.
  *
  * A connected server whose host is outside this list is NOT entitled, so
- * `isSupported()` answers false and the UI hides the platform option — those
- * users route to security-key / browser (hybrid) passkeys. The iOS bridge pairs
- * the hide with a fail-closed `rp_id_not_entitled` refusal for any ceremony
- * that reaches it anyway.
+ * `isSupported()` answers false ON iOS and the UI hides the platform option —
+ * those users route to security-key / browser (hybrid) passkeys. The iOS
+ * bridge pairs the hide with a fail-closed `rp_id_not_entitled` refusal for
+ * any ceremony that reaches it anyway. This is an Apple codesigning fact and
+ * governs iOS alone: Android has no `webcredentials:` concept to be entitled
+ * against (Credential Manager decides what to offer from its own capability
+ * probe), so the entitlement arm never runs there.
  *
  * MUST mirror the single `webcredentials:` entry in
  * ios/PhlixMobile/PhlixMobile.entitlements AND `entitledPlatformPasskeyDomain`
@@ -277,13 +284,19 @@ class WebAuthnService {
   /**
    * Whether platform passkeys are available on this device AND for this server.
    * Never throws — resolves false when the native module is absent, the
-   * platform reports no authenticator, OR (S-monce-003, owner law (b)) the
-   * connected server's host is outside the build's `webcredentials:`
-   * entitlement, in which case a platform ceremony could not run for it no
-   * matter what the device supports.
+   * platform reports no authenticator, OR (S-monce-003, owner law (b)) the app
+   * runs on iOS and the connected server's host is outside the build's
+   * `webcredentials:` entitlement, in which case a platform ceremony could not
+   * run for it no matter what the device supports. The entitlement arm is
+   * iOS-only by law: Associated Domains entitlements are an Apple codesigning
+   * fact, so on Android the native Credential-Manager answer passes through
+   * for every host, self-hosted included.
    */
   async isSupported(): Promise<boolean> {
-    if (!platformPasskeyEntitledForHost(hostOf(getApiBaseUrl()))) {
+    if (
+      Platform.OS === 'ios' &&
+      !platformPasskeyEntitledForHost(hostOf(getApiBaseUrl()))
+    ) {
       return false;
     }
     return PhlixWebAuthn.isSupported();
