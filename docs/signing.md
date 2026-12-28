@@ -297,19 +297,22 @@ keytool -genkey -v -storetype PKCS12 \
 
 ### Step-by-Step Manual Signing
 
-> **Read this first** (M-MOBILE-21, review mobile__devops MIN-4): the
-> committed release configuration **debug-signs** the build — the `release`
-> block in `android/app/build.gradle:119-141` sets
-> `signingConfig signingConfigs.debug`, so `assembleRelease` emits an
-> installable, debug-signed **`app-release.apk`**, never an
-> `app-release-unsigned.apk`. What the 'Upload Release APK artifact' step in
-> `.github/workflows/build-android.yml` uploads is precisely the debug-signed
-> `app-release.apk` — an unsigned artifact never exists here.
-> The walkthrough below
-> therefore only applies AFTER you remove (or replace with your own
-> `signingConfigs.release`) that committed `signingConfig` line — otherwise
-> there is no unsigned artifact to sign and the steps operate on a file that
-> never appears.<!-- S-mobile-once-47 -->
+> **Read this first** (M-MOBILE-21, review mobile__devops MIN-4; wiring state
+> moved by phlix-mobile-client__native::S-mnative-022): `buildTypes.release` in
+> `android/app/build.gradle` now signs through the **`KEYSTORE_*` availability
+> gate** described in *Stable-Sideload / Store Release Signing* below. With the
+> four variables unset — which is what this repo's CI has today, because no
+> workflow supplies a keystore secret — the release build **debug-signs**, so
+> `assembleRelease` emits an installable, debug-signed **`app-release.apk`**,
+> never an `app-release-unsigned.apk`. What the 'Upload Release APK artifact'
+> step in `.github/workflows/build-android.yml` uploads is precisely that
+> debug-signed `app-release.apk` — an unsigned artifact never exists there.
+> Set the four variables and the same command emits an APK already signed with
+> your release key. The manual align-then-`apksigner` walkthrough below
+> therefore applies only to an APK that arrives unsigned from somewhere else
+> (a re-sign of a third-party build); it is no longer the route to a store
+> artifact, and it never requires editing `build.gradle` — there is nothing to
+> remove, only env to set.<!-- S-mobile-once-47 --><!-- S-mnative-022 -->
 
 #### 1. Build the Release APK
 
@@ -318,10 +321,16 @@ cd android
 ./gradlew assembleRelease
 ```
 
-With the committed `signingConfig signingConfigs.debug` removed (see the read-this-first note), `assembleRelease` produces the unsigned APK at:
+An unsigned APK exists **only** when the release build type carries no signing
+config at all — a state this repo's Gradle cannot reach: unset `KEYSTORE_*`
+debug-signs the artifact, a fully-set contract release-signs it (see the
+read-this-first note). If an APK you obtained elsewhere lands here unsigned, it
+is at:
 `android/app/build/outputs/apk/release/app-release-unsigned.apk`
 
-(If you left the committed debug signing in place, you instead get a signed `app-release.apk` and there is nothing to sign below.)
+(If Gradle signed the build — debug-signed or release-signed — you get a signed
+`app-release.apk` and there is nothing to sign below; verify the identity you
+actually got with `apksigner verify --print-certs`.)
 
 > **Why align FIRST, and why `apksigner` (mobile-once-035)**: the order of
 > these steps is load-bearing. `zipalign` shifts entry offsets inside the
@@ -380,26 +389,21 @@ publishing.
 
 If you need an AAB instead of an APK:
 
-1. Add signing config to `android/app/build.gradle`:
+1. Point Gradle at your keystore through the env contract — **do not add a
+   `signingConfigs.release` block with a literal path and passwords** (the
+   shape this document used to recommend here; it puts a secret in the tree,
+   which *Plaintext secrets stay out of the working tree* below forbids). The
+   wiring already exists in `android/app/build.gradle`; see step 3 of
+   *Stable-Sideload / Store Release Signing* for the four variables and the
+   fail-loud gate that reads them:
 
-```groovy
-android {
-    ...
-    signingConfigs {
-        release {
-            storeFile file("/path/to/my-release-keystore.jks")
-            storePassword "<keystore-password>"
-            keyAlias "phlix-signing-key"
-            keyPassword "<key-password>"
-        }
-    }
-    buildTypes {
-        release {
-            signingConfig signingConfigs.release
-            ...
-        }
-    }
-}
+```bash
+# Any absolute path OUTSIDE the checkout — $RUNNER_TEMP is the CI form; on a
+# local machine use a directory that git can never see (docs below).
+export KEYSTORE_FILE="$HOME/secrets/app-signing.p12"
+export KEYSTORE_PASSWORD='<keystore-password>'
+export KEYSTORE_ALIAS='phlix-signing-key'
+export KEYSTORE_KEY_PASSWORD='<keystore-password>'    # PKCS12: same value
 ```
 
 2. Build the AAB:
@@ -412,19 +416,21 @@ The signed AAB is output to: `android/app/build/outputs/bundle/release/app-relea
 
 ### Stable-Sideload / Store Release Signing — `KEYSTORE_*` env-driven recipe
 
-**Honest state of the committed build (phlix-mobile-once-022):** the
-`release` block in `android/app/build.gradle:119-141` signs with
-`signingConfigs.debug` — there is **no release-signing machinery in this
-repo's Gradle or CI today** (no workflow reads a keystore secret, no tag
-trigger exists). That is deliberate for the debug-signed sideload artifact
-(an unsigned APK cannot be installed at all), but the runner's debug
-keystore is **per-machine**: consecutive rolling-`latest` APKs built on
-different runners carry different signatures, so sideload upgraders must
-uninstall + reinstall between builds. The cure for both the sideload churn
-and any Play Store build is ONE durable keystore wired through a
-`KEYSTORE_*` environment contract, documented here and (this is the honest
-part) **not yet present in `build.gradle`** — wiring it is a follow-up
-lane, and until then every build you produce is debug-signed.
+**Honest state of the committed build (phlix-mobile-once-022; wiring landed by
+phlix-mobile-client__native::S-mnative-022):** `buildTypes.release` in
+`android/app/build.gradle` reads the `KEYSTORE_*` environment contract described
+below and swaps identity on it — all four values present (and a keystore that
+exists at an absolute path) means a real release signature, none present means
+the committed `signingConfigs.debug`. What is **still** absent is the secret,
+not the machinery: this repo's CI supplies no keystore and no workflow triggers
+on version tags, so every artifact Actions publishes today is the debug-signed
+sideload APK. That is deliberate for the sideload artifact (an unsigned APK
+cannot be installed at all), but the runner's debug keystore is
+**per-machine**: consecutive rolling-`latest` APKs built on different runners
+carry different signatures, so sideload upgraders must uninstall + reinstall
+between builds. The cure for both the sideload churn and any Play Store build is
+ONE durable keystore fed into the gate that now exists — provisioning it is an
+owner action, and until it lands every build you produce is debug-signed.
 
 1. Store these as **GitHub Actions secrets** (the `KEYSTORE_*` names are
    the environment contract Gradle reads):
@@ -454,47 +460,78 @@ lane, and until then every build you produce is debug-signed.
   run: cd android && ./gradlew bundleRelease
 ```
 
-3. Wire the env contract into `android/app/build.gradle` (`signingConfigs`
-   plus a release-type swap). Fail-loud on a PARTIAL set — a half-wired
-   keystore must not silently fall back to debug signing and publish a
-   "release" artifact with the wrong identity:
+3. **Already wired — nothing to add to `android/app/build.gradle`.** The gate
+   lives at the top of that file (S-mnative-022) and is evaluated at
+   *configure* time, alongside the versionCode identity guard, so a hand-run
+   `./gradlew` cannot bypass it. Its shape, in the file's own words:
 
 ```groovy
+// ONE evaluation, three consumers — signingConfigs.release,
+// buildTypes.release, and the lint gate — so they can never disagree
+// about the identity of this build.
+def phlixKeystoreEnv = [ /* the four KEYSTORE_* names via System.getenv */ ]
+def phlixKeystorePresent = /* the entries whose value is non-empty */
+def phlixReleaseSigningReady = phlixKeystorePresent.size() == 4
+
+if (phlixKeystorePresent.size() > 0 && phlixKeystorePresent.size() < 4) {
+    throw new GradleException('KEYSTORE_* signing env is partially set — …')
+}
+
 signingConfigs {
     release {
-        def ksFile = System.getenv('KEYSTORE_FILE')
-        def ksPass = System.getenv('KEYSTORE_PASSWORD')
-        def ksAlias = System.getenv('KEYSTORE_ALIAS')
-        def keyPass = System.getenv('KEYSTORE_KEY_PASSWORD')
-        def present = [ksFile, ksPass, ksAlias, keyPass].count { it }
-        if (present == 1 || present == 2 || present == 3) {
-            throw new GradleException(
-                'KEYSTORE_* signing env is partially set — provide all four ' +
-                '(FILE/PASSWORD/ALIAS/KEY_PASSWORD) or none (debug-signed sideload)')
-        }
-        if (present == 4) {
-            storeFile file(ksFile)          // absolute path from the CI step
-            storePassword ksPass
-            keyAlias ksAlias
-            keyPassword keyPass
-        }
+        if (phlixReleaseSigningReady) { /* storeFile / storePassword / keyAlias / keyPassword */ }
     }
 }
 buildTypes {
     release {
-        // All four KEYSTORE_* vars set -> stable release identity;
-        // none set -> the committed debug sign (rolling sideload artifact).
-        signingConfig System.getenv('KEYSTORE_FILE')
-            ? signingConfigs.release
-            : signingConfigs.debug
-        ...
+        signingConfig phlixReleaseSigningReady ? signingConfigs.release : signingConfigs.debug
     }
 }
+lint {
+    checkReleaseBuilds phlixReleaseSigningReady   // re-armed under the same gate
+}
 ```
+
+   Three properties worth knowing before you set the variables:
+
+   - **Fail-loud on a PARTIAL set.** 1–3 of the four values abort configuration
+     naming which are present and which are missing. A half-wired keystore must
+     not silently fall back to debug signing and publish a "release" artifact
+     under the wrong identity — the signing key IS the sideload upgrade
+     identity.
+   - **Empty counts as absent, not as partial.** An unprovisioned GitHub
+     Actions secret arrives in `env` as an empty string, so a workflow that
+     maps all four keys before the owner has filled them in still lands on the
+     debug arm instead of breaking the build.
+   - **`signingReport` is idempotent.** With no secrets set, the
+     `signingConfigs.release` block declares nothing, Gradle writes nothing and
+     throws nothing: `./gradlew signingReport` answers with the debug identity,
+     the same answer on the second run as on the tenth. Only a partial set, a
+     relative `KEYSTORE_FILE`, or a fully-set contract naming a file that is not
+     on disk aborts configuration — the latter two are precisely the "secret is
+     absent" cases that would otherwise surface as a half-signed or unbuildable
+     artifact deep inside packaging.
 
 `KEYSTORE_FILE` must carry an **absolute** path (a relative name
 re-anchors against the module directory inside the checkout); never
 hardcode a password in the Gradle file itself.
+
+> **Sideload cutover: the first real-signed build replaces, it does not update**
+> (phlix-mobile-client__native::S-mnative-022). Every `latest` APK shipped so far
+> was signed by whatever per-runner debug keystore built it, so a device holding
+> one of them refuses the first build signed with the durable release key
+> (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, signature mismatch) — Android matches
+> upgrades on the signing identity, not on the version stamp. This is a **one-time**
+> cost, and it is smaller than the churn it ends: today the same refusal fires on
+> *every* upgrade that happens to land on a different runner, whereas after the
+> cutover one uninstall + reinstall per device moves it onto the key that never
+> changes again. Plan the announcement around it — the release notes for the first
+> real-signed build must tell sideload users to uninstall the old build before
+> installing (the workflow's `latest` notes already carry that instruction for the
+> debug-to-debug case; the same wording serves this one). Two rules keep the
+> identity durable from then on: the keystore is backed up as a production secret
+> (the note below), and the key is never rotated in place — a new key is a new
+> cutover with the same uninstall cost.
 
 > **Plaintext secrets stay out of the working tree (phlix-mobile-once-024)**: an earlier revision of this recipe wrote `app-signing.jks` and `keystore.properties` into the repo root (the step's default working directory), leaving **both signing passwords in plaintext inside the checked-out tree** — where build globs, path-keyed caches, and `actions/upload-artifact` scans can sweep them into logs or published artifacts. `$RUNNER_TEMP` is job-scoped, sits outside the checkout, and is deleted by the runner when the job ends, so confining the keystore there caps the secrets' lifetime at the build itself. The env contract above carries the two passwords as process environment, never as files in the tree. As belt-and-braces for hand-run drift, `.gitignore` carries a `keystore.properties` entry — `git check-ignore keystore.properties` confirms the path — so even a file dropped into the tree by an ad-hoc local run can never be staged.<!-- S-mobile-once-29 -->
 
@@ -506,10 +543,17 @@ A Play Store build (a real keystore + a shrunk, optimized AAB) remains its
 own bring-up lane — this document is that lane's runbook, and the honest
 state after this section is:
 
-- **Signing machinery: still NOT in the repo.** No `KEYSTORE_*` read exists
-  in `android/app/build.gradle` and no workflow triggers on version tags.
-  The recipe above stays the plan, not the status quo; every artifact CI
-  publishes is debug-signed and unminified.
+- **Signing machinery: IN the repo; the secret is not.** `android/app/build.gradle`
+  reads the four `KEYSTORE_*` variables and gates on them (S-mnative-022), so a
+  store build is now an owner provisioning action plus the CI step above — not a
+  Gradle edit. No workflow supplies those variables and no workflow triggers on
+  version tags yet, so every artifact CI publishes today is still debug-signed
+  and unminified. `checkReleaseBuilds` rides the same gate: it stays `false`
+  while the build debug-signs (the sideload lane must not die on the
+  `ReleaseLifecycle` finding it exists to allow) and flips `true` the moment a
+  real keystore is wired, which re-arms `lintVitalRelease` on the store path.
+  The `ReleaseLifecycle` suppression stays disabled-by-id either way — one
+  targeted suppression, not a gag order (review M-MOBILE-22).
 - **Shrinking: property-gated and CI-exercised.** `android/app/build.gradle`
   derives `phlixEnableMinify` from `-PenableMinify`; default builds keep
   `minifyEnabled false`, so the rolling sideload artifact is unchanged. The

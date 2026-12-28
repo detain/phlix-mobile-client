@@ -116,6 +116,77 @@ react {
 // (android/gradle.properties) something to actually govern.
 def phlixEnableMinify = project.hasProperty('enableMinify')
 
+// ── RELEASE-SIGNING AVAILABILITY GATE (reviews mobile-native-024 /
+// phlix-mobile-client__native::S-mnative-022) ──────────────────────────────
+// The `KEYSTORE_*` environment contract that docs/signing.md had only ever
+// documented is READ HERE from now on, so a store build (or a sideload lane
+// with a durable identity) is an env change rather than an edit to this file.
+// ONE evaluation, three consumers — the `signingConfigs.release` block, the
+// `buildTypes.release` swap and the `lint` gate — so they can never disagree
+// about whether this build carries a real release identity:
+//
+//   all four set, file on disk  -> release-signed: the stable sideload
+//                                 identity and the store AAB.
+//   none set (or any set to "") -> the committed debug sign: exactly the
+//                                 rolling-`latest` sideload artifact it has
+//                                 always been. An unprovisioned GitHub
+//                                 Actions secret arrives as an EMPTY string,
+//                                 so a workflow that maps secrets it does
+//                                 not have still lands here, not on a broken
+//                                 build.
+//   1..3 set                    -> FAIL LOUD. A half-wired keystore must not
+//                                 silently fall back to debug signing and
+//                                 publish a "release" artifact under the
+//                                 wrong identity — the signing key IS the
+//                                 sideload upgrade identity (docs/signing.md).
+//
+// Configure-time, like the versionCode identity guard above, and for the same
+// reason: a hand-run `./gradlew` must not bypass the gate. It stays SAFE AND
+// IDEMPOTENT to evaluate — `./gradlew signingReport` on a machine with no
+// secrets reads the environment, writes nothing, throws nothing and answers
+// the same question every run, because "present == 0" is the normal local
+// state. Only a partial set, a relative KEYSTORE_FILE, or a fully-set
+// contract naming a file that isn't there abort configuration; the last two
+// are the "secret is absent" cases that would otherwise surface as a
+// half-signed or unbuildable artifact deep inside packaging.
+def phlixKeystoreEnv = [
+    KEYSTORE_FILE       : System.getenv('KEYSTORE_FILE'),
+    KEYSTORE_PASSWORD   : System.getenv('KEYSTORE_PASSWORD'),
+    KEYSTORE_ALIAS      : System.getenv('KEYSTORE_ALIAS'),
+    KEYSTORE_KEY_PASSWORD: System.getenv('KEYSTORE_KEY_PASSWORD'),
+]
+def phlixKeystorePresent = phlixKeystoreEnv.findAll { name, value -> value }.keySet().toList()
+def phlixKeystoreMissing = phlixKeystoreEnv.findAll { name, value -> !value }.keySet().toList()
+def phlixReleaseSigningReady = phlixKeystorePresent.size() == 4
+
+if (phlixKeystorePresent.size() > 0 && phlixKeystorePresent.size() < 4) {
+    throw new GradleException('KEYSTORE_* signing env is partially set (' +
+                              "${phlixKeystorePresent.join(', ')} present; ${phlixKeystoreMissing.join(', ')} " +
+                              'missing) — provide all four (KEYSTORE_FILE/KEYSTORE_PASSWORD/KEYSTORE_ALIAS/' +
+                              'KEYSTORE_KEY_PASSWORD) or none for the debug-signed sideload artifact. A ' +
+                              'half-wired keystore must not fall back to debug signing: it would publish a ' +
+                              '"release" build under the wrong identity (docs/signing.md).')
+}
+
+if (phlixReleaseSigningReady) {
+    def phlixKeystorePath = phlixKeystoreEnv.KEYSTORE_FILE.toString()
+    def phlixKeystoreFile = new File(phlixKeystorePath)
+    // The absolute-path rule from docs/signing.md: a relative name re-anchors
+    // against android/app/, so CI's decoded $RUNNER_TEMP keystore and Gradle's
+    // file would be two different paths — and the build would read (or fail to
+    // read) the wrong one.
+    if (!phlixKeystoreFile.isAbsolute()) {
+        throw new GradleException("KEYSTORE_FILE must carry an absolute path, got \"${phlixKeystorePath}\" " +
+                                  '— a relative name re-anchors against android/app/ and resolves to a ' +
+                                  'different file than the keystore the CI step decoded (docs/signing.md).')
+    }
+    if (!phlixKeystoreFile.exists()) {
+        throw new GradleException("KEYSTORE_* is fully set but the keystore file \"${phlixKeystorePath}\" does " +
+                                  'not exist — the CI "Create Keystore" step must decode it under ' +
+                                  '$RUNNER_TEMP before Gradle runs (docs/signing.md).')
+    }
+}
+
 android {
     namespace 'com.phlixmobile'
     ndkVersion rootProject.ext.ndkVersion
@@ -140,6 +211,32 @@ android {
         debug {
             // Debug signing config for development
         }
+        // Populated ONLY when the KEYSTORE_* availability gate above sees all
+        // four values (and a keystore file that exists at an absolute path).
+        // Declaring the block unconditionally and leaving it half-filled is
+        // how a missing secret turns into `Keystore was tampered with, or
+        // password was incorrect` at packaging time; reading the env once up
+        // top means this block, the `buildTypes.release` swap and the `lint`
+        // gate below can never disagree about the identity of this build.
+        //
+        // Idempotence of `./gradlew signingReport`: with no secrets set, this
+        // block declares nothing, Gradle writes nothing, throws nothing, and
+        // the report answers with the debug identity — the same answer on the
+        // second and tenth run, because "present == 0" is the normal local
+        // and CI state, not an error. Only a PARTIAL set fails loud.
+        release {
+            if (phlixReleaseSigningReady) {
+                storeFile file(phlixKeystoreEnv.KEYSTORE_FILE.toString())
+                storePassword phlixKeystoreEnv.KEYSTORE_PASSWORD.toString()
+                keyAlias phlixKeystoreEnv.KEYSTORE_ALIAS.toString()
+                // A PKCS12 keystore protects the private key with the keystore
+                // password, so KEYSTORE_KEY_PASSWORD normally carries the same
+                // value (docs/signing.md). It keeps its own contract slot
+                // because a JKS keystore with a distinct key password is a real
+                // shape, and the gate refuses to run on three of the four.
+                keyPassword phlixKeystoreEnv.KEYSTORE_KEY_PASSWORD.toString()
+            }
+        }
     }
 
     buildTypes {
@@ -149,18 +246,27 @@ android {
             minifyEnabled false
         }
         release {
-            // Sign release builds with the debug key so `assembleRelease` emits an
-            // INSTALLABLE app-release.apk (an unsigned APK can't be sideloaded). This
-            // is the rolling-`latest` sideload artifact. A Play Store build must swap
-            // in a real release keystore — NOTE there is NO release-signing machinery
-            // in this repo's CI today: no workflow triggers on version tags and no
-            // keystore secret is read anywhere, so a store build is a manual setup
-            // (create keystore, wire secrets, add the tag trigger, produce an AAB —
-            // docs/signing.md), not a value to paste. Runner debug keystores are
-            // per-machine, so consecutive `latest` APKs may require uninstall +
-            // reinstall between builds (signature mismatch). See also README
-            // "Deployment" — the published story and this comment must stay true.
-            signingConfig signingConfigs.debug
+            // THE SWAP (reviews mobile-native-024 / S-mnative-022): the
+            // KEYSTORE_* availability gate up top decides the identity of this
+            // build. All four values present -> the real release keystore, which
+            // is both the durable sideload identity and the Play Store key. None
+            // present -> sign release builds with the debug key so
+            // `assembleRelease` emits an INSTALLABLE app-release.apk (an unsigned
+            // APK can't be sideloaded at all). That is the rolling-`latest`
+            // artifact: this repo's CI today still publishes it debug-signed,
+            // because NO release-signing machinery is wired in the workflows —
+            // no workflow triggers on version tags and no workflow supplies a
+            // keystore secret, so the four vars are simply unset there and the
+            // gate falls to this debug arm. The gate is the lane's half; the
+            // secret itself is an owner action (docs/signing.md), and until it
+            // lands a store build stays the manual bring-up it has always been.
+            // Runner debug keystores are per-machine, so consecutive debug-signed
+            // `latest` APKs may require uninstall + reinstall between builds
+            // (signature mismatch) — the first build signed with the durable key
+            // conflicts with every one of them the same way, once, see the
+            // cutover note in docs/signing.md. See also README "Deployment" —
+            // the published story and this comment must stay true.
+            signingConfig phlixReleaseSigningReady ? signingConfigs.release : signingConfigs.debug
             // Shrinking is property-gated (phlix-mobile-once-025): the default
             // build is the unminified sideload artifact, while `-PenableMinify`
             // (the CI probe leg, and the store recipe in docs/signing.md) runs
@@ -175,16 +281,26 @@ android {
 
     lint {
         // ONE targeted suppression, not a gag order (review M-MOBILE-22).
-        // 'ReleaseLifecycle' fires because the release variant deliberately
-        // signs with the DEBUG key for the rolling-`latest` sideload artifact
-        // (see buildTypes.release above) — that is by design, so that single
-        // check is disabled by id.
+        // 'ReleaseLifecycle' fires because the release variant signs with the
+        // DEBUG key whenever the KEYSTORE_* gate above is unprovisioned — which
+        // is every build this repo's CI publishes today (see buildTypes.release).
+        // That fallback arm is by design, so that single check is disabled by id.
+        // It costs nothing on the release-signed arm, where the check has
+        // nothing to complain about.
         disable 'ReleaseLifecycle'
         // Same debug-key hedge: keep lintVitalRelease off the assembleRelease
         // path or the sideload build would die on the disabled-by-id finding.
         // The -PenableMinify probe leg (phlix-mobile-once-025) exercises the
         // same assembleRelease path, so this suppression serves it too.
-        checkReleaseBuilds false
+        //
+        // Now gated on the SAME availability check as the signing swap (S-mnative-022)
+        // rather than hardcoded off: with a real keystore wired there is no
+        // debug-key hedge left to protect, so lintVitalRelease runs and a store
+        // build gets the release-lint pass it needs. With no keystore the value
+        // stays false and the sideload artifact is untouched — one gate, one
+        // truth, so this can never claim a release identity the swap above did
+        // not actually sign with.
+        checkReleaseBuilds phlixReleaseSigningReady
         // The old blanket `abortOnError false` is GONE: it silenced every
         // other lint finding too. CI runs assembleDebug/assembleRelease only
         // (no lint task), so removal changes no CI behavior; anyone running
