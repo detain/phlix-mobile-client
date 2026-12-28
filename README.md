@@ -804,6 +804,16 @@ is an open owner decision and is not decided here.
 
 ### Push posture (deliberate skip)
 
+> **Ruling stamp (S-monce-024).** The owner ruled on the push-infra decision
+> on 2026-12-27: **GO** — "bulk go per launcher recommendation (build-out
+> preference)", recorded 2026-12-28 in the review queue's RULINGS.tsv against
+> `phlix-mobile-client__once::S-monce-024`. The ruling funds the *direction*;
+> it does not provision the *infrastructure*. As of this stamp no FCM project
+> key, APNs signing certificate, or server-side sender exists, so the skip
+> described below still stands in code. The client-side landing pad a real
+> push needs is already landed: notifee press-routing (S-mnative-024) and the
+> `new_content` channel wiring described below (S-mobile-once-56).
+
 **There are no push notifications in this app, on purpose.** No Firebase
 Cloud Messaging (FCM) or Apple Push Notification service (APNs) registration
 exists in the client or the server today, and adding one is NOT in scope for

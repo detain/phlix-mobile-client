@@ -53,6 +53,13 @@ src/
 
 ### Push notifications posture (deliberate skip)
 
+> **Ruling stamp (S-monce-024).** Owner ruled **GO** on the push-infra
+> decision on 2026-12-27 (bulk go per launcher recommendation, recorded
+> 2026-12-28 in RULINGS.tsv against `phlix-mobile-client__once::S-monce-024`).
+> The ruling funds the direction, not the infrastructure: no FCM key, APNs
+> cert, or server sender exists as of this stamp, so the skip below still
+> stands in code.
+
 The client carries **no push transport** — no FCM/APNs registration, no
 device-token store, no server sender — and full push is intentionally out of
 scope until the owner provisions the notification infrastructure (project
