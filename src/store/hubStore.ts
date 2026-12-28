@@ -79,6 +79,34 @@ interface HubState {
 const HUB_STORAGE_KEY = 'phlix_hub_session';
 
 /**
+ * S-mdata-004 (finding phlix-mobile-data-010): the persisted count of
+ * deferred hub-vault-migration failures. M-MOBILE-12 (4) left the plaintext
+ * blob resident for an unbounded "the next read will finish the move" — but
+ * a device whose keychain is permanently broken never finishes it, and
+ * CLAUDE.md's "Auth JWTs never live in AsyncStorage" was silently dead from
+ * the first failure on. The deferral is now BUDGETED: every failure bumps
+ * this counter (persisted, so the budget spans boots — the second boot
+ * still seeing the migration pending is failure #2 and therefore the last
+ * one), with an in-process backstop for the device where even the counter
+ * write fails. Non-secret operational metadata, so AsyncStorage
+ * is its correct home (the vault is often the thing that is failing).
+ */
+const HUB_MIGRATION_FAILURE_KEY = 'phlix_hub_migration_failures';
+
+/** Counted deferrals a plaintext hub pair may survive. */
+const MIGRATION_FAILURE_BUDGET = 2;
+
+/**
+ * S-mdata-004: the in-process leg of the budget. The persisted counter is
+ * what makes the second BOOT count (the acceptance case: a keychain that
+ * stays broken across a restart); this is the backstop for the device where
+ * the counter write itself is what fails — an uncountable retry must not
+ * become indefinite custody either, so the same budget is charged against
+ * the process. Reset with the hydration memo by the test seam.
+ */
+let migrationDeferralsThisProcess = 0;
+
+/**
  * Hydration idempotency memo (MW-099). loadPersistedState now runs at app
  * bootstrap (App.tsx) AND still as a belt on Settings-screen mount; the
  * restore — blob read, roster fetch, identity switch, migration sweep — must
@@ -88,18 +116,24 @@ const HUB_STORAGE_KEY = 'phlix_hub_session';
  *
  * A restore that ends in the swallowed-error branch RE-ARMS the memo: the
  * vault-deferral law (M-MOBILE-12 case 4) demands the next read complete the
- * migration, and the error branch is exactly that deferral. A clean restore
- * — including a "nothing to restore" one — is final for the process.
+ * migration, and the error branch is exactly that deferral. S-mdata-004
+ * budgets the retry: each deferral is counted on disk, and the Nth one (or
+ * an uncountable one) ABANDONS the migration — sanitized rewrite, vault
+ * sweep, forced re-auth — instead of re-arming. A clean restore — including
+ * a "nothing to restore" one — is final for the process.
  */
 let hubHydration: Promise<void> | null = null;
 
 /**
  * Test seam (precedent: wsEndpoint's __resetRelayTokenProvidersForTests):
  * the memo is process-lifetime by design, so a battery that drives cold-boot
- * hydration repeatedly must be able to re-arm it between cases.
+ * hydration repeatedly must be able to re-arm it between cases. The
+ * S-mdata-004 in-process budget leg is process-lifetime for the same reason
+ * and rides the same seam.
  */
 export function __resetHubHydrationForTests(): void {
   hubHydration = null;
+  migrationDeferralsThisProcess = 0;
 }
 
 /**
@@ -131,6 +165,98 @@ function buildSanitizedHubBlob(
     activeServerId,
     connectionMode,
   });
+}
+
+/**
+ * S-mdata-004 (finding phlix-mobile-data-010): the visible disclosure the
+ * store carries when the migration budget is spent and the hub pair is
+ * discarded. It rides the S-mdata-039 hydration slot (`lastHydrationError`),
+ * the sanctioned cold-boot banner channel: the store itself stays
+ * signed-out, so the demand to re-authenticate is both honest and seen.
+ */
+const HUB_MIGRATION_ABANDONED_COPY =
+  'Your hub sign-in could not be moved into secure storage, so it was discarded. Please sign in to your Hub again.';
+
+/**
+ * S-mdata-004: count one deferred-migration failure. Returns TRUE when the
+ * retry budget is spent — the Nth counted failure on disk (the persisted
+ * leg spans reboots, so the second boot still seeing the migration pending
+ * is failure #2 and the last one) or the Nth in-process failure when the
+ * counter itself cannot be recorded.
+ */
+async function countMigrationDeferral(): Promise<boolean> {
+  migrationDeferralsThisProcess += 1;
+  let persistedBudgetSpent = false;
+  try {
+    const raw = await AsyncStorage.getItem(HUB_MIGRATION_FAILURE_KEY);
+    // A foreign value under this key is not a count: start the episode at
+    // this failure rather than trusting tamperable plaintext arithmetic.
+    const prior = raw !== null && /^[0-9]+$/.test(raw) ? parseInt(raw, 10) : 0;
+    const failures = prior + 1;
+    await AsyncStorage.setItem(HUB_MIGRATION_FAILURE_KEY, String(failures));
+    persistedBudgetSpent = failures >= MIGRATION_FAILURE_BUDGET;
+  } catch {
+    // The counter is unwritable — the persisted budget cannot be trusted
+    // this boot, so only the in-process leg above carries it.
+  }
+  return persistedBudgetSpent || migrationDeferralsThisProcess >= MIGRATION_FAILURE_BUDGET;
+}
+
+/**
+ * S-mdata-004: retire the failure count once a migration episode ends —
+ * completed (the next deferral gets a fresh budget) or abandoned (the
+ * custody it counted is gone). Best-effort: a stale counter only shortens
+ * the NEXT episode's budget, which is the safe direction.
+ */
+async function clearMigrationDeferral(): Promise<void> {
+  migrationDeferralsThisProcess = 0;
+  try {
+    await AsyncStorage.removeItem(HUB_MIGRATION_FAILURE_KEY);
+  } catch {
+    // Nothing to do about a storage layer that cannot erase; the next
+    // deferral re-runs the same verdict against whatever count survived.
+  }
+}
+
+/**
+ * S-mdata-004: the budget is spent — end plaintext custody of the hub pair
+ * NOW. The sanitized rewrite is the primary arm (buildSanitizedHubBlob
+ * carries no token field by construction, and the non-secret envelope
+ * metadata rides along — a custody cut, not a data purge); when the very
+ * write being retried is what keeps failing, the blob is REMOVED instead.
+ * Blob FIRST, vault SECOND: this is custody destruction, and leaving a
+ * plaintext corpse to attest a wiped vault would let the next boot
+ * re-migrate the pair it was supposed to destroy — an orphaned vault pair
+ * without its marker is the crash-residue shape S-data-11 already sweeps.
+ * Every leg is individually fail-soft: the in-memory law — this session is
+ * never hydrated — holds even when the disk cannot be made to agree this
+ * instant.
+ */
+async function abandonVaultMigration(
+  hubUrl: string,
+  session: { expiresAt: number; userId: string; displayName?: string },
+  activeServerId: string | null,
+  connectionMode: ConnectionMode
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      HUB_STORAGE_KEY,
+      buildSanitizedHubBlob(hubUrl, session, activeServerId, connectionMode)
+    );
+  } catch {
+    try {
+      await AsyncStorage.removeItem(HUB_STORAGE_KEY);
+    } catch {
+      // Fully dead storage: the caller still refuses to hydrate, and the
+      // next boot reaches this same verdict through the same budget.
+    }
+  }
+  try {
+    await secureStorage.clearHubTokens();
+  } catch {
+    // Vault already empty or unwritable — the re-auth demand stands.
+  }
+  await clearMigrationDeferral();
 }
 
 /**
@@ -252,6 +378,46 @@ export const useHubStore = create<HubState>((set, get) => {
     }
     commit();
     return { ok: true };
+  };
+
+  /**
+   * S-mdata-004 (finding phlix-mobile-data-010): the migration budget is
+   * spent — end plaintext custody NOW, on disk AND in memory. The disk legs
+   * are the module-level `abandonVaultMigration` (sanitized rewrite, vault
+   * sweep, counter retirement); the memory legs here mirror `signOutOfHub`'s
+   * teardown minus its disk and wire halves: the relay-identity cache is
+   * evicted first, the M-MOBILE-18 switch law runs for the identity move to
+   * "none" (cold boot: no move, no bump, no stampede), and the store lands
+   * signed-out carrying the disclosure in the S-mdata-039 hydration slot.
+   * The memory discharge is what makes "forces hub re-auth" true in THIS
+   * process: loadPersistedState runs at bootstrap AND as the Settings-mount
+   * belt, so the boot that spends the budget can be the second read of a
+   * process whose first read already hydrated the plaintext pair — leaving
+   * that session standing would serve credentials whose vault copy was just
+   * destroyed and whose refresh leg can never succeed again.
+   */
+  const discardPlaintextCustody = async (
+    hubUrl: string,
+    session: { expiresAt: number; userId: string; displayName?: string },
+    activeServerId: string | null,
+    connectionMode: ConnectionMode
+  ): Promise<void> => {
+    await abandonVaultMigration(hubUrl, session, activeServerId, connectionMode);
+    setHubRelayIdentity(null);
+    const nextGeneration = switchServerIdentity(null);
+    const patch: Partial<HubState> = {
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      effectiveServerUrl: '',
+      error: null,
+      lastHydrationError: HUB_MIGRATION_ABANDONED_COPY,
+    };
+    if (nextGeneration !== null) {
+      patch.serverGeneration = nextGeneration;
+    }
+    set(patch);
   };
 
   return {
@@ -682,7 +848,27 @@ export const useHubStore = create<HubState>((set, get) => {
                   HUB_STORAGE_KEY,
                   buildSanitizedHubBlob(hubUrl, blobIdentity, activeServerId, connectionMode)
                 );
+                // S-mdata-004: the move completed — the next episode gets a
+                // fresh budget.
+                await clearMigrationDeferral();
               } catch {
+                // S-mdata-004 (finding phlix-mobile-data-010): the retry is
+                // now BUDGETED. M-MOBILE-12 (4) left the plaintext pair
+                // resident for an unbounded "next read will finish it" — a
+                // permanently broken keychain never finishes it, and the
+                // "Auth JWTs never live in AsyncStorage" rule was silently
+                // dead from failure #1 on. The first failures keep the
+                // honest degradation (plaintext stays, session stays usable,
+                // memo re-arms); the Nth ends the custody instead.
+                if (await countMigrationDeferral()) {
+                  await discardPlaintextCustody(
+                    hubUrl,
+                    blobIdentity,
+                    activeServerId,
+                    connectionMode
+                  );
+                  return;
+                }
                 // Vault write failed — plaintext copy stays for retry.
                 deferred = true;
               }
@@ -702,7 +888,24 @@ export const useHubStore = create<HubState>((set, get) => {
                 HUB_STORAGE_KEY,
                 buildSanitizedHubBlob(hubUrl, blobIdentity, activeServerId, connectionMode)
               );
+              // S-mdata-004: the residue is swept and the move is complete —
+              // the next episode gets a fresh budget.
+              await clearMigrationDeferral();
             } catch {
+              // S-mdata-004: the sweep retry is budgeted exactly like the
+              // migration leg above — the residue blob is the same
+              // plaintext custody. The first failure keeps the M-MOBILE-20
+              // fail-soft law (hydrate from the vault, next load retries);
+              // the Nth ends the custody.
+              if (await countMigrationDeferral()) {
+                await discardPlaintextCustody(
+                  hubUrl,
+                  blobIdentity,
+                  activeServerId,
+                  connectionMode
+                );
+                return;
+              }
               // Next load retries the sweep; the vault holds the pair.
               deferred = true;
             }

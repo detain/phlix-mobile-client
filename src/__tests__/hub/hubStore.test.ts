@@ -1299,8 +1299,14 @@ describe('hubStore', () => {
       // …and the row survives untouched — no sanitize rewrite, no sweep of a
       // recoverable session. Deleting the try/catch in loadPersistedState so
       // the throw falls through to the unsalvageable sweep reddens this pair
-      // (silent token-loss loop).
-      expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+      // (silent token-loss loop). S-mdata-004: the census is scoped to the
+      // blob key — the budgeted retry also spends one counter write, which
+      // is custody bookkeeping, not a rewrite of the row.
+      expect(
+        (AsyncStorage.setItem as jest.Mock).mock.calls.filter(
+          ([key]) => key === BLOB_KEY
+        )
+      ).toHaveLength(0);
       expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
 
       // Platform recovers: the next read completes what this one deferred.
@@ -1316,6 +1322,316 @@ describe('hubStore', () => {
       const sanitized = calls[calls.length - 1][1] as string;
       expect(sanitized).not.toContain(mockSession.accessToken);
       expect(sanitized).not.toContain(mockSession.refreshToken);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // S-mdata-004 (finding phlix-mobile-data-010): the retry BUDGET. M-MOBILE-12
+  // (4) and M-MOBILE-20 both end in the same posture — the plaintext blob
+  // stays resident and "the next read finishes the move" — with no ceiling
+  // anywhere. A device whose keychain is permanently broken never finishes
+  // it: the hub JWTs sat in AsyncStorage indefinitely and CLAUDE.md's
+  // "Auth JWTs never live in AsyncStorage" was silently dead from failure #1
+  // on. The deferral is now counted on disk (so the budget spans boots) with
+  // an in-process backstop for a dead storage layer; the Nth failure
+  // ABANDONS the migration: sanitized rewrite (or removal when the write
+  // path itself is dead), vault sweep, memory discharged, and the visible
+  // disclosure rides the S-mdata-039 hydration slot.
+  // ---------------------------------------------------------------------------
+  describe('vault-migration retry budget (S-mdata-004 / data-010)', () => {
+    const keychainMock = jest.requireMock('react-native-keychain') as {
+      __resetKeychainMock: () => void;
+      setGenericPassword: jest.Mock;
+    };
+    const HUB_ACCESS_SERVICE = 'com.phlix.mobile.hub.access';
+    const BLOB_KEY = 'phlix_hub_session';
+    const FAILURE_KEY = 'phlix_hub_migration_failures';
+
+    // Captured before any swap in this suite, exactly like the M-MOBILE-12
+    // block above, so a poisoned implementation can never leak.
+    const innerKeychainWrite = keychainMock.setGenericPassword.getMockImplementation();
+
+    const legacyBlob = JSON.stringify({
+      hubUrl: 'https://hub.example.com',
+      session: mockSession,
+      activeServerId: 'server-2',
+      connectionMode: 'relay',
+    });
+
+    const residueBlob = JSON.stringify({
+      hubUrl: 'https://hub.example.com',
+      // STALE plaintext pair, distinct from the vault values, so the
+      // hydrated session proves which copy the store read.
+      session: { ...mockSession, accessToken: 'stale-plain-access', refreshToken: 'stale-plain-refresh' },
+      activeServerId: 'server-2',
+      connectionMode: 'relay',
+    });
+
+    /** Make the native keychain refuse hub writes; other services pass through. */
+    function failHubVaultWrites(): void {
+      keychainMock.setGenericPassword.mockImplementation(
+        async (username: string, password: string, options?: { service?: string }) => {
+          if (options?.service === HUB_ACCESS_SERVICE) {
+            throw new Error('keychain unavailable');
+          }
+          return innerKeychainWrite!(username, password, options);
+        }
+      );
+    }
+
+    /**
+     * A Map-backed AsyncStorage stand-in. The file's blanket
+     * `mockResolvedValue(blob)` stub answers EVERY key with the same value,
+     * so a counter written on one boot is never read back on the next — and
+     * the persisted leg of this budget is exactly that cross-boot carry, the
+     * acceptance case. These legs need a store that actually stores.
+     * `failWrites` names keys whose setItem dies — the disk refuses NEW
+     * bytes (the migration-rewrite and counter-write shapes), while erases
+     * still land, which is what the abandonment fallback needs to prove.
+     */
+    function statefulStorage(
+      seed: Record<string, string>,
+      failWrites: string[] = []
+    ): Map<string, string> {
+      const store = new Map<string, string>(Object.entries(seed));
+      (AsyncStorage.getItem as jest.Mock).mockImplementation(async (key: string) =>
+        store.has(key) ? (store.get(key) as string) : null
+      );
+      (AsyncStorage.setItem as jest.Mock).mockImplementation(
+        async (key: string, value: string) => {
+          if (failWrites.includes(key)) {
+            throw new Error('async storage busy');
+          }
+          store.set(key, value);
+        }
+      );
+      (AsyncStorage.removeItem as jest.Mock).mockImplementation(async (key: string) => {
+        store.delete(key);
+      });
+      return store;
+    }
+
+    /**
+     * Simulate a process kill: re-arm the hydration memo AND the in-process
+     * budget leg (both are process-lifetime state behind the seam), and drop
+     * the call records so every assertion after this line speaks about the
+     * boot it follows. The stateful storage map is deliberately NOT touched
+     * — it is the disk the next boot reads.
+     */
+    function reboot(): void {
+      __resetHubHydrationForTests();
+      (AsyncStorage.setItem as jest.Mock).mockClear();
+      (AsyncStorage.getItem as jest.Mock).mockClear();
+      (AsyncStorage.removeItem as jest.Mock).mockClear();
+    }
+
+    beforeEach(() => {
+      keychainMock.__resetKeychainMock();
+      mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mockServers);
+    });
+
+    afterEach(() => {
+      keychainMock.setGenericPassword.mockImplementation(innerKeychainWrite!);
+    });
+
+    it('the first deferral still counts: one failure stays honest degradation, blob untouched, counter persisted at 1', async () => {
+      const disk = statefulStorage({ [BLOB_KEY]: legacyBlob });
+      failHubVaultWrites();
+
+      await useHubStore.getState().loadPersistedState();
+
+      // M-MOBILE-12 (4) unchanged for the first failure…
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
+      expect(disk.get(BLOB_KEY)).toBe(legacyBlob);
+      // …but the retry is now counted on disk, so the budget spans boots.
+      expect(disk.get(FAILURE_KEY)).toBe('1');
+    });
+
+    it('the second boot still seeing deferred migration ends plaintext custody: tokens gone from the blob, vault swept, re-auth demanded', async () => {
+      const disk = statefulStorage({ [BLOB_KEY]: legacyBlob });
+      failHubVaultWrites();
+
+      // Boot 1: counted deferral, session usable, plaintext stays (the
+      // leg above pins that shape).
+      await useHubStore.getState().loadPersistedState();
+      expect(useHubStore.getState().session).not.toBeNull();
+      expect(disk.get(FAILURE_KEY)).toBe('1');
+
+      // Boot 2 — the acceptance case. The persisted counter says this is
+      // failure #2: custody ends here.
+      reboot();
+      await useHubStore.getState().loadPersistedState();
+
+      // The blob was REWRITTEN through the sanitizer: metadata rides
+      // along, neither JWT does.
+      const sanitized = disk.get(BLOB_KEY) as string;
+      expect(sanitized).not.toBe(legacyBlob);
+      expect(sanitized).not.toContain(mockSession.accessToken);
+      expect(sanitized).not.toContain(mockSession.refreshToken);
+      const parsed = JSON.parse(sanitized);
+      expect(parsed.activeServerId).toBe('server-2');
+      expect(parsed.connectionMode).toBe('relay');
+      expect(parsed.session).toEqual({
+        expiresAt: mockSession.expiresAt,
+        userId: mockSession.userId,
+      });
+      // Exactly one blob write this boot — the sanitizer, not a re-migration.
+      expect(
+        (AsyncStorage.setItem as jest.Mock).mock.calls.filter(([key]) => key === BLOB_KEY)
+      ).toHaveLength(1);
+      // The vault copy is swept (a half-migrated pair must not survive as
+      // a revive source) and the count retires with the episode.
+      expect(await secureStorage.getHubAccessToken()).toBeNull();
+      expect(await secureStorage.getHubRefreshToken()).toBeNull();
+      expect(disk.has(FAILURE_KEY)).toBe(false);
+      // Forced hub re-auth, honestly signposted: memory signed-out, no
+      // roster wire spent on the dead pair, disclosure in the visible
+      // hydration slot.
+      expect(useHubStore.getState().session).toBeNull();
+      expect(useHubStore.getState().hubUrl).toBeNull();
+      expect(useHubStore.getState().lastHydrationError).toBe(
+        'Your hub sign-in could not be moved into secure storage, so it was discarded. Please sign in to your Hub again.'
+      );
+      expect(mockedHubAuthService.hubAuthService.listServers).toHaveBeenCalledTimes(1);
+      // Mutation teeth: deleting the budget branch leaves the plaintext
+      // blob resident and the session hydrated on boot 2 — the sanitized
+      // rewrite, token-absence and session-null pins all redden. Replacing
+      // the sanitizer with removeItem(BLOB_KEY) reddens the metadata pins.
+    });
+
+    it('a completed migration retires the count: the next episode gets a fresh budget', async () => {
+      const disk = statefulStorage({ [BLOB_KEY]: legacyBlob });
+      failHubVaultWrites();
+
+      await useHubStore.getState().loadPersistedState();
+      expect(disk.get(FAILURE_KEY)).toBe('1');
+
+      // Platform recovers; boot 2 completes the move.
+      reboot();
+      keychainMock.setGenericPassword.mockImplementation(innerKeychainWrite!);
+      await useHubStore.getState().loadPersistedState();
+
+      expect(await secureStorage.getHubAccessToken()).toBe(mockSession.accessToken);
+      expect(disk.has(FAILURE_KEY)).toBe(false);
+      // The move landed: the blob is sanitized.
+      expect(disk.get(BLOB_KEY)).not.toContain(mockSession.accessToken);
+
+      // A fresh episode: seed a NEW plaintext custody (boot 2's completed
+      // move sanitized the blob, so there is no deferral left to count
+      // without one). The retired counter means this next failure counts
+      // 1 again, not 2.
+      reboot();
+      await secureStorage.clearHubTokens();
+      const disk2 = statefulStorage({ [BLOB_KEY]: legacyBlob });
+      failHubVaultWrites();
+      await useHubStore.getState().loadPersistedState();
+
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
+      expect(disk2.get(FAILURE_KEY)).toBe('1');
+    });
+
+    it('crash-residue sweep failures are budgeted too: second boot discharges a vault-hydrated session and removes the plaintext blob', async () => {
+      // Seed the vault through the real seam, then put the disk in the
+      // residue shape: the sanitizing rewrite key dies (the blob), the
+      // counter key stays writable (the first failure is a counted
+      // deferral — the M-MOBILE-20 fail-soft law this leg budgets).
+      await secureStorage.storeHubTokens('vault-access', 'vault-refresh', 'https://hub.example.com');
+      const disk = statefulStorage({ [BLOB_KEY]: residueBlob }, [BLOB_KEY]);
+
+      // Boot 1: the vault pair hydrates, the blob stays for the retry, the
+      // failure is counted (the existing fail-soft pin owns that shape).
+      await useHubStore.getState().loadPersistedState();
+      expect(useHubStore.getState().session?.accessToken).toBe('vault-access');
+      expect(disk.get(BLOB_KEY)).toBe(residueBlob);
+      expect(disk.get(FAILURE_KEY)).toBe('1');
+
+      // Boot 2: budget spent. The sanitizer cannot be trusted on a disk
+      // whose writes keep dying, so the blob is REMOVED — the plaintext
+      // half is gone, and the vault pair it attested goes with it.
+      reboot();
+      await useHubStore.getState().loadPersistedState();
+
+      expect(disk.has(BLOB_KEY)).toBe(false);
+      expect(await secureStorage.getHubAccessToken()).toBeNull();
+      expect(await secureStorage.getHubRefreshToken()).toBeNull();
+      // The session the FIRST boot hydrated is discharged in memory too:
+      // the store must not keep serving credentials whose vault copy this
+      // boot destroyed (their refresh leg can never succeed again).
+      expect(useHubStore.getState().session).toBeNull();
+      expect(useHubStore.getState().lastHydrationError).toBe(
+        'Your hub sign-in could not be moved into secure storage, so it was discarded. Please sign in to your Hub again.'
+      );
+      expect(disk.has(FAILURE_KEY)).toBe(false);
+    });
+
+    it('a dead storage layer cannot hide the pair: uncountable deferrals spend the in-process budget and the blob is removed', async () => {
+      failHubVaultWrites();
+      // Whole-test swap: EVERY AsyncStorage write dies — the migration's
+      // sanitized rewrite AND the counter write that would bound it, so
+      // only the in-process leg of the budget can end the episode.
+      const disk = statefulStorage({ [BLOB_KEY]: legacyBlob }, [BLOB_KEY, FAILURE_KEY]);
+
+      // Read 1: the deferral cannot be counted, but the in-process leg
+      // charges it — the session hydrates, plaintext stays for the retry.
+      await useHubStore.getState().loadPersistedState();
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
+
+      // Read 2 (the Settings-mount belt riding the re-armed memo, the
+      // same-process twin of a reboot): the uncountable retry just spent
+      // the budget. Custody ends NOW — the sanitizer is skipped on a disk
+      // whose writes are what keep failing, and the blob is REMOVED (an
+      // erase lands where a write cannot).
+      await useHubStore.getState().loadPersistedState();
+
+      expect(AsyncStorage.removeItem).toHaveBeenCalledWith(BLOB_KEY);
+      expect(disk.has(BLOB_KEY)).toBe(false);
+      expect(disk.get(FAILURE_KEY)).toBeUndefined();
+      expect(useHubStore.getState().session).toBeNull();
+      expect(useHubStore.getState().hubUrl).toBeNull();
+      expect(useHubStore.getState().lastHydrationError).toBe(
+        'Your hub sign-in could not be moved into secure storage, so it was discarded. Please sign in to your Hub again.'
+      );
+      // Mutation tooth: countMigrationDeferral returning `false` from its
+      // catch (the pre-backstop fail-closed shape) leaves this memo
+      // permanently re-armed — the second read hydrates again and the
+      // session-null/disclosure pins all redden.
+    });
+
+    it('a foreign value under the counter key is not arithmetic: the episode restarts at this failure', async () => {
+      // NON-numeric seed: the numeric leg (a stale '99999' would be
+      // trusted arithmetic and abandon on the FIRST failure) is a
+      // different law — this one pins that a foreign value is never
+      // parsed into the budget at all.
+      const disk = statefulStorage({
+        [BLOB_KEY]: legacyBlob,
+        [FAILURE_KEY]: 'yes',
+      });
+      failHubVaultWrites();
+
+      await useHubStore.getState().loadPersistedState();
+
+      // First real failure of the episode, not a garbage-derived count:
+      // honest degradation stands and the persisted value is reset to 1.
+      expect(useHubStore.getState().session).toEqual(anchored(mockSession));
+      expect(disk.get(FAILURE_KEY)).toBe('1');
+    });
+
+    it('source pin: the deferred arms funnel through the counted budget and the disclosure rides the hydration slot', () => {
+      // Honest fs source-read pin (Gate category [S-mui-016 / finding
+      // mobile-ui-018] — STRUCTURAL): the behavioral legs above convict the
+      // verdicts; this one convicts the WIRING the mocks cannot see — that
+      // BOTH deferred arms (migration and residue sweep) run the SAME
+      // counted law, and that neither can regress into the unbounded
+      // `deferred = true` posture the finding names.
+      const hub = fs.readFileSync(path.resolve(__dirname, '../../store/hubStore.ts'), 'utf8');
+      expect(hub.match(/await countMigrationDeferral\(\)/g)).toHaveLength(2);
+      expect(hub.match(/await discardPlaintextCustody\(/g)).toHaveLength(2);
+      // The budget is a named constant, not a magic number at two sites.
+      expect(hub).toContain('const MIGRATION_FAILURE_BUDGET = 2;');
+      // The abandonment disclosure lands in the S-mdata-039 slot (the
+      // sanctioned visible channel), never in the transient `error` slot.
+      expect(hub).toContain('lastHydrationError: HUB_MIGRATION_ABANDONED_COPY');
+      expect(hub).toContain("const HUB_MIGRATION_FAILURE_KEY = 'phlix_hub_migration_failures';");
     });
   });
 
@@ -1424,7 +1740,13 @@ describe('hubStore', () => {
       ).resolves.toBeUndefined();
 
       // The sweep ran and failed exactly once — no crash path around it.
-      expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+      // (S-mdata-004: scoped to the blob key; the deferral counter's own
+      // write attempt rides the same dead storage and is the second call.)
+      expect(
+        (AsyncStorage.setItem as jest.Mock).mock.calls.filter(
+          ([key]) => key === 'phlix_hub_session'
+        )
+      ).toHaveLength(1);
       // The sweep is hygiene, never the credential source: hydration and the
       // server fetch proceed on the vault pair despite the failed rewrite…
       expect(useHubStore.getState().session?.accessToken).toBe('vault-access');
