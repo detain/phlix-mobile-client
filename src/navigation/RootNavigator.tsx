@@ -116,8 +116,12 @@ const TAB_ICONS = {
  * S-mui-019 (findings mobile-ui-021/022/025): the one derivation every
  * navigator chrome reads — header ground/ink and tabBar ground/border/tints
  * all come from the palette's slots, so a theme change repaints the chrome
- * (each navigator memoizes this per palette) and the retired #0066cc active
- * tint lives on only as the AA link token (8.36 on the sheet ground).
+ * (each navigator memoizes this per palette). The retired #0066cc active tint
+ * lives on as the accent's TEXT role (palette.accentText, the package's
+ * --accent-text): 8.36 on this app's sheet, 9.07 on Nocturne's, 6.28 on
+ * Daylight's — where the FILL amber would measure 2.01 as ink (r1 verdict
+ * major: --accent and --accent-text are separate package roles precisely
+ * because the light ground cannot carry the fill as text).
  * Exported PURE (no hooks) so the gate test can drive it with both built-in
  * palettes without a renderer.
  */
@@ -132,7 +136,7 @@ export function navigatorChrome(palette: MobilePalette) {
         backgroundColor: palette.sheetBackground,
         borderTopColor: palette.cardSurface,
       },
-      tabBarActiveTintColor: palette.link,
+      tabBarActiveTintColor: palette.accentText,
       tabBarInactiveTintColor: palette.textSecondary,
     },
   };
@@ -148,12 +152,24 @@ const TabIcon = ({
   palette: MobilePalette;
 }) => {
   const glyph = TAB_ICONS[name as keyof typeof TAB_ICONS] ?? 'help-outline';
+  // S-mui-019 r1 (verdict minor): the focused pill's WASH follows the theme
+  // too. The retired CON-23 blue composite sat in styles.tabIconFocused
+  // through r0 — legal as an rgba() literal under the MW-123 scope note, but
+  // still the convicted brand under an amber glyph. The package's own
+  // --accent-soft role rides palette.accentSoft; hoisted out of the JSX so
+  // the repo's lint budget gains no new no-inline-styles warning. (The
+  // retired composite is deliberately not quoted here — the r1 census leg in
+  // navigatorChrome.contract.test.ts convicts it anywhere in this file,
+  // prose included.)
+  const iconStyle = focused
+    ? [styles.tabIcon, styles.tabIconFocused, { backgroundColor: palette.accentSoft }]
+    : styles.tabIcon;
   return (
-    <View style={[styles.tabIcon, focused && styles.tabIconFocused]}>
+    <View style={iconStyle}>
       <MaterialIcons
         name={glyph}
         size={20}
-        color={focused ? palette.link : palette.textSecondary}
+        color={focused ? palette.accentText : palette.textSecondary}
         maxFontSizeMultiplier={TEXT_MAX_FONT_SIZE_MULTIPLIER}
       />
     </View>
@@ -868,13 +884,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   // M-MOBILE-36: scale 1.1 on an emoji was nearly invisible as a "selected"
-  // signal; the active tab now also sits in a tinted pill. The fill stays an
-  // rgba() composite (MW-123 scope note: no alpha family yet — PlayerScreen
-  // and SyncPlayModal carry the same precedent), while the icon INK above it
-  // follows the palette's link token (S-mui-019).
+  // signal; the active tab now also sits in a tinted pill. The pill's WASH is
+  // no longer a static composite: the retired CON-23 blue stayed here through
+  // S-mui-019 r0 — legal as an rgba() literal under the MW-123 scope note but
+  // still the convicted brand — and r1 moved it to the package's
+  // --accent-soft role, read per theme at the TabIcon call site above
+  // (palette.accentSoft). The geometry stays; only the color left the sheet.
+  // (The retired composite is not quoted here: the r1 census leg in
+  // navigatorChrome.contract.test.ts convicts it anywhere in this file.)
   tabIconFocused: {
     transform: [{ scale: 1.1 }],
-    backgroundColor: 'rgba(0,102,204,0.22)',
     borderRadius: 15,
   },
   // phlix-mobile-ui-060: CastSessionPill's box shape (the repo's persistent

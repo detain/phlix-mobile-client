@@ -1,3 +1,12 @@
+// src/theme/navigatorChrome.contract.test.ts
+//
+// Gate category [S-mui-016 / finding mobile-ui-018]: MIXED, stated per leg —
+// the contrast legs are pure measurement over the palette slots (legitimate
+// structural invariants: no render expresses "ink >= 4.5 on its ground"),
+// and the readFileSync legs are legitimate structural censuses (a source-
+// level absence cannot be convicted from a render tree; same doctrine as
+// rootNavigatorBootGate). No behavior proxies here.
+
 /**
  * S-mui-019 — theme-driven navigator chrome + AA token ink
  * (findings phlix-mobile-ui-021, phlix-mobile-ui-022, phlix-mobile-ui-025).
@@ -8,16 +17,23 @@
  *     palette slots: the header background equals the palette's sheet slot
  *     for BOTH built-in palettes (Nocturne and Daylight driven through the
  *     pure function — the acceptance's "header background == palette shell"),
- *     the active tint is the palette accent, the inactive tint the palette's
- *     muted ink, the bar border the card surface.
- *  2. THE CONTRAST — every chrome ink clears WCAG AA 4.5:1 on the ground it
+ *     the active tint is the palette's accent TEXT role, the inactive tint
+ *     the palette's muted ink, the bar border the card surface.
+ *  2. THE CONTRAST — every chrome ink — all three of them, header ink,
+ *     active tint and inactive tint — clears WCAG AA 4.5:1 on the ground it
  *     paints, for the default palette AND both built-in palettes: the retired
- *     #0066cc measured 3.06 on the sheet and #dc3545 3.77; the cured link
- *     (8.36) / dangerText (5.97) / textPrimary / textSecondary pairs are
+ *     #0066cc measured 3.06 on the sheet and #dc3545 3.77; the cured
+ *     accentText / textPrimary / textSecondary / dangerText pairs are
  *     re-measured here, so a palette edit that drops chrome ink sub-AA goes
- *     RED instead of shipping unreadable chrome. On-accent ink is measured
- *     against the link FILL (white-on-amber is 2.1:1 — the fills moved with
- *     the accent precisely so this arm stays green).
+ *     RED instead of shipping unreadable chrome. r1 verdict (major) is why
+ *     the ACTIVE TINT is measured for the built-ins at all: r0 checked two of
+ *     the three inks and let the third — the accent-as-text tint — sit at
+ *     2.01 on Daylight's sheet, worse than the convicted #0066cc. The accent
+ *     has two package roles and the chrome reads the right one: --accent is
+ *     the FILL (paired with --text-on-accent), --accent-text is the INK
+ *     (Daylight ships #924d10 for exactly this reason). On-accent ink is
+ *     measured against the link FILL (white-on-amber is 2.1:1 — the fills
+ *     moved with the accent precisely so this arm stays green).
  *  3. THE ROSTER — the three migrated files joined the MW-123 raw-hex
  *     ratchet in .eslintrc.js, and the convicted hexes are census-pinned
  *     absent from their sources (a source-level absence cannot be convicted
@@ -58,7 +74,7 @@ describe('navigatorChrome — the palette is the whole chrome (mobile-ui-021)', 
       expect(chrome.header.headerTintColor).toBe(palette.textPrimary);
       expect(chrome.tabBar.tabBarStyle.backgroundColor).toBe(palette.sheetBackground);
       expect(chrome.tabBar.tabBarStyle.borderTopColor).toBe(palette.cardSurface);
-      expect(chrome.tabBar.tabBarActiveTintColor).toBe(palette.link);
+      expect(chrome.tabBar.tabBarActiveTintColor).toBe(palette.accentText);
       expect(chrome.tabBar.tabBarInactiveTintColor).toBe(palette.textSecondary);
     }
   });
@@ -71,12 +87,67 @@ describe('navigatorChrome — the palette is the whole chrome (mobile-ui-021)', 
     ];
     for (const palette of palettes) {
       const chrome = navigatorChrome(palette);
+      // ALL THREE chrome inks, for every palette the built-in picker can
+      // serve — r1's major was exactly this loop measuring two of three and
+      // letting the active tint reach 2.01 on Daylight's sheet.
       expect(contrastRatio(chrome.header.headerTintColor, palette.sheetBackground)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(contrastRatio(chrome.tabBar.tabBarActiveTintColor, palette.sheetBackground)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(contrastRatio(chrome.tabBar.tabBarInactiveTintColor, palette.sheetBackground)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
   });
 
-  it('the cured link beats the convicted #0066cc on the sheet ground', () => {
+  it('the accent FILL is not readable as ink on Daylight — the chrome reads --accent-text, not --accent', () => {
+    // The r1 verdict's measurement, literal-pinned so a regression that
+    // re-points the tint at the FILL slot goes RED on the failing arm
+    // (self-consistency cannot launder it: the convicted value is the
+    // number, the cured value is the floor).
+    const daylight = builtInPalette('daylight');
+    expect(contrastRatio(daylight.link, daylight.sheetBackground)).toBeLessThan(AA_NORMAL_TEXT);
+    expect(contrastRatio(daylight.accentText, daylight.sheetBackground)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    // The two package roles really are separate colors on Daylight — if the
+    // package ever unifies them, this pin says so loudly.
+    expect(daylight.accentText).not.toBe(daylight.link);
+    // The text role clears AA on every ground a migrated ink actually paints
+    // (sheet chrome, app-background screens, card surfaces) for all three
+    // built-ins and the boot palette.
+    for (const palette of [colors, builtInPalette('nocturne'), builtInPalette('daylight'), builtInPalette('midnight')]) {
+      expect(contrastRatio(palette.accentText, palette.sheetBackground)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(contrastRatio(palette.accentText, palette.appBackground)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(contrastRatio(palette.accentText, palette.cardSurface)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+
+  it('the focused-tab pill wash follows the theme (no retired CON-23 blue composite)', () => {
+    // r1's minor: the pill kept rgba(0,102,204,0.22) — the convicted brand
+    // as an rgba() literal, legal under the MW-123 scope note but still the
+    // retired value. The wash now rides the package --accent-soft slot, and
+    // the retired composite is census-pinned absent from the source.
+    expect(read('navigation/RootNavigator.tsx')).not.toMatch(/rgba\(\s*0\s*,\s*102\s*,\s*204/);
+    for (const id of ['nocturne', 'daylight', 'midnight'] as const) {
+      expect(builtInPalette(id).accentSoft).toMatch(/^rgba\(/);
+    }
+    // Daylight's wash is its own, not the nocturne carry-over.
+    expect(builtInPalette('daylight').accentSoft).not.toBe(builtInPalette('nocturne').accentSoft);
+  });
+
+  it('the migrated files read the TEXT role at every accent-as-ink site', () => {
+    // Census, same doctrine as the quoted-hex legs below: the r1 verdict
+    // names the sites (tab tint + focused glyph, Login spinner / mode toggle /
+    // passkey text + ring, ProfileSelect active ring / badge / action
+    // buttons). The invariant that keeps them cured: the FILL slot may appear
+    // ONLY as a background — anywhere else the accent is ink or outline paint
+    // and must read accentText.
+    for (const rel of ['navigation/RootNavigator.tsx', 'screens/LoginScreen.tsx', 'screens/ProfileSelectScreen.tsx']) {
+      const lines = read(rel).split('\n');
+      for (const line of lines) {
+        if (/palette\.link\b/.test(line)) {
+          expect(line).toMatch(/backgroundColor:/);
+        }
+      }
+    }
+  });
+
+  it('the cured accent-text ink beats the convicted #0066cc on the sheet ground', () => {
     // The measurement that made mobile-ui-021 a finding: #0066cc on the
     // sheet is 3.06 (sub-AA); the accent slot clears it. Literal-pinned so
     // a regression to the retired hex cannot pass by self-consistency.

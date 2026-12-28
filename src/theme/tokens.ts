@@ -30,7 +30,10 @@
  * Scope note: rgba() alpha composites (scrims, pressed states) are NOT yet
  * tokenized — they are shades of these colors, and inventing an alpha
  * family without a design-tool consumer would be a second source in
- * disguise. When one is needed it gets its own named slot here.
+ * disguise. When one is needed it gets its own named slot here. One now
+ * qualifies: `accentSoft` below is not an invented alpha, it is the
+ * @phlix/tokens package's own `--accent-soft` role, which is a design-tool
+ * consumer by construction and maps like every other package slot.
  */
 export const colors = {
   /** The app-wide shell ground (StatusBar, Home, tab screens). */
@@ -80,6 +83,24 @@ export const colors = {
    * accent role). src/theme/tokens.contract.test.ts pins this literal against
    * both package artifacts; never hand-edit without a package move. */
   link: '#f5a524',
+  /** The accent's TEXT role: accent-colored INK (tab tint, links, badges)
+   * rather than an accent-colored FILL. S-mui-019 r1 (verdict major): the
+   * FILL accent is a light amber that measures 8.36 on this app's dark sheet
+   * but only 2.01 on Daylight's `--surface` #fffdf8 (1.82 on its app bg, 1.68
+   * on its card) — i.e. WORSE than the convicted #0066cc (3.06) on the one
+   * light built-in. The package already separates the roles: `--accent-text`
+   * is #f5a524 on the three dark built-ins and #924d10 on Daylight, which
+   * measures 6.28 on the Daylight sheet (5.68 / 5.25 on its other two
+   * grounds). Read this slot wherever the accent is INK; keep `link` for
+   * FILLS, whose paired ink is `textOnAccent`. */
+  accentText: '#f5a524',
+  /** The accent's soft WASH role: the tinted pill behind a focused tab glyph
+   * (S-mui-019 r1, verdict minor — the pill kept the retired CON-23
+   * `rgba(0,102,204,0.22)` under an amber glyph, the brand drift
+   * phlix-mobile-ui-021 names). Not an invented alpha: this is the package's
+   * own `--accent-soft` role, so it maps like every other slot (the scope
+   * note above only bars alphas with no design-tool consumer). */
+  accentSoft: 'rgba(245, 165, 36, 0.14)',
   /** Ink that sits ON a link-filled surface (primary buttons, avatar tiles,
    * the in-flight spinner). S-mui-019 (findings mobile-ui-021/022/025): the
    * cured accent is a light amber, so the old white-on-fill label measures

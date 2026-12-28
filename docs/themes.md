@@ -32,7 +32,9 @@ The mapping lives in `src/theme/serverTheme.ts` (the law, with its pins in
   and CSS-math strings lose their slot to the base theme, never poison the
   paint). So a plugin theme renders exactly as far as its layered map carries
   the slots mobile consumes (`--bg`, `--surface`, `--surface-2`, `--text`,
-  `--text-muted`, `--text-subtle`, `--text-faint`, `--accent`, `--error`);
+  `--text-muted`, `--text-subtle`, `--text-faint`, `--accent`,
+  `--accent-text`, `--accent-soft`, `--text-on-accent`, `--success`,
+  `--warning`, `--error`);
   anything it does not define is inherited from the chain base (Nocturne by
   default).
 - **A stored id the server does not know** (plugin since uninstalled or

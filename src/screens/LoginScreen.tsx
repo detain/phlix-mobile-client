@@ -506,7 +506,7 @@ const LoginScreen: React.FC = () => {
                 disabled={passkeyBusy || isLoading}
               >
                 {passkeyBusy ? (
-                  <ActivityIndicator color={palette.link} />
+                  <ActivityIndicator color={palette.accentText} />
                 ) : (
                   <Text style={styles.passkeyButtonText}>
                     🔑 Sign in with a passkey
@@ -565,7 +565,12 @@ const LoginScreen: React.FC = () => {
  * sub-AA #dc3545 error ink, the app shell) now rides a MobilePalette slot.
  * The primary-button FILL moves to the link accent and its label/spinner to
  * the matching dark on-accent ink: white-on-amber measures 2.1:1, the cured
- * pairing measures 8.36. rgba() notice containers stay (MW-123 scope note).
+ * pairing measures 8.36. The accent-as-TEXT sites (mode toggle, passkey
+ * button + its ring + its spinner) read palette.accentText, the package's
+ * --accent-text role — the r1 verdict's point that the fill amber is only
+ * AA as a fill: on Daylight's sheet it measures 2.01 as ink, where
+ * --accent-text measures 6.28. rgba() notice containers stay (MW-123 scope
+ * note).
  */
 function makeStyles(palette: MobilePalette) {
   return StyleSheet.create({
@@ -628,7 +633,7 @@ function makeStyles(palette: MobilePalette) {
     marginTop: 4,
   },
   modeToggleText: {
-    color: palette.link,
+    color: palette.accentText,
     fontSize: 14,
   },
   signupHint: {
@@ -686,10 +691,13 @@ function makeStyles(palette: MobilePalette) {
     alignItems: 'center',
     marginTop: 12,
     borderWidth: 1,
-    borderColor: palette.link,
+    // S-mui-019 r1: the OUTLINE of a button is accent paint on the page
+    // ground, not an accent FILL — on Daylight the fill amber measures 2.01
+    // where --accent-text measures 6.28, so the ring follows the text role.
+    borderColor: palette.accentText,
   },
   passkeyButtonText: {
-    color: palette.link,
+    color: palette.accentText,
     fontSize: 16,
     fontWeight: '600',
   },

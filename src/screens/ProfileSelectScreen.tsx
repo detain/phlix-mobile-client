@@ -418,9 +418,12 @@ const ProfileSelectScreen: React.FC = () => {
  * S-mui-019 (findings mobile-ui-021/022/025): the palette-derived stylesheet.
  * The active-profile border, badge, action-button and chip/fill inks rode the
  * retired CON-23 #0066cc (3.06 on this sheet — sub-AA) and Delete rode
- * #dc3545 (3.77); they now read colors.link / colors.dangerText through the
- * live palette. Fills that move to the amber accent pair with the dark
- * on-accent ink (white-on-amber is 2.1:1).
+ * #dc3545 (3.77); they now read the palette's accent slots / colors.dangerText
+ * through the live palette. Fills that move to the amber accent pair with the
+ * dark on-accent ink (white-on-amber is 2.1:1); the accent-as-TEXT and
+ * accent-as-OUTLINE sites (active card ring, 'Active' badge, action buttons)
+ * read palette.accentText per the r1 verdict — the fill amber is 2.01 as ink
+ * on Daylight's sheet, where --accent-text measures 6.28.
  */
 function makeStyles(palette: MobilePalette) {
   return StyleSheet.create({
@@ -452,7 +455,10 @@ function makeStyles(palette: MobilePalette) {
     borderColor: 'transparent',
   },
   profileCardActive: {
-    borderColor: palette.link,
+    // Non-text accent paint on the sheet: the fill amber is 2.01 on
+    // Daylight's ground, under even the 3:1 WCAG 1.4.11 floor, so the active
+    // ring follows the accent TEXT role like the badge and buttons below it.
+    borderColor: palette.accentText,
   },
   profileMain: {
     flexDirection: 'row',
@@ -493,7 +499,7 @@ function makeStyles(palette: MobilePalette) {
     marginTop: 4,
   },
   activeBadge: {
-    color: palette.link,
+    color: palette.accentText,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -508,7 +514,7 @@ function makeStyles(palette: MobilePalette) {
     alignItems: 'center',
   },
   actionButtonText: {
-    color: palette.link,
+    color: palette.accentText,
     fontSize: 14,
     fontWeight: '500',
   },

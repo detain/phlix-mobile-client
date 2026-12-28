@@ -105,6 +105,15 @@ export const MOBILE_SLOT_SOURCE_TOKENS: ReadonlyArray<
   ['textMuted', '--text-faint'],
   ['placeholderText', '--text-subtle'],
   ['link', '--accent'],
+  // S-mui-019 r1 (verdict major): the accent has TWO package roles and mobile
+  // needs both. `--accent` is the FILL (paired with --text-on-accent);
+  // `--accent-text` is the accent-as-INK role, and on Daylight it is a
+  // different color (#924d10, 6.28 on the sheet) precisely because the fill
+  // amber is unreadable as text on a light ground (2.01). `--accent-soft` is
+  // the accent's wash (the focused-tab pill) — an rgba() composite the
+  // renderability gate admits, and a package role, not an invented alpha.
+  ['accentText', '--accent-text'],
+  ['accentSoft', '--accent-soft'],
   // S-mui-019: the on-accent ink travels with the accent (every built-in
   // ships the same #2a1804); the status inks follow their package roles.
   ['textOnAccent', '--text-on-accent'],
