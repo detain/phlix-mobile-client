@@ -27,6 +27,15 @@ interface SettingsState {
   defaultQuality: string;
   autoplay: boolean;
   autoPlayNextEpisode: boolean;
+  // S-mnative-018 (finding mobile-native-019): the Home-button PiP parity
+  // switch. iOS auto-enters picture-in-picture on background while Android's
+  // onHostPause pauses — the owner ruling (n22, 2026-12-27) keeps the shipped
+  // iOS posture as the DEFAULT (true) and hands viewers the choice (false =
+  // pause on background, Android parity). Device-local like the subtitle
+  // appearance slots: the /users/me/settings wire carries no PiP key and
+  // inventing one breaches the contracts door. The Settings row renders on
+  // iOS only (Android has no auto-enter-PiP API to gate — see types.ts).
+  autoPictureInPicture: boolean;
   defaultSubtitleLanguage: string;
   defaultAudioLanguage: string;
   // S-mobile-once-14 (finding phlix-mobile-once-032): subtitle APPEARANCE —
@@ -114,6 +123,8 @@ interface SettingsState {
   setDefaultQuality: (quality: string) => void;
   setAutoplay: (autoplay: boolean) => void;
   setAutoPlayNextEpisode: (autoplay: boolean) => void;
+  // S-mnative-018: the PiP parity switch write door.
+  setAutoPictureInPicture: (enabled: boolean) => void;
   setDefaultSubtitleLanguage: (language: string) => void;
   setDefaultAudioLanguage: (language: string) => void;
   // S-mobile-once-14: the single write door for the appearance fields —
@@ -302,6 +313,9 @@ const defaultSettings = {
   defaultQuality: 'auto',
   autoplay: true,
   autoPlayNextEpisode: true,
+  // S-mnative-018: the shipped iOS posture is the default (true = auto-PiP),
+  // so existing viewers see no behavior change; OFF is the Android-parity opt-in.
+  autoPictureInPicture: true,
   defaultSubtitleLanguage: 'en',
   defaultAudioLanguage: 'en',
   // S-mobile-once-14: subtitle appearance slots (device-local; the sanitize
@@ -358,6 +372,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
   setAutoPlayNextEpisode: (autoplay) => {
     set({ autoPlayNextEpisode: autoplay });
+    get().saveSettings();
+  },
+  // S-mnative-018: plain boolean write door (typeof-gated by sanitizeSettings
+  // on restore), persisted through the shared saveSettings path like every
+  // other toggle.
+  setAutoPictureInPicture: (enabled) => {
+    set({ autoPictureInPicture: enabled });
     get().saveSettings();
   },
   setDefaultSubtitleLanguage: (language) => {
@@ -470,6 +491,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       defaultQuality: state.defaultQuality,
       autoplay: state.autoplay,
       autoPlayNextEpisode: state.autoPlayNextEpisode,
+      // S-mnative-018: explicit persisted key (the saveSettings field list is
+      // the write door — never a blob-wide spread).
+      autoPictureInPicture: state.autoPictureInPicture,
       defaultSubtitleLanguage: state.defaultSubtitleLanguage,
       defaultAudioLanguage: state.defaultAudioLanguage,
       // S-mobile-once-14: appearance fields are explicit persisted keys —

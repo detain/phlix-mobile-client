@@ -183,6 +183,11 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(sortedUnique(collect(src, /RCT_EXPORT_VIEW_PROPERTY\((\w+)/g))).toEqual(
       [
         'autoPlay',
+        // S-mnative-018 (finding mobile-native-019): the Home-button PiP
+        // parity gate — iOS-only prop (Android's manager declares no
+        // @ReactProp for it; its onHostPause pause IS the off posture). The
+        // Settings row that reaches it is Platform.OS === 'ios' gated.
+        'autoPictureInPicture',
         'muted',
         'onError',
         'onPlaybackEvent',

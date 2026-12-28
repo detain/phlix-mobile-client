@@ -10,6 +10,11 @@ RCT_EXPORT_VIEW_PROPERTY(volume, float)
 RCT_EXPORT_VIEW_PROPERTY(muted, BOOL)
 // E3-native (UNTESTED in CI): selected subtitle VTT URL, "" = off.
 RCT_EXPORT_VIEW_PROPERTY(subtitleUrl, NSString)
+// S-mnative-018 (finding mobile-native-019): the Home-button PiP parity gate —
+// true (default) keeps the shipped iOS auto-enter-PiP posture, false pauses on
+// background like Android's onHostPause. iOS-only prop: Android exposes no
+// auto-enter-PiP-on-background API, so the Settings row is Platform-gated.
+RCT_EXPORT_VIEW_PROPERTY(autoPictureInPicture, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(onPlaybackEvent, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onProgress, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onError, RCTDirectEventBlock)

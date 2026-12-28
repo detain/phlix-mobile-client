@@ -16,6 +16,7 @@ import {
   Switch,
   Alert,
   Modal,
+  Platform,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -107,6 +108,8 @@ const SettingsScreen: React.FC = () => {
     setAutoplay,
     autoPlayNextEpisode,
     setAutoPlayNextEpisode,
+    autoPictureInPicture,
+    setAutoPictureInPicture,
     downloadOverWifiOnly,
     setDownloadOverWifiOnly,
     enableNotifications,
@@ -137,6 +140,8 @@ const SettingsScreen: React.FC = () => {
       setAutoplay: state.setAutoplay,
       autoPlayNextEpisode: state.autoPlayNextEpisode,
       setAutoPlayNextEpisode: state.setAutoPlayNextEpisode,
+      autoPictureInPicture: state.autoPictureInPicture,
+      setAutoPictureInPicture: state.setAutoPictureInPicture,
       downloadOverWifiOnly: state.downloadOverWifiOnly,
       setDownloadOverWifiOnly: state.setDownloadOverWifiOnly,
       enableNotifications: state.enableNotifications,
@@ -1288,6 +1293,25 @@ const SettingsScreen: React.FC = () => {
                 accessibilityLabel="Auto-play next episode"
               />
             )}
+            {/* S-mnative-018 (finding mobile-native-019): the Home-button PiP
+                parity gate. iOS auto-enters picture-in-picture when you leave
+                the app; Android pauses instead. This switch lets a viewer
+                choose Android's posture (OFF = pause on background). The row
+                is iOS-gated because Android exposes no auto-enter-PiP-on-
+                background API to gate — an Android row would be a knob that
+                changes nothing (M-MOBILE-33 theater doctrine; the Platform.OS
+                divergence precedent is setSubtitleStyle/setSubtitleDelay,
+                inverted). */}
+            {Platform.OS === 'ios' &&
+              renderSettingRow(
+                'Auto picture-in-picture',
+                <Switch
+                  value={autoPictureInPicture}
+                  onValueChange={setAutoPictureInPicture}
+                  trackColor={{ false: '#3d3d3d', true: '#0066cc' }}
+                  accessibilityLabel="Auto picture-in-picture"
+                />
+              )}
             {renderSettingRow(
               'Default video quality',
               <View style={styles.activeServerInfo}>

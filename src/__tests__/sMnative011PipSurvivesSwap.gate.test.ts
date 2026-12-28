@@ -209,7 +209,10 @@ class PipSwapMachine {
       this.controller = fresh; // pipController = AVPictureInPictureController(playerLayer: layer)
     }
     if (this.controller) {
-      this.controller.autoStart = true; // canStartPictureInPictureAutomaticallyFromInline = true
+      // S-mnative-018: the shipped statement now reads `= autoPictureInPicture`
+      // (prop-driven, default true); the replica keeps the default-ON posture
+      // this battery is about.
+      this.controller.autoStart = true; // canStartPictureInPictureAutomaticallyFromInline = autoPictureInPicture
     }
   }
 
@@ -339,7 +342,13 @@ describe('PhlixPlayerView.swift — loadVideo keeps the live PiP controller (S-m
   it('(B3) the auto-start claim applies on BOTH doors — retained and freshly minted', () => {
     const arm = slice(code(), 'if let layer = playerLayer {', 'applyVolumeState()', 'loadVideo PiP arm');
     const mint = arm.indexOf('pipController = AVPictureInPictureController(playerLayer: layer)');
-    const claim = arm.indexOf('canStartPictureInPictureAutomaticallyFromInline = true');
+    // S-mnative-018 (finding mobile-native-019): the claim now rides the
+    // `autoPictureInPicture` prop instead of a literal `true` (default true =
+    // the shipped iOS posture). The 011 law is about WHERE the write sits — at
+    // the `if let layer` level, outside the mint branch, so a retained
+    // controller re-adopts the claim on every load — not about its value, so
+    // the anchor follows the shipped statement.
+    const claim = arm.indexOf('canStartPictureInPictureAutomaticallyFromInline = autoPictureInPicture');
     expect(claim).toBeGreaterThan(mint);
     // Exactly one closing brace between them — the identity guard's own — so the
     // claim sits at the `if let layer` level, outside the mint branch. A

@@ -702,6 +702,15 @@ const PlayerScreen: React.FC = () => {
   // hardcoded autoPlay={true}. It now owns the native start-immediately prop
   // (default ON == the old hardcoded truth; flipping it means manual start).
   const autoplayEnabled = useSettingsStore((state) => state.autoplay);
+  // S-mnative-018 (finding mobile-native-019): the Home-button PiP parity
+  // switch. The iOS view used to claim canStartPictureInPictureAutomatically
+  // FromInline unconditionally (press Home → the tile floats) while Android's
+  // onHostPause paused — opposite postures, undocumented. The owner ruling
+  // (n22) keeps the shipped iOS default (true) and gates it behind this
+  // setting; false pauses on background for Android parity. The value rides the
+  // native prop on both platforms — Android's manager has no @ReactProp for it
+  // and RN drops it inertly; the Settings row that reaches it is iOS-gated.
+  const autoPictureInPicture = useSettingsStore((state) => state.autoPictureInPicture);
   const [qualityVariants, setQualityVariants] = useState<Rendition[]>([]);
   const [qualityMasterUrl, setQualityMasterUrl] = useState('');
   const [selectedQuality, setSelectedQuality] = useState<QualitySelection>(AUTO_QUALITY);
@@ -2376,6 +2385,11 @@ const PlayerScreen: React.FC = () => {
             // E3: selected subtitle VTT URL ('' = off). Native rendering is
             // UNTESTED in CI (no device/sim build) — see src/native/types.ts.
             subtitleUrl={selectedSubtitleUrl}
+            // S-mnative-018 (finding mobile-native-019): the Home-button PiP
+            // parity gate (iOS auto-enters PiP, Android pauses — the switch
+            // lets viewers choose Android's posture). Default true keeps the
+            // shipped behavior; see the store field and types.ts.
+            autoPictureInPicture={autoPictureInPicture}
             onPlaybackEvent={handlePlaybackEvent}
             onProgress={handleProgress}
             onError={handlePlayerError}

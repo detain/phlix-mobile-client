@@ -236,6 +236,33 @@ class PhlixPlayerViewWrapper: UIView {
         }
     }
 
+    // S-mnative-018 (finding mobile-native-019): the Home-button parity gate.
+    // The auto-PiP claim used to be unconditional (the old `= true` in
+    // loadVideo()): press Home on iOS and the title floats on screen, while
+    // Android's mirror — PhlixPlayerView.kt onHostPause, which pauses unless a
+    // PiP window is already up — silences it. The owner ruling on that
+    // divergence (n22, 2026-12-27: build it out) keeps the shipped iOS posture
+    // as the DEFAULT and hands viewers the switch: Settings → Playback →
+    // "Auto picture-in-picture" OFF gives the Android behavior (leaving the app
+    // stops playback). The row renders on iOS only — Android has no
+    // auto-enter-PiP-on-background API to gate, and its pause IS the parity
+    // posture, so an Android row would be a knob that changes nothing
+    // (M-MOBILE-33 theater doctrine).
+    //
+    // Stored on the VIEW, not the controller, per the S-native-02 prop-order
+    // law: RN does not guarantee bridge prop order, so the value can settle
+    // BEFORE the controller exists — loadVideo() reads it on every load — or
+    // AFTER it, which is what the didSet below is for: a mid-session flip
+    // re-arms the live controller instead of waiting for the next src change.
+    @objc var autoPictureInPicture: Bool = true {
+        didSet {
+            guard oldValue != autoPictureInPicture else { return }
+            if #available(iOS 14.0, *) {
+                pipController?.canStartPictureInPictureAutomaticallyFromInline = autoPictureInPicture
+            }
+        }
+    }
+
     // S-native-01 (finding mobile-native-029): REAL @objc stored properties —
     // RCT_EXPORT_VIEW_PROPERTY(volume/muted) set them via KVC on the view (the
     // old private ivars had no setter, so the props were a fiction), and the
@@ -573,7 +600,12 @@ class PhlixPlayerViewWrapper: UIView {
                 // Applied on BOTH doors: a retained controller must keep the
                 // auto-start claim on every load, not just the one that minted
                 // it (player-recreation law, playbackRate precedent).
-                pipController?.canStartPictureInPictureAutomaticallyFromInline = true
+                // S-mnative-018 (finding mobile-native-019): the claim now
+                // rides the `autoPictureInPicture` prop instead of a literal
+                // `true` — the default (true) is the shipped iOS posture, so
+                // the S-mnative-011 arm's shape (claim at the `if let layer`
+                // level, outside the mint branch, on both doors) is unchanged.
+                pipController?.canStartPictureInPictureAutomaticallyFromInline = autoPictureInPicture
             }
         }
 

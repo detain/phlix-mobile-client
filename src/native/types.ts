@@ -43,6 +43,26 @@ export interface PhlixPlayerViewProps {
    * + this prop) is fully wired; verify on-device before relying on it.
    */
   subtitleUrl?: string;
+  /**
+   * S-mnative-018 (finding mobile-native-019): the Home-button PiP parity
+   * gate. iOS auto-enters picture-in-picture when the app goes to the
+   * background (`canStartPictureInPictureAutomaticallyFromInline`), while
+   * Android's `onHostPause` pauses playback — the Home button behaved
+   * oppositely per platform and the divergence was undocumented. The owner
+   * ruling (n22, 2026-12-27) keeps the shipped iOS posture as the default and
+   * gates it behind this switch: `true` (default) floats the tile, `false`
+   * pauses on background like Android.
+   *
+   * iOS-only PROP: Android exposes no auto-enter-PiP-on-background API, so
+   * there is nothing to gate there — its pause IS the off posture. PlayerScreen
+   * passes the value on both platforms (Android's manager declares no
+   * `@ReactProp` for it, so React Native drops it inertly — the theater guard
+   * is the UI: the Settings row renders behind `Platform.OS === 'ios'`, the
+   * labeled-divergence shape of PHLIX_PLAYER_ANDROID_ONLY_COMMANDS, inverted).
+   * NOTE(E3-native): like every other native rendering leg, the floating
+   * behavior is device-verified only.
+   */
+  autoPictureInPicture?: boolean;
   /** M-MOBILE-90 (review mobile__crossfe Minor 17): the view is laid out
    *  with a style from JS (`styles.player`) — the shadow interface in
    *  PlayerScreen carried it; the canonical type must, or every consumer

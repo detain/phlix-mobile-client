@@ -95,7 +95,10 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   Notifications, Server and About (an Admin card appears only for server
   administrators) — with real switches inside them. **Playback**: **Start
   playing automatically** and
-  **Auto-play next episode**, plus a **Default video quality** row that opens a
+  **Auto-play next episode**, plus **Auto picture-in-picture** (iOS only —
+  leaving the app floats the video in a system PiP window while ON, the shipped
+  posture, and pauses playback like Android does when OFF; see
+  [docs/pip.md](docs/pip.md)), plus a **Default video quality** row that opens a
   picker — **Auto**, 2160p (4K), 1080p (Full HD), 720p (HD), 480p (SD) — whose
   choice seeds every player session, plus **Audio language** and **Subtitle
   language** rows that open curated pickers whose pick is saved to your
@@ -272,6 +275,7 @@ Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keych
 | [DEVELOPER.md](DEVELOPER.md) | Architecture deep-dive: source layout, navigation, API layer, state, native modules |
 | [docs/signing.md](docs/signing.md) | Release signing for Android (keystore) and iOS (certificates, profiles, exportOptions) |
 | [docs/themes.md](docs/themes.md) | Which themes actually render on this client and what Settings → Appearance → Theme writes (built-ins, plugin layering, unknown-id disclosure) |
+| [docs/pip.md](docs/pip.md) | Home-button picture-in-picture: the iOS-auto-floats / Android-pauses divergence (mobile-native-019), what Settings → Playback → Auto picture-in-picture chooses, and why the row is iOS-only |
 | [docs/data-safety.md](docs/data-safety.md) | Google Play Data-Safety / App Store privacy-label working worksheet — every collection site traced to a code cite |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Privacy policy draft source text — STATUS: DRAFT; publication and the store-listing answers are owner-gated (open questions enumerated there) |
 | [CHANGELOG.md](CHANGELOG.md) | Landed-change history (repo-local format, see its header preamble) |
