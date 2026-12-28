@@ -693,6 +693,14 @@ beforeEach(() => {
   mockTranscodeManager.prepare.mockReturnValue({
     promise: Promise.resolve(LADDER),
     cancel: jest.fn(),
+    // S-mdata-038: the default fake handle carries the re-mint seam too, so
+    // a sibling suite that fires a second error off the settled ladder gets
+    // a callable (unused) rePrepare instead of a TypeError.
+    rePrepare: jest.fn(() => ({
+      promise: Promise.resolve(LADDER),
+      cancel: jest.fn(),
+      rePrepare: jest.fn(),
+    })),
   });
 });
 
@@ -3575,6 +3583,172 @@ describe('PlayerScreen — signed-URL re-mint retry precedes the transcode fallb
     // No retry swap happened; the src change below is the transcode's own.
     const player = findPlayer(h.host.tree);
     expect(player!.props.src).toBe('https://cdn/master.m3u8');
+  });
+});
+
+// S-mdata-038 (finding mobile-data-034): once the transcode fallback HAS won,
+// the live source is the signed HLS ladder — and its master URL is a one-shot
+// artifact. When the server's playlist TTL passes mid-watch, the master itself
+// 404/403s and until now the error stuck until remount. The error rail now
+// re-stamps fresh master bytes through the settled handle's rePrepare() seam,
+// AT MOST once per expiry episode (hlsRemintAttempted, reset per load with its
+// siblings). Keyed on the SOURCE being the settled ladder, not on parsing the
+// native error text (the bridge scrubs signed query bytes off the message —
+// S-native-20 — so no reliable status field crosses; same law as S-mnative-034).
+describe('PlayerScreen — HLS master re-mint on mid-play expiry (S-mdata-038)', () => {
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+  });
+
+  const firePlayerError = (
+    h: { host: HookHost; rerender: () => unknown },
+    message: string,
+  ) => {
+    const player = findPlayer(h.host.tree);
+    (player!.props.onError as (e: unknown) => void)({
+      nativeEvent: { error: message },
+    });
+    h.rerender();
+  };
+
+  const REFRESHED = {
+    masterUrl: 'https://cdn/master2.m3u8',
+    subtitles: [],
+    variants: [],
+  };
+
+  /**
+   * Bring the screen up ON the resolved ladder with an observable seam:
+   * the settled fallback handle's rePrepare() is a jest.fn handing back a
+   * fresh handle whose promise resolves the re-minted ladder.
+   */
+  async function bootOnSettledLadder() {
+    const rePrepare = jest.fn(() => ({
+      promise: Promise.resolve(REFRESHED),
+      cancel: jest.fn(),
+      rePrepare: jest.fn(),
+    }));
+    mockTranscodeManager.prepare.mockReturnValue({
+      promise: Promise.resolve(LADDER),
+      cancel: jest.fn(),
+      rePrepare,
+    });
+    const h = await bootDirectPlay();
+    await triggerTranscode(h);
+    // The fallback won: the player is on the HLS master.
+    expect(findPlayer(h.host.tree)!.props.src).toBe('https://cdn/master.m3u8');
+    return { h, rePrepare };
+  }
+
+  const MASTER_EXPIRED = 'HTTP 403 Forbidden (signed master playlist expired)';
+
+  it('master expiry on the settled ladder re-mints through the seam and re-points the player at fresh bytes', async () => {
+    const { h, rePrepare } = await bootOnSettledLadder();
+    // Park the live clock somewhere real so the resume law is observable.
+    (findPlayer(h.host.tree)!.props.onProgress as (e: unknown) => void)({
+      nativeEvent: { currentTime: 300, duration: 600 },
+    });
+    h.rerender();
+
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+
+    // The seam ran ONCE; the manager's fresh-prepare path was not re-entered
+    // (direct-play fallback precedence unchanged — transcodeAttempted still
+    // governs the flip, and this is a different leg entirely).
+    expect(rePrepare).toHaveBeenCalledTimes(1);
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+    // The player rides the re-minted master…
+    const player = findPlayer(h.host.tree);
+    expect(player!.props.src).toBe('https://cdn/master2.m3u8');
+    // …and resumes from the LIVE position (G3 finding-1 law, same as the
+    // first fallback swap), not the mount-time one.
+    expect(player!.props.startPosition).toBe(300);
+    // No error UI: the cure took.
+    expect(findEl(h.host.tree, (el) => el.type === ErrorView)).toBeNull();
+  });
+
+  it('AT MOST one re-mint per expiry episode: the second expiry error surfaces, no storm', async () => {
+    const { h, rePrepare } = await bootOnSettledLadder();
+
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+    expect(rePrepare).toHaveBeenCalledTimes(1);
+
+    // The re-minted bytes expire too (same episode): the guard is spent, so
+    // the rail must NOT re-stamp again — the viewer sees the error instead
+    // of a request storm against the server.
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+
+    expect(rePrepare).toHaveBeenCalledTimes(1);
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+    const error = findEl(h.host.tree, (el) => el.type === ErrorView);
+    expect(error).not.toBeNull();
+    expect(error!.props.message).toBe(MASTER_EXPIRED);
+  });
+
+  it('no-op while the fallback is still in flight: an unsettled ladder has no seam to spend', async () => {
+    // The fallback's promise never resolves — masterHandleRef stays null.
+    const rePrepare = jest.fn();
+    let release: (value: unknown) => void = () => {};
+    mockTranscodeManager.prepare.mockReturnValue({
+      promise: new Promise((resolve) => {
+        release = resolve;
+      }),
+      cancel: jest.fn(),
+      rePrepare,
+    });
+    const h = await bootDirectPlay();
+    await triggerTranscode(h);
+
+    // An error while the ladder is pending must not conjure a re-mint; the
+    // pre-existing surface path (guards spent) still applies unchanged.
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+    expect(rePrepare).not.toHaveBeenCalled();
+    expect(mockTranscodeManager.prepare).toHaveBeenCalledTimes(1);
+    expect(findEl(h.host.tree, (el) => el.type === ErrorView)).not.toBeNull();
+    release(LADDER);
+    h.host.unmount();
+    mountedHost = null;
+  });
+
+  it('episode guard is per load generation: a fresh load re-arms the single re-mint', async () => {
+    const { h, rePrepare } = await bootOnSettledLadder();
+    // Spend the episode: one cure, then a second expiry surfaces the error.
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+    expect(rePrepare).toHaveBeenCalledTimes(1);
+    const error = findEl(h.host.tree, (el) => el.type === ErrorView);
+    expect(error).not.toBeNull();
+
+    // The retry is a NEW load generation: the guards reset with their
+    // siblings in loadPlaybackInfo.
+    (error!.props.onRetry as () => void)();
+    await flush();
+    h.rerender();
+    // Back on direct play (the mock mints the same default URL).
+    expect(findPlayer(h.host.tree)!.props.src).toBe('https://cdn/direct.mp4');
+
+    // Fallback again (fresh generation), then one expiry error re-mints.
+    await triggerTranscode(h);
+    expect(findPlayer(h.host.tree)!.props.src).toBe('https://cdn/master.m3u8');
+    firePlayerError(h, MASTER_EXPIRED);
+    await flush();
+    h.rerender();
+
+    // One per episode, not one per screen: the seam ran again.
+    expect(rePrepare).toHaveBeenCalledTimes(2);
   });
 });
 

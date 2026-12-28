@@ -660,6 +660,15 @@ const PlayerScreen: React.FC = () => {
   const remintAttempted = useRef(false);
   // Active prepare handle so we can cancel polling on unmount / re-load.
   const prepareHandleRef = useRef<PrepareHandle | null>(null);
+  // S-mdata-038 (finding mobile-data-034): the SETTLED fallback handle, kept
+  // so a mid-play master expiry (the signed HLS master itself 404/403s once
+  // its TTL passes) can re-stamp fresh bytes through the rePrepare() seam
+  // instead of sticking the error until remount. Guarded by the one-shot
+  // below — same per-load generation law as remintAttempted/transcodeAttempted
+  // (an "expiry episode" is one load generation; a second expiry error after
+  // the single cure surfaces rather than storming the server).
+  const masterHandleRef = useRef<PrepareHandle | null>(null);
+  const hlsRemintAttempted = useRef(false);
 
   // ── E3: markers (SECONDS) ────────────────────────────────────────────────
   const [introMarker, setIntroMarker] = useState<Marker | null>(null);
@@ -1273,6 +1282,13 @@ const PlayerScreen: React.FC = () => {
       prepareHandleRef.current = null;
       transcodeAttempted.current = false;
       remintAttempted.current = false;
+      // S-mdata-038: a fresh load is a new error generation — the master
+      // re-mint budget resets with the siblings above, and the settled
+      // fallback handle from the prior load is dropped (the cancel() at the
+      // top of this try only covers an in-flight one; a settled handle is
+      // harmless but must never re-mint into a new item).
+      masterHandleRef.current = null;
+      hlsRemintAttempted.current = false;
       setPreparingTranscode(false);
       setTranscodeProgress(0);
       // S407: every load starts from empty rails; playback-info (loadMarkers)
@@ -1466,6 +1482,126 @@ const PlayerScreen: React.FC = () => {
   };
 
   /**
+   * S-mdata-038 (finding mobile-data-034): THE shared ladder path — the
+   * first transcode fallback and a mid-play master re-mint both land here,
+   * so every swap obeys the same G3 finding-1 resume law, rebuilds the same
+   * rails, and leaves the same settled handle behind. AVOIDS the two-call-site
+   * drift the fallback used to carry: one body, two thin callers below.
+   * The settled handle is retained in `masterHandleRef` so the error rail
+   * can reach the `rePrepare()` seam when the signed master 404/403s later.
+   */
+  const applyTranscodeLadder = useCallback(
+    async (handle: PrepareHandle): Promise<void> => {
+      try {
+        const { masterUrl, subtitles, variants } = await handle.promise;
+
+        // G3: seed the quality pick from the persisted default, then pick the URL
+        // to play — the master for Auto (native ABR), or a pinned rung's own
+        // media playlist. `defaultQuality` is thereby actually READ + APPLIED.
+        const seeded = seedQualitySelection(defaultQuality, variants);
+        const playUrl = resolveQualityUrl(variants, seeded, masterUrl);
+        setQualityVariants(variants);
+        setQualityMasterUrl(masterUrl);
+        setSelectedQuality(seeded);
+
+        const hlsStreamInfo: StreamInfo = {
+          url: playUrl,
+          stream_url: playUrl,
+          protocol: 'hls',
+          container: 'hls',
+          size: 0,
+          bitrate: 0,
+          duration_seconds: 0,
+        };
+        // playjump incident class: the fallback swap obeys the SAME G3 finding-1
+        // law `handleQualitySelect` owns — a native player restarts the item from
+        // `startPosition` on a `src` change, so re-point it at the LIVE playback
+        // position read from `currentPositionRef` BEFORE swapping. Without this a
+        // mid-play direct→transcode flip (e.g. an expired signed URL) jumped back
+        // to the mount-time resume point, or to 0 on a fresh play.
+        const resumeAt = Math.max(0, currentPositionRef.current || 0);
+        setPlayerStartPosition(resumeAt);
+        setStreamInfo(hlsStreamInfo);
+        setPlayerStreamInfo(hlsStreamInfo);
+        // S-ui-18 (phlix-mobile-ui-022): belt-and-braces reset — the source is
+        // now a SERVER ladder, so no offline claim may survive this swap (the
+        // Offline badge and the suppressed cellular notice must never describe
+        // a streaming source). Post-gate-cure a local file cannot reach here;
+        // this pins the invariant for any future route into the fallback.
+        setIsOfflineMode(false);
+
+        // Expose the signed VTT tracks from the transcode response as a picker.
+        // S404: rows carry the honest wire `SubtitleTrack` shape (the
+        // StreamTrackShaper emission; re-verified at contracts v0.5.7's
+        // wire-truth rewrite — every subtitle row the server shapes carries
+        // `delivery: 'external'` (S507/AD-8: subtitles reach the player as
+        // signed sidecar URLs, never muxed), so these rows do too).
+        // These particular rows are client-synthesised from the transcode
+        // `subtitles[]` envelope (`{language,url}`): ordinals are positional,
+        // `label` takes the server's display-string slot (exactly what the old
+        // fictional `display_title` held — display behavior unchanged), and
+        // `source` marks the client-side provenance.
+        // S407 reconciliation (the handoff note above is now resolved): a
+        // transcode REPLACES the playback-info subtitle rail, it does not merge
+        // with it — the playable source is now the HLS master and only THESE
+        // rows describe its subtitles. loadMarkers honours this precedence
+        // (skips its subtitle feed once `transcodeAttempted.current` is set).
+        const tracks: SubtitleTrack[] = subtitles.map((s, i) => ({
+          id: `tx-${i}`,
+          index: i,
+          stream_index: i,
+          language: s.language,
+          label: s.language,
+          codec: 'vtt',
+          source: 'transcode',
+          delivery: 'external',
+          hearing_impaired: false,
+          url: s.url,
+        }));
+        setSubtitleTracks(tracks);
+        // S-mobile-once-22: the transcode synth rail seeds from the stored
+        // default exactly like the playback-info rail — a matching VTT row is
+        // picked, no match keeps today's Off (null).
+        const seededTranscode = seedTrackForLanguage(
+          tracks,
+          useSettingsStore.getState().defaultSubtitleLanguage,
+        );
+        setSelectedSubtitleId(seededTranscode ? seededTranscode.id : null);
+        seededLanguagesRef.current = [
+          useSettingsStore.getState().defaultSubtitleLanguage,
+          useSettingsStore.getState().defaultAudioLanguage,
+        ];
+        // S-mdata-038: the ladder is now the LIVE source — retain the settled
+        // handle so a later master expiry has a re-mint seam to re-stamp
+        // through. Set only on success: a failed/cancelled ladder must not
+        // hand the rail a dead handle.
+        masterHandleRef.current = handle;
+      } catch (err) {
+        // P5-S5: Check for access-schedule / stream-limit errors first.
+        const accessError = detectAccessStreamError(err);
+        if (accessError) {
+          // S-ui-36 (phlix-mobile-ui-051): same law as the loadPlaybackInfo
+          // arm — the Alert must not dismiss into the bare placeholder.
+          setError(accessError.message);
+          Alert.alert('Playback error', accessError.message, [
+            { text: 'OK', onPress: () => navigation.goBack() },
+          ]);
+          return;
+        }
+        // A cancel (unmount) should not surface an error to the user.
+        const message = apiErrorMessage(err, 'Transcode failed');
+        if (message !== 'Transcode preparation cancelled') {
+          setError(message);
+        }
+      } finally {
+        prepareHandleRef.current = null;
+        setPreparingTranscode(false);
+      }
+    },
+    [defaultQuality, setSubtitleTracks, setSelectedSubtitleId, setPlayerStreamInfo, navigation],
+  );
+
+  /**
    * Transcode fallback: start the HLS transcode and poll until the playlist is
    * ready, then swap the player `src` to the signed master URL. Triggered when
    * direct play errors out (once per load). Polling is cancelled on unmount.
@@ -1484,107 +1620,34 @@ const PlayerScreen: React.FC = () => {
     });
     prepareHandleRef.current = handle;
 
-    try {
-      const { masterUrl, subtitles, variants } = await handle.promise;
+    await applyTranscodeLadder(handle);
+  }, [itemId, applyTranscodeLadder]);
 
-      // G3: seed the quality pick from the persisted default, then pick the URL
-      // to play — the master for Auto (native ABR), or a pinned rung's own
-      // media playlist. `defaultQuality` is thereby actually READ + APPLIED.
-      const seeded = seedQualitySelection(defaultQuality, variants);
-      const playUrl = resolveQualityUrl(variants, seeded, masterUrl);
-      setQualityVariants(variants);
-      setQualityMasterUrl(masterUrl);
-      setSelectedQuality(seeded);
+  /**
+   * S-mdata-038 (finding mobile-data-034): mid-play master re-mint. When the
+   * signed HLS master ITSELF expires (its TTL passing under a longer watch —
+   * the honest conditionality is recorded in the lane report: this only bites
+   * when the server's playlist TTL is shorter than the watch time), the
+   * settled fallback handle re-stamps fresh master + rendition bytes through
+   * the `rePrepare()` seam. The server reuses the finished job, so this is
+   * normally one POST with no re-encode. The CALLER (handlePlayerError)
+   * spends the one-shot `hlsRemintAttempted` guard before invoking this, so
+   * an expiry episode gets AT MOST one re-mint; a second expiry error
+   * surfaces to the viewer instead of storming the server.
+   */
+  const remintHlsMaster = useCallback(
+    async (source: PrepareHandle): Promise<void> => {
+      setError(null);
+      setPreparingTranscode(true);
+      setTranscodeProgress(0);
 
-      const hlsStreamInfo: StreamInfo = {
-        url: playUrl,
-        stream_url: playUrl,
-        protocol: 'hls',
-        container: 'hls',
-        size: 0,
-        bitrate: 0,
-        duration_seconds: 0,
-      };
-      // playjump incident class: the fallback swap obeys the SAME G3 finding-1
-      // law `handleQualitySelect` owns — a native player restarts the item from
-      // `startPosition` on a `src` change, so re-point it at the LIVE playback
-      // position read from `currentPositionRef` BEFORE swapping. Without this a
-      // mid-play direct→transcode flip (e.g. an expired signed URL) jumped back
-      // to the mount-time resume point, or to 0 on a fresh play.
-      const resumeAt = Math.max(0, currentPositionRef.current || 0);
-      setPlayerStartPosition(resumeAt);
-      setStreamInfo(hlsStreamInfo);
-      setPlayerStreamInfo(hlsStreamInfo);
-      // S-ui-18 (phlix-mobile-ui-022): belt-and-braces reset — the source is
-      // now a SERVER ladder, so no offline claim may survive this swap (the
-      // Offline badge and the suppressed cellular notice must never describe
-      // a streaming source). Post-gate-cure a local file cannot reach here;
-      // this pins the invariant for any future route into the fallback.
-      setIsOfflineMode(false);
+      const handle = source.rePrepare();
+      prepareHandleRef.current = handle;
 
-      // Expose the signed VTT tracks from the transcode response as a picker.
-      // S404: rows carry the honest wire `SubtitleTrack` shape (the
-      // StreamTrackShaper emission; re-verified at contracts v0.5.7's
-      // wire-truth rewrite — every subtitle row the server shapes carries
-      // `delivery: 'external'` (S507/AD-8: subtitles reach the player as
-      // signed sidecar URLs, never muxed), so these rows do too).
-      // These particular rows are client-synthesised from the transcode
-      // `subtitles[]` envelope (`{language,url}`): ordinals are positional,
-      // `label` takes the server's display-string slot (exactly what the old
-      // fictional `display_title` held — display behavior unchanged), and
-      // `source` marks the client-side provenance.
-      // S407 reconciliation (the handoff note above is now resolved): a
-      // transcode REPLACES the playback-info subtitle rail, it does not merge
-      // with it — the playable source is now the HLS master and only THESE
-      // rows describe its subtitles. loadMarkers honours this precedence
-      // (skips its subtitle feed once `transcodeAttempted.current` is set).
-      const tracks: SubtitleTrack[] = subtitles.map((s, i) => ({
-        id: `tx-${i}`,
-        index: i,
-        stream_index: i,
-        language: s.language,
-        label: s.language,
-        codec: 'vtt',
-        source: 'transcode',
-        delivery: 'external',
-        hearing_impaired: false,
-        url: s.url,
-      }));
-      setSubtitleTracks(tracks);
-      // S-mobile-once-22: the transcode synth rail seeds from the stored
-      // default exactly like the playback-info rail — a matching VTT row is
-      // picked, no match keeps today's Off (null).
-      const seededTranscode = seedTrackForLanguage(
-        tracks,
-        useSettingsStore.getState().defaultSubtitleLanguage,
-      );
-      setSelectedSubtitleId(seededTranscode ? seededTranscode.id : null);
-      seededLanguagesRef.current = [
-        useSettingsStore.getState().defaultSubtitleLanguage,
-        useSettingsStore.getState().defaultAudioLanguage,
-      ];
-    } catch (err) {
-      // P5-S5: Check for access-schedule / stream-limit errors first.
-      const accessError = detectAccessStreamError(err);
-      if (accessError) {
-        // S-ui-36 (phlix-mobile-ui-051): same law as the loadPlaybackInfo
-        // arm — the Alert must not dismiss into the bare placeholder.
-        setError(accessError.message);
-        Alert.alert('Playback error', accessError.message, [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
-        return;
-      }
-      // A cancel (unmount) should not surface an error to the user.
-      const message = apiErrorMessage(err, 'Transcode failed');
-      if (message !== 'Transcode preparation cancelled') {
-        setError(message);
-      }
-    } finally {
-      prepareHandleRef.current = null;
-      setPreparingTranscode(false);
-    }
-  }, [itemId, defaultQuality, setSubtitleTracks, setSelectedSubtitleId, setPlayerStreamInfo, navigation]);
+      await applyTranscodeLadder(handle);
+    },
+    [applyTranscodeLadder],
+  );
 
   /**
    * G3: apply a quality pick. Persists the choice to `defaultQuality` and swaps
@@ -2078,6 +2141,31 @@ const PlayerScreen: React.FC = () => {
 
   const handlePlayerError = useCallback((event: NativeSyntheticEvent<{ error: string }>) => {
     const { error: errorMessage } = event.nativeEvent;
+    // S-mdata-038 (finding mobile-data-034): the master-expiry leg runs
+    // BEFORE the direct-play gate. A failure while the LIVE source is the
+    // server HLS ladder is most often the signed master's own TTL passing
+    // mid-play; the settled fallback handle (masterHandleRef — only non-null
+    // after a ladder actually resolved) re-stamps fresh bytes through the
+    // rePrepare() seam, AT MOST once per expiry episode (hlsRemintAttempted
+    // is the sequence guard, reset per load with its siblings). A second
+    // expiry in the same generation falls through: the direct-play gate
+    // cannot fire for a protocol 'hls' source, so the error surfaces to the
+    // viewer — no storm. The native bridge hands JS a prose string with no
+    // reliable status field (S-native-20 scrubs the signed query off the
+    // message), so — same law as the S-mnative-034 direct-play arm — the
+    // cure is keyed on the SOURCE, not on parsing the error text.
+    if (
+      !isLiveStream &&
+      streamInfo?.protocol === 'hls' &&
+      masterHandleRef.current !== null &&
+      !hlsRemintAttempted.current
+    ) {
+      hlsRemintAttempted.current = true;
+      const source = masterHandleRef.current;
+      // eslint-disable-next-line no-void -- intentional fire-and-forget; the fn owns its errors
+      void remintHlsMaster(source);
+      return;
+    }
     // First direct-play failure of an error generation re-mints the signed
     // URL and retries once (S-mnative-034: an expired-HMAC 401 is cured by
     // fresh bytes, not by a server transcode); the retry's own failure
@@ -2106,7 +2194,7 @@ const PlayerScreen: React.FC = () => {
       return;
     }
     setError(errorMessage || 'Playback error');
-  }, [isLiveStream, startTranscodeFallback, streamInfo, remintDirectPlayRetry]);
+  }, [isLiveStream, startTranscodeFallback, remintHlsMaster, streamInfo, remintDirectPlayRetry]);
 
   // MOB-15: a grouped member's pause/play is LOCAL only; say so at the
   // button (mirrors the seek bar's member hint) for a few seconds.

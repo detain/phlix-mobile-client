@@ -398,4 +398,136 @@ describe('TranscodeManager', () => {
       await expectation;
     });
   });
+
+  // S-mdata-038 (finding mobile-data-034): the master re-mint seam. The
+  // signed master/variant URLs in a resolved PrepareResult are one-shot
+  // artifacts; when the HLS master itself 404/403s mid-play (its TTL passing
+  // under a longer watch), the caller re-stamps fresh bytes through
+  // handle.rePrepare() instead of remounting. The primitive is a plain
+  // stateless re-prepare of the SAME item with the SAME options — the
+  // sequence guard ("at most once per expiry episode") is the CALLER's rail
+  // law (PlayerScreen owns it); these pins hold the seam's own contract.
+  describe('rePrepare (S-mdata-038 master re-mint seam)', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('re-runs the ladder for the SAME item and resolves a fresh handle', async () => {
+      mockedClient.post
+        .mockResolvedValueOnce(makeJob({ status: 'ready', reused: true }))
+        .mockResolvedValueOnce(
+          makeJob({
+            status: 'ready',
+            reused: true,
+            master_url: 'https://srv/hls/job-1/master.m3u8?sig=fresh',
+            hls_url: 'https://srv/hls/job-1/master.m3u8?sig=fresh',
+          }),
+        );
+
+      const first = transcodeManager.prepare('m1');
+      await jest.runOnlyPendingTimersAsync();
+      const r1 = await first.promise;
+
+      const second = first.rePrepare();
+      await jest.runOnlyPendingTimersAsync();
+      const r2 = await second.promise;
+
+      // Same item re-posted: the server reuses the finished job, so the
+      // second leg short-circuits on the start response (no re-encode).
+      expect(mockedClient.post).toHaveBeenCalledTimes(2);
+      expect(mockedClient.post).toHaveBeenLastCalledWith(
+        '/media/m1/transcode',
+        undefined,
+        undefined,
+      );
+      // Fresh bytes on the new handle; the old result is a one-shot artifact
+      // that stays exactly as handed out.
+      expect(r2.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=fresh');
+      expect(r1.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+      expect(second).not.toBe(first);
+    });
+
+    it('is independent of a cancelled old handle: the re-mint runs its own fresh ladder', async () => {
+      mockedClient.post
+        .mockResolvedValueOnce(makeJob({ status: 'encoding' }))
+        .mockResolvedValueOnce(makeJob({ status: 'ready', reused: true }));
+
+      const first = transcodeManager.prepare('m1', { pollIntervalMs: 1000 });
+      const expectation = expect(first.promise).rejects.toThrow(/cancelled/);
+      await jest.runOnlyPendingTimersAsync();
+      first.cancel();
+      await expectation;
+
+      // A stale handle still answers rePrepare() — the caller's rail owns the
+      // sequence guard; the primitive never inherits the old cancellation.
+      const second = first.rePrepare();
+      await jest.runOnlyPendingTimersAsync();
+      const r2 = await second.promise;
+
+      expect(r2.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+      expect(mockedClient.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves the old handle untouched: cancelling the settled old one does not disturb the new ladder', async () => {
+      mockedClient.post
+        .mockResolvedValueOnce(makeJob({ status: 'ready', reused: true }))
+        .mockResolvedValueOnce(makeJob({ status: 'encoding' }));
+      mockedClient.get.mockResolvedValueOnce(
+        makeStatus({ status: 'ready', playlist_ready: true }),
+      );
+
+      const first = transcodeManager.prepare('m1', { pollIntervalMs: 1000 });
+      await jest.runOnlyPendingTimersAsync();
+      const r1 = await first.promise;
+      expect(r1.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+
+      const second = first.rePrepare();
+      // The prior generation's unmount cleanup (cancel on the OLD handle)
+      // must not reject or poison the in-flight re-mint.
+      first.cancel();
+      await jest.runOnlyPendingTimersAsync();
+      const r2 = await second.promise;
+
+      expect(r2.masterUrl).toBe('https://srv/hls/job-1/master.m3u8?sig=a');
+      expect(mockedClient.get).toHaveBeenCalledTimes(1);
+      // Tidy: the new ladder is settled; releasing its handle is a no-op.
+      second.cancel();
+    });
+
+    it('carries the original opts: profile and poll cadence flow into the re-mint', async () => {
+      mockedClient.post
+        .mockResolvedValueOnce(makeJob({ status: 'ready', reused: true }))
+        .mockResolvedValueOnce(makeJob({ status: 'encoding' }));
+      mockedClient.get.mockResolvedValueOnce(
+        makeStatus({ status: 'ready', playlist_ready: true }),
+      );
+
+      const onProgress = jest.fn();
+      const first = transcodeManager.prepare('m1', {
+        profile: 'tv-4k',
+        pollIntervalMs: 1000,
+        onProgress,
+      });
+      await jest.runOnlyPendingTimersAsync();
+      await first.promise;
+
+      const second = first.rePrepare();
+      await jest.runOnlyPendingTimersAsync();
+      await second.promise;
+
+      // Profile re-sent on the re-mint POST.
+      expect(mockedClient.post).toHaveBeenLastCalledWith(
+        '/media/m1/transcode',
+        undefined,
+        { params: { profile: 'tv-4k' } },
+      );
+      // The re-mint polls on the SAME cadence and the SAME progress sink
+      // still receives it.
+      expect(mockedClient.get).toHaveBeenCalledTimes(1);
+      expect(onProgress).toHaveBeenCalledWith(0);
+    });
+  });
 });

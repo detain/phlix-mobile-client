@@ -58,6 +58,28 @@ export interface PrepareHandle {
    * unhandled-rejection bug AT THE CALL SITE, not in the manager.
    */
   cancel: () => void;
+  /**
+   * S-mdata-038 (finding mobile-data-034): the master re-mint seam.
+   *
+   * The signed master/variant URLs inside a resolved `PrepareResult` are
+   * one-shot artifacts: when the HLS master itself 404/403s mid-play (the
+   * playlist signature outliving its TTL), the caller re-stamps fresh bytes
+   * through this method instead of remounting the player. It runs the SAME
+   * prepare ladder for the SAME item with the SAME options and returns a
+   * NEW handle — the server reuses the finished job, so the ladder normally
+   * short-circuits on the start response (one POST, no re-encode); if the
+   * job has since been evicted, the new ladder re-encodes and polls exactly
+   * like a first prepare. The old handle is untouched: a settled promise
+   * stays settled.
+   *
+   * The returned handle is a full prepare handle, and the SAME ownership
+   * laws apply: the CALLER adopts it for its lifecycle (cancel on unmount,
+   * own the catch per the cancel() note above). Sequence-guarding is the
+   * CALLER's rail law, not this primitive's: rePrepare() is stateless and
+   * repeatable; "at most one re-mint per expiry episode" is enforced where
+   * the errors arrive (PlayerScreen's error rail).
+   */
+  rePrepare: () => PrepareHandle;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1500;
@@ -283,6 +305,12 @@ class TranscodeManager {
         }
         rejectOuter?.(new Error('Transcode preparation cancelled'));
       },
+      // S-mdata-038 (finding mobile-data-034): the master re-mint seam is a
+      // fresh prepare of the SAME item with the SAME options — the ladder is
+      // stateless by design, so the caller (which owns the sequence guard)
+      // simply adopts the new handle. `this.prepare` is called dynamically
+      // so a manager subclass/test double stays in the loop.
+      rePrepare: () => this.prepare(itemId, opts),
     };
   }
 }
