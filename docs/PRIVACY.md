@@ -21,7 +21,10 @@ Phlix Mobile is a **client for a media server you (or your household) run**.
 It has no Phlix-operated backend of its own for your media data: everything
 the app sends goes to the **server URL you type in** (the login screen's
 server field), and optionally through the **hub-relay domain
-`relay.phlix.app`** only when you enable Hub remote access. The app contains
+`relay.phlix.app`** only when you enable Hub remote access. The one
+exception is the build-time fallback host `https://api.phlix.app`, which an
+install with a BLANK server field dials in place of a configured server —
+disclosed as item 3 of the next section (S-monce-035). The app contains
 **no third-party analytics, advertising, or crash-reporting SDKs** — its
 dependency list (`package.json`) is React Native, the navigation/storage/
 keychain/notification primitives it uses directly, and the `@phlix/*` wire
@@ -63,7 +66,14 @@ migration never deletes the only copy.
    and enable remote access:** the Hub's own JWT pair and relay commands so the
    Hub can route your remote sessions to your server. The relay domain is a
    supply-chain pin re-verified at every release (`docs/signing.md`).
-3. **Nowhere else.** No analytics beacons, no ad IDs, no crash uploads, no
+3. **To the build-time fallback host (`https://api.phlix.app`) — only when you
+   leave the server field blank:** this is the project's designated hosted
+   demo/reviewer server (S-monce-035; README §Reviewer access), not a
+   telemetry endpoint. Whatever the app would send to a configured server
+   (item 1) goes to it instead, under the same retention rules as any other
+   server instance. Its operational status is re-proven at every release by
+   the `docs/signing.md` Release Checklist hosted-demo row.
+4. **Nowhere else.** No analytics beacons, no ad IDs, no crash uploads, no
    telemetry endpoints in the code or the dependency graph.
 
 ## Transport security (honest statement)
@@ -140,10 +150,18 @@ are an open question (Q6), not a claim made here.
   carrying session material), or does each Hub admin own that disclosure?
 - **Q6 — age rating / children:** Play's target-audience and families
   declarations for an app whose catalog is operator-defined.
-- **Q7 — the `https://api.phlix.app` build-time fallback** in
-  `src/api/client.ts`'s base-URL resolution: if that endpoint is not operated,
-  it should be removed or disclosed; the policy above only describes
-  user-configured servers and the Hub relay.
+- **Q7 — RESOLVED by disclosure (S-monce-035, 2026-12-28):** the
+  `https://api.phlix.app` build-time fallback in `src/api/client.ts`'s
+  base-URL resolution is the designated hosted demo/reviewer server (README
+  §Reviewer access), and the policy now discloses it as such in "What the
+  app sends over the network" item 3. The residual half of the question —
+  whether the host is actually operated — is no longer an open drafting
+  question but a release-gating fact: the `docs/signing.md` Release
+  Checklist hosted-demo row must tick (host live, seeded library, reviewer
+  credentials current, clean-install login proven) before any store
+  submission. Honest state at resolution: the domain did not resolve on
+  2026-12-28, so the row stands UNtickable until owner infra stands the
+  demo up; the default may then stay, or move, by the same checklist.
 
 ## Maintenance
 

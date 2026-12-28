@@ -495,7 +495,9 @@ The server the app talks to resolves in this priority order (implemented by
    (persisted as `serverUrl` in `src/stores/useSettingsStore.ts`).
 2. **Build-time default** — `PHLIX_BASE_URL` from the root `.env`, baked in
    by react-native-config (see step 4 above).
-3. **Hardcoded fallback** — `https://api.phlix.app`.
+3. **Hardcoded fallback** — `https://api.phlix.app`, the designated
+   hosted demo/reviewer server (S-monce-035) — see §Reviewer access
+   below for its honest operational state.
 
 ### Native Module Configuration
 
@@ -515,6 +517,30 @@ The passkey authenticator is a native module on both platforms:
 - **Android**: `android/app/src/main/java/com/phlixmobile/webauthn/PhlixWebAuthnModule.kt` + `PhlixWebAuthnPackage.kt` (registered in `MainApplication.kt`). Uses AndroidX Credential Manager, which requires the `androidx.credentials:credentials` and `:credentials-play-services-auth` dependencies (already added to `android/app/build.gradle`) and `compileSdk` 34+.
 
 The TypeScript surface is `src/native/types.ts` (`PhlixWebAuthnInterface`) wrapped by `src/native/PhlixWebAuthn.ts`. The bridge passes the server's WebAuthn options in as a JSON string and returns the authenticator's response as a JSON string; on iOS the base64url encoding/decoding happens natively in Swift, while on Android Credential Manager works directly with the WebAuthn JSON and the bridge performs no base64url conversion. The wrapper is guarded so JavaScript and Jest run fine without the native module present (passkey UI is simply hidden).
+
+### Reviewer access (S-monce-035)
+
+This app is login-gated, and store review (Apple Review guideline 2.1, and
+Google Play's equivalent pre-launch review) needs a server a reviewer can
+actually sign in to. The designated answer is the **hosted demo server** at
+the tier-3 default, `https://api.phlix.app`: an install that never touches
+the Server field dials it, so a reviewer with no other instructions can log
+in with the demo credentials. The default lives in exactly one place
+(`DEFAULT_SERVER_HOST` in `src/utils/serverLabel.ts`, consumed by
+`getServerRoot()` in `src/api/client.ts`) and the policy text discloses it
+(`docs/PRIVACY.md`).
+
+Honest operational state at the time this section landed (2026-12-28): the
+demo host is **owner infrastructure, external to this repository, and not
+yet live** — the domain does not resolve today. Standing it up with a seeded
+demo library, minting reviewer accounts, and recording their credentials is
+a host-operations action; the credentials themselves are never committed
+here (this repo is public). They belong in the App Store Connect
+review-notes / Play Console testing tracks, and the
+[docs/signing.md](docs/signing.md) Release Checklist carries the row that
+proves the story before any store submission: demo host live, credentials
+current, clean-install login proven. Until that row ticks, treat the
+default-host lane as design-only and give reviewers a server URL directly.
 
 ## Building & Running
 

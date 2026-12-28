@@ -13,6 +13,20 @@ import { t } from '../i18n';
  * MOB-16: the host the app dials when no server address is saved (client.ts
  * tier 3 default). One constant shared by the login help copy and the
  * Settings server card so the two cannot drift.
+ *
+ * S-monce-035 provenance: `api.phlix.app` is the OWNER-DESIGNATED hosted
+ * demo / reviewer server — the store-review answer to Apple Review
+ * guideline 2.1 for this login-gated app (reviewers need a server they can
+ * sign in to; the blank Server field lands here). The designation is owner
+ * infra per the ruling of 2026-12-27 (go, build-out); standing the host up
+ * with a seeded library and recording reviewer credentials is host
+ * operations, EXTERNAL to this repo, and it is gated at every release by
+ * the "Hosted demo" row of the docs/signing.md Release Checklist. The full
+ * story lives in README §Reviewer access, and the fallback is disclosed in
+ * the policy text (docs/PRIVACY.md, Q7) rather than silently trusted.
+ * Honest state when this note landed (2026-12-28): the domain does not
+ * resolve yet — nothing in this repo may claim the demo host is live until
+ * that checklist row is ticked with a proven clean-install login.
  */
 export const DEFAULT_SERVER_HOST = 'api.phlix.app';
 
