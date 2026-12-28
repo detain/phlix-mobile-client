@@ -69,15 +69,32 @@ const CATALOG_FILE_RE = /^([a-z0-9-]+)\.json$/;
 // S-ui-05/S-ui-26 settled into whole-sentence copy first.
 // [S-ui-04b] grew it with the next two fully catalog-backed modules: the
 // Settings/Home copy leaflets whose every display string is now keyed.
+// [S-mui-011] first screen batch: the duplicated-copy families (admin gate
+// pair, Live TV not-configured pair, all-fields refusal) moved behind catalog
+// keys and these files converted whole — join by converting, never by being
+// born raw.
 const PINNED_FILES = [
   'src/screens/syncplayNoticeCopy.ts',
   'src/screens/homeFailurePolicy.ts',
   'src/utils/serverLabel.ts',
   'src/utils/serverUnreachableCopy.ts',
+  'src/screens/admin/AdminFsBrowseScreen.tsx',
+  'src/screens/admin/AdminLogsScreen.tsx',
+  'src/screens/admin/AdminServerSettingsScreen.tsx',
+  'src/screens/admin/AdminAuthProvidersScreen.tsx',
+  'src/screens/LiveTvScreen.tsx',
+  'src/screens/LiveTvRecordingsScreen.tsx',
+  'src/components/settings/HubSignInModal.tsx',
 ];
 
 // Known technical values inside pinned files: never display prose.
 const KNOWN_TECHNICAL = new Set(['item', 'en', 'utf-8']);
+
+// CSS color notations are style values, not sentences — they carry letters
+// and (in the spaced rgba() form) whitespace, so the two-letters-plus-space
+// heuristic would convict them. Screens joining the pin (S-mui-011) put them
+// in StyleSheet blocks; exempt the shapes, never a prose sentence.
+const TECHNICAL_VALUE_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))$/;
 
 const KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
 const PLACEHOLDER_RE = /\{[a-z_]+\}/g;
@@ -165,7 +182,8 @@ const scanSource = (source) => {
       !isModuleSpecifier(node) &&
       !isTranslationKey(node) &&
       !KEY_RE.test(text) &&
-      !KNOWN_TECHNICAL.has(text)
+      !KNOWN_TECHNICAL.has(text) &&
+      !TECHNICAL_VALUE_RE.test(text.trim())
     ) {
       prose.push([lineOf(node.getStart(source)), text]);
     }

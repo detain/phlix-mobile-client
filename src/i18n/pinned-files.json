@@ -1,4 +1,11 @@
 [
+  "src/components/settings/HubSignInModal.tsx",
+  "src/screens/LiveTvRecordingsScreen.tsx",
+  "src/screens/LiveTvScreen.tsx",
+  "src/screens/admin/AdminAuthProvidersScreen.tsx",
+  "src/screens/admin/AdminFsBrowseScreen.tsx",
+  "src/screens/admin/AdminLogsScreen.tsx",
+  "src/screens/admin/AdminServerSettingsScreen.tsx",
   "src/screens/homeFailurePolicy.ts",
   "src/screens/syncplayNoticeCopy.ts",
   "src/utils/serverLabel.ts",

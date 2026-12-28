@@ -356,8 +356,8 @@ const AdminUsersScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );

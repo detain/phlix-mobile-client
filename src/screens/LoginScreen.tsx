@@ -23,6 +23,7 @@ import { SafeContainer } from '../components/layout';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { apiErrorMessage } from '../api/client';
+import { t } from '../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 // S-mobile-once-33 (phlix-mobile-once-033): the Quick-Connect entry
 // affordance parks `phlix://quick-connect` instead of navigating — the
 // approver screen only exists behind the auth gate, and the post-auth
@@ -225,7 +226,7 @@ const LoginScreen: React.FC = () => {
     // built-in default" (client.ts tier 3), so only the identity fields are
     // required here any more.
     if (!username.trim() || !password.trim()) {
-      setError('Please fill in all fields.');
+      setError(t('errors.fill_in_all_fields'));
       return;
     }
 
@@ -265,7 +266,7 @@ const LoginScreen: React.FC = () => {
     }
     // MW-024: same optional-server law as sign-in (see handleLogin).
     if (!username.trim() || !password.trim()) {
-      setError('Please fill in all fields.');
+      setError(t('errors.fill_in_all_fields'));
       return;
     }
     if (!email.trim()) {

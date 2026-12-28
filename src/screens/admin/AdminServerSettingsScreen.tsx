@@ -29,6 +29,7 @@ import {
   type SettingFieldKind,
 } from './adminScreenHelpers';
 import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 
 /** A row of the editable settings form, derived from the server payload. */
@@ -128,16 +129,16 @@ const AdminServerSettingsScreen: React.FC = () => {
     }
 
     if (Object.keys(patch).length === 0) {
-      Alert.alert('No changes', 'Nothing to save.');
+      Alert.alert(t('admin.server_settings.no_changes_title'), t('admin.server_settings.nothing_to_save'));
       return;
     }
 
     setSaving(true);
     try {
       await updateServerSettings(patch);
-      Alert.alert('Saved', 'Settings updated.');
+      Alert.alert('Saved', t('admin.server_settings.updated_body'));
     } catch (err) {
-      Alert.alert('Save failed', apiErrorMessage(err, 'Could not save settings.'));
+      Alert.alert(t('admin.server_settings.save_failed_title'), apiErrorMessage(err, t('admin.server_settings.save_failed_body')));
     } finally {
       setSaving(false);
     }
@@ -148,8 +149,8 @@ const AdminServerSettingsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );
@@ -176,8 +177,8 @@ const AdminServerSettingsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="⚙️"
-          title="No settings"
-          message="The server returned no editable settings."
+          title={t('admin.server_settings.empty_title')}
+          message={t('admin.server_settings.empty_body')}
         />
       </SafeContainer>
     );
@@ -187,7 +188,7 @@ const AdminServerSettingsScreen: React.FC = () => {
     <SafeContainer edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Server Settings</Text>
+          <Text style={styles.headerTitle}>{t('admin.server_settings.header_title')}</Text>
           <Text style={styles.headerSubtitle}>
             {pluralize(rows.length, 'setting')}
           </Text>
@@ -234,7 +235,7 @@ const AdminServerSettingsScreen: React.FC = () => {
           disabled={saving}
         >
           <Text style={styles.saveButtonText}>
-            {saving ? 'Saving…' : 'Save changes'}
+            {saving ? t('admin.server_settings.saving') : t('admin.server_settings.save_button')}
           </Text>
         </TouchableOpacity>
       </ScrollView>

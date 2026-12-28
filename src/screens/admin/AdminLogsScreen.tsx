@@ -23,12 +23,13 @@ import { useAdminStore } from '../../stores/useAdminStore';
 import type { LogFile } from '../../types/admin';
 import { formatBackupSize, LOG_LINE_OPTIONS, clampLogLines } from './adminScreenHelpers';
 import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
+import { t } from '../../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 // A sentinel "file" identifying the merged tail-all view in the picker.
 const ALL_LOGS = '__all__';
 /** Human label for the merged tail (phlix-mobile-ui-032 / S-ui-25): the wire
  *  file-kind is chrome-worthy, "(merged)" is machine parenthetical noise. */
-const ALL_LOGS_LABEL = 'All logs';
+const ALL_LOGS_LABEL = t('admin.logs.all_label');
 
 const AdminLogsScreen: React.FC = () => {
   const user = useAuthStore((state) => state.user);
@@ -95,8 +96,8 @@ const AdminLogsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );
@@ -108,7 +109,7 @@ const AdminLogsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <View style={styles.tailHeader}>
           <TouchableOpacity onPress={() => setSelected(null)}>
-            <Text style={styles.backLink}>‹ Logs</Text>
+            <Text style={styles.backLink}>{t('admin.logs.back_link')}</Text>
           </TouchableOpacity>
           <Text style={styles.tailTitle} numberOfLines={1}>
             {selected === ALL_LOGS ? ALL_LOGS_LABEL : selected}
@@ -165,7 +166,7 @@ const AdminLogsScreen: React.FC = () => {
                   </Text>
                 ))}
                 {(currentTail?.lines ?? []).length === 0 ? (
-                  <Text style={styles.emptyLine}>(no lines)</Text>
+                  <Text style={styles.emptyLine}>{t('admin.logs.no_lines')}</Text>
                 ) : null}
               </View>
             </ScrollView>
@@ -240,8 +241,8 @@ const AdminLogsScreen: React.FC = () => {
         ListEmptyComponent={
           <EmptyState
             icon="📄"
-            title="No log files"
-            message="The server reported no log files."
+            title={t('admin.logs.empty_title')}
+            message={t('admin.logs.empty_body')}
           />
         }
       />

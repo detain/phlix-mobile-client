@@ -25,6 +25,7 @@ import { useAdminStore } from '../../stores/useAdminStore';
 import type { FsEntry } from '../../types/admin';
 import type { RootStackParamList } from '../../types/navigation';
 import { breadcrumbs } from './adminScreenHelpers';
+import { t } from '../../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 /**
  * A directory browser that doubles as a path picker. In `mode:'pick'` it offers
@@ -75,8 +76,8 @@ const AdminFsBrowseScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );
@@ -134,7 +135,7 @@ const AdminFsBrowseScreen: React.FC = () => {
           style={styles.parentRow}
           onPress={() => goTo(listing.parent ?? undefined)}
         >
-          <Text style={styles.parentText}>‹ Up one level</Text>
+          <Text style={styles.parentText}>{t('admin.fsbrowse.up_one_level')}</Text>
         </TouchableOpacity>
       ) : null}
 
@@ -146,8 +147,8 @@ const AdminFsBrowseScreen: React.FC = () => {
         ListEmptyComponent={
           <EmptyState
             icon="📂"
-            title="No sub-folders"
-            message="This directory has no sub-folders."
+            title={t('admin.fsbrowse.empty_title')}
+            message={t('admin.fsbrowse.empty_body')}
           />
         }
       />
@@ -163,8 +164,8 @@ const AdminFsBrowseScreen: React.FC = () => {
         >
           <Text style={styles.selectButtonText}>
             {listing?.path
-              ? `Select "${listing.path}"`
-              : 'Open a folder to select it'}
+              ? t('admin.fsbrowse.select_folder', { path: listing.path })
+              : t('admin.fsbrowse.select_hint')}
           </Text>
         </TouchableOpacity>
       ) : null}

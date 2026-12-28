@@ -32,6 +32,7 @@ import {
   type RecordingStatus,
 } from '../types/livetv';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 // M-MOBILE-82: section payload carries its own empty-state copy so the
 // footer renderer stays data-driven (see the SectionList note below).
@@ -120,9 +121,9 @@ const LiveTvRecordingsScreen: React.FC = () => {
           program_id: program.id,
         });
         setShowCreate(false);
-        Alert.alert('Scheduled', `“${program.title}” will be recorded.`);
+        Alert.alert('Scheduled', t('livetv.recordings.scheduled_body', { title: program.title }));
       } catch (err) {
-        Alert.alert('Create failed', apiErrorMessage(err, 'Could not schedule the recording.'));
+        Alert.alert(t('livetv.recordings.create_failed_title'), apiErrorMessage(err, t('livetv.recordings.create_failed_body')));
       } finally {
         setCreatingId(null);
       }
@@ -133,8 +134,8 @@ const LiveTvRecordingsScreen: React.FC = () => {
   const handleDelete = useCallback(
     (recording: Recording) => {
       Alert.alert(
-        'Delete recording',
-        `Delete “${recording.title}”? This also removes the recorded file.`,
+        t('livetv.recordings.delete_title'),
+        t('livetv.recordings.delete_body', { title: recording.title }),
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -142,7 +143,7 @@ const LiveTvRecordingsScreen: React.FC = () => {
             style: 'destructive',
             onPress: () => {
               deleteRecording(recording.id).catch((err) => {
-                Alert.alert('Delete failed', apiErrorMessage(err, 'Could not delete the recording.'));
+                Alert.alert(t('livetv.recordings.delete_failed_title'), apiErrorMessage(err, t('livetv.recordings.delete_failed_body')));
               });
             },
           },
@@ -158,8 +159,8 @@ const LiveTvRecordingsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="DVR recordings are managed by server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_dvr_body')}
         />
       </SafeContainer>
     );
@@ -170,8 +171,8 @@ const LiveTvRecordingsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="📺"
-          title="Live TV is not set up"
-          message="This server has no tuner or DVR configuration."
+          title={t('errors.server_livetv_not_configured_title')}
+          message={t('errors.server_livetv_not_configured_body')}
         />
       </SafeContainer>
     );
@@ -229,8 +230,8 @@ const LiveTvRecordingsScreen: React.FC = () => {
     <SafeContainer edges={['top']}>
       <SectionList<Recording, SectionData>
         sections={[
-          { title: 'Upcoming', data: upcoming, emptyHint: 'No upcoming recordings.' },
-          { title: 'All recordings', data: recordings, emptyHint: 'No recordings yet.' },
+          { title: 'Upcoming', data: upcoming, emptyHint: t('livetv.recordings.upcoming_empty_hint') },
+          { title: t('livetv.recordings.section_all'), data: recordings, emptyHint: t('livetv.recordings.recordings_empty_hint') },
         ]}
         renderItem={({ item }) => renderRecording(item)}
         renderSectionHeader={({ section }) => (
@@ -264,9 +265,9 @@ const LiveTvRecordingsScreen: React.FC = () => {
         ListFooterComponent={
           <View>
             {/* Series rules (list-only) */}
-            <Text style={styles.sectionTitle} accessibilityRole="header">Series rules</Text>
+            <Text style={styles.sectionTitle} accessibilityRole="header">{t('livetv.recordings.series_rules_header')}</Text>
             {seriesRules.length === 0 ? (
-              <Text style={styles.emptyHint}>No series rules.</Text>
+              <Text style={styles.emptyHint}>{t('livetv.recordings.no_series_rules')}</Text>
             ) : (
               seriesRules.map((rule) => (
                 <View key={rule.id} style={styles.ruleRow}>
@@ -293,17 +294,16 @@ const LiveTvRecordingsScreen: React.FC = () => {
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Schedule a recording</Text>
-              <CloseGlyph onPress={() => setShowCreate(false)} accessibilityLabel="Close schedule recording" />
+              <Text style={styles.modalTitle}>{t('livetv.recordings.modal_title')}</Text>
+              <CloseGlyph onPress={() => setShowCreate(false)} accessibilityLabel={t('livetv.recordings.close_modal_label')} />
             </View>
             <Text style={styles.modalHint}>
-              Pick an upcoming program to record.
+              {t('livetv.recordings.modal_hint')}
             </Text>
             <ScrollView style={styles.programScroll}>
               {guidePrograms.length === 0 ? (
                 <Text style={styles.emptyHint}>
-                  No upcoming programs in the guide. Refresh the guide on the Live
-                  TV screen first.
+                  {t('livetv.recordings.no_programs_hint')}
                 </Text>
               ) : (
                 guidePrograms.map((program) => {
@@ -317,7 +317,7 @@ const LiveTvRecordingsScreen: React.FC = () => {
                     >
                       <Text style={styles.programPickTitle} numberOfLines={1}>
                         {program.title}
-                        {live ? ' · LIVE' : ''}
+                        {live ? t('livetv.recordings.live_suffix') : ''}
                       </Text>
                       <Text style={styles.programPickTime}>
                         {creatingId === program.id

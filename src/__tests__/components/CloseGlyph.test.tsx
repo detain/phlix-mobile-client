@@ -83,7 +83,11 @@ describe('every former bare close site now uses CloseGlyph (fs pins)', () => {
     ['components/player/QualityMenu.tsx', 'accessibilityLabel="Close quality menu"'],
     ['components/player/AudioTrackList.tsx', 'accessibilityLabel="Close audio menu"'],
     ['components/player/SleepTimer.tsx', 'accessibilityLabel="Close sleep timer"'],
-    ['screens/LiveTvRecordingsScreen.tsx', 'accessibilityLabel="Close schedule recording"'],
+    // S-mui-011 (phlix-mobile-ui-012/013): the label moved behind catalog key
+    // livetv.recordings.close_modal_label ('Close schedule recording') when
+    // the screen joined the i18n pinned list — the pin tracks the keyed form
+    // and still proves the label rides ON the glyph line.
+    ['screens/LiveTvRecordingsScreen.tsx', "accessibilityLabel={t('livetv.recordings.close_modal_label')}"],
     ['components/ServerSwitcher.tsx', 'accessibilityLabel="Close server switcher"'],
   ];
 

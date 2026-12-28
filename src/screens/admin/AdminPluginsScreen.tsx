@@ -35,6 +35,7 @@ import {
   type PluginSettingField,
 } from './adminScreenHelpers';
 import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 type Tab = 'installed' | 'catalog';
 
@@ -510,8 +511,8 @@ const AdminPluginsScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );

@@ -31,6 +31,7 @@ import ModalSheet from '../ui/ModalSheet'; // MW-116
 import { useHubStore } from '../../store/hubStore';
 import { useShallow } from 'zustand/react/shallow';
 import { apiErrorMessage } from '../../api/client';
+import { t } from '../../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 interface HubSignInModalProps {
   /** The parent's door: hides the sheet, which unmounts this component. */
@@ -70,7 +71,7 @@ const HubSignInModal: React.FC<HubSignInModalProps> = ({ onClose }) => {
   const handleSignIn = async () => {
     if (!url || !username || !password) {
       // ui-035: honest title for an empty-field refusal (not a format claim).
-      Alert.alert('All fields are required', 'Please fill in all fields.');
+      Alert.alert(t('errors.all_fields_required_title'), t('errors.fill_in_all_fields'));
       return;
     }
 
@@ -80,15 +81,15 @@ const HubSignInModal: React.FC<HubSignInModalProps> = ({ onClose }) => {
       // included (the explicit setHubPassword('') this replaces could not
       // outlive the component).
       onClose();
-      Alert.alert('Signed in to Hub');
+      Alert.alert(t('hub.signed_in_title'));
     } catch (err) {
       Alert.alert(
-        'Sign-in failed',
+        t('hub.sign_in_failed_title'),
         // M-MOBILE-34: the hub's failure reason comes from its response body —
         // parse the contract envelope through the same code-first, quarantined
         // lane the server-session login uses, instead of rendering `err.message`
         // (transport prose or unquarantined server text) raw.
-        apiErrorMessage(err, 'Failed to sign in to Hub.')
+        apiErrorMessage(err, t('hub.sign_in_failed_body'))
       );
     }
   };
@@ -112,22 +113,18 @@ const HubSignInModal: React.FC<HubSignInModalProps> = ({ onClose }) => {
             style={styles.hubSignInModal}
             onStartShouldSetResponder={() => true}
           >
-            <Text style={styles.hubSignInTitle}>Sign in to Hub</Text>
+            <Text style={styles.hubSignInTitle}>{t('hub.modal_title')}</Text>
 
             {/* MW-034 (review mobile__casualgamer #5): the form asked for a
                 "Hub URL" on the assumption the reader knows what a hub is
                 and where its address comes from. One honest sentence —
                 optional remote-access service, address supplied by your
                 hub operator (there is no default hub to point at). */}
-            <Text style={styles.hubSignInIntro}>
-              The Hub is the optional service that lets this app reach your
-              Phlix servers from outside your home network. Enter the Hub
-              address your Hub operator gave you.
-            </Text>
+            <Text style={styles.hubSignInIntro}>{t('hub.intro_body')}</Text>
 
             <TextInput
               style={styles.hubInput}
-              placeholder="Hub URL (e.g., https://hub.example.com)"
+              placeholder={t('hub.url_placeholder')}
               placeholderTextColor="#888"
               value={url}
               onChangeText={setUrl}
@@ -185,7 +182,7 @@ const HubSignInModal: React.FC<HubSignInModalProps> = ({ onClose }) => {
               disabled={isLoading}
             >
               <Text style={styles.hubSubmitButtonText}>
-                {isLoading ? 'Signing in…' : 'Sign in'}
+                {isLoading ? t('hub.signing_in') : t('hub.sign_in')}
               </Text>
             </TouchableOpacity>
 

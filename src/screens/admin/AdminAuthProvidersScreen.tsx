@@ -26,6 +26,7 @@ import { useAdminStore } from '../../stores/useAdminStore';
 import type { AuthProvider, AuthProviderConfigSchema } from '../../types/admin';
 import { pluralize } from '../../utils/formatters'; // S-mui-013 (phlix-mobile-ui-014): single plural helper
 import { apiErrorMessage } from '../../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 /**
  * Admin auth-providers manager (E10c). Lists providers with an enable/disable
@@ -78,8 +79,8 @@ const AdminAuthProvidersScreen: React.FC = () => {
       }
     } catch (err) {
       Alert.alert(
-        'Update failed',
-        apiErrorMessage(err, 'Could not change the provider.')
+        t('admin.auth_providers.update_failed_title'),
+        apiErrorMessage(err, t('admin.auth_providers.update_failed_body'))
       );
     } finally {
       setBusy(null);
@@ -96,7 +97,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
       const result = await getConfigSchema(provider.name);
       setSchema(result);
     } catch (err) {
-      setSchemaError(apiErrorMessage(err, 'Could not load the config schema.'));
+      setSchemaError(apiErrorMessage(err, t('admin.auth_providers.schema_load_failed_body')));
     } finally {
       setSchemaLoading(false);
     }
@@ -121,8 +122,8 @@ const AdminAuthProvidersScreen: React.FC = () => {
           </Text>
           <Text style={styles.sub}>
             {item.supports_authentication
-              ? 'Supports authentication'
-              : 'Metadata / non-auth provider'}
+              ? t('admin.auth_providers.supports_auth')
+              : t('admin.auth_providers.metadata_only')}
           </Text>
         </View>
         <Switch
@@ -136,7 +137,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
         style={styles.schemaButton}
         onPress={() => openSchema(item)}
       >
-        <Text style={styles.schemaButtonText}>View config schema</Text>
+        <Text style={styles.schemaButtonText}>{t('admin.auth_providers.view_schema')}</Text>
       </TouchableOpacity>
     </View>
   );
@@ -146,8 +147,8 @@ const AdminAuthProvidersScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );
@@ -172,7 +173,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
   return (
     <SafeContainer edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Auth Providers</Text>
+        <Text style={styles.headerTitle}>{t('admin.auth_providers.header_title')}</Text>
         <Text style={styles.headerSubtitle}>
           {pluralize(providers.length, 'provider')}
         </Text>
@@ -193,8 +194,8 @@ const AdminAuthProvidersScreen: React.FC = () => {
         ListEmptyComponent={
           <EmptyState
             icon="🔑"
-            title="No auth providers"
-            message="This server exposes no authentication providers."
+            title={t('admin.auth_providers.empty_title')}
+            message={t('admin.auth_providers.empty_body')}
           />
         }
       />
@@ -212,10 +213,9 @@ const AdminAuthProvidersScreen: React.FC = () => {
           onPress={() => setSchemaVisible(false)}
         >
           <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
-            <Text style={styles.modalTitle}>{schemaName} — Config schema</Text>
+            <Text style={styles.modalTitle}>{t('admin.auth_providers.schema_title', { name: schemaName })}</Text>
             <Text style={styles.modalNote}>
-              Read-only. Configure this provider on the server (no mobile write
-              route).
+              {t('admin.auth_providers.readonly_note')}
             </Text>
             {schemaLoading ? (
               <LoadingSpinner />
@@ -228,7 +228,7 @@ const AdminAuthProvidersScreen: React.FC = () => {
                 <Text style={styles.schemaJson}>
                   {schema
                     ? JSON.stringify(schema, null, 2)
-                    : 'No schema provided.'}
+                    : t('admin.auth_providers.no_schema')}
                 </Text>
               </ScrollView>
             )}

@@ -31,6 +31,7 @@ import type {
 } from '../types/admin';
 import { formatFileSize } from '../utils/formatters';
 import { activityActionLabel } from './admin/adminScreenHelpers';
+import { t } from '../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 /** Human label for a now-playing session row, tolerant of missing fields. */
 const sessionLabel = (s: NowPlayingSession): string =>
@@ -94,8 +95,8 @@ const AdminDashboardScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="This area is only available to server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_body')}
         />
       </SafeContainer>
     );

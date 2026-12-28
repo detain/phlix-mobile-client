@@ -33,6 +33,7 @@ import {
 } from '../types/livetv';
 import type { RootStackParamList } from '../types/navigation';
 import { apiErrorMessage } from '../api/client'; // S-ui-03 (phlix-mobile-ui-003): single error door
+import { t } from '../i18n'; // S-mui-011 (phlix-mobile-ui-012/013): catalog-backed copy
 
 type LiveTvNavProp = NativeStackNavigationProp<RootStackParamList, 'LiveTv'>;
 
@@ -116,7 +117,7 @@ const LiveTvScreen: React.FC = () => {
     try {
       await refreshGuide();
     } catch (err) {
-      Alert.alert('Refresh failed', apiErrorMessage(err, 'Could not refresh the guide.'));
+      Alert.alert(t('livetv.refresh_failed_title'), apiErrorMessage(err, t('livetv.refresh_failed_body')));
     } finally {
       setRefreshingGuide(false);
     }
@@ -133,7 +134,7 @@ const LiveTvScreen: React.FC = () => {
           liveTitle: channel.name,
         });
       } catch (err) {
-        Alert.alert('Playback failed', apiErrorMessage(err, 'Could not start this channel.'));
+        Alert.alert(t('livetv.playback_failed_title'), apiErrorMessage(err, t('livetv.playback_failed_body')));
       } finally {
         setResolvingId(null);
       }
@@ -177,8 +178,8 @@ const LiveTvScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="🔒"
-          title="Admin access required"
-          message="Live TV is managed by server administrators."
+          title={t('admin.access_required_title')}
+          message={t('admin.access_required_livetv_body')}
         />
       </SafeContainer>
     );
@@ -189,8 +190,8 @@ const LiveTvScreen: React.FC = () => {
       <SafeContainer edges={['top']}>
         <EmptyState
           icon="📺"
-          title="Live TV is not set up"
-          message="This server has no tuner or Live TV configuration. Set up a tuner and EPG source on the server to use Live TV."
+          title={t('errors.server_livetv_not_configured_title')}
+          message={t('errors.server_livetv_not_configured_body')}
         />
       </SafeContainer>
     );
@@ -242,7 +243,7 @@ const LiveTvScreen: React.FC = () => {
           // S-ui-40 (phlix-mobile-ui-065): the ▶/… glyph used to carry the
           // action's meaning alone. Spoken label follows the CastScreen
           // precedent; visible strings stay byte-identical.
-          accessibilityLabel={isResolving ? `Tuning ${item.name}` : `Play ${item.name}`}
+          accessibilityLabel={isResolving ? t('livetv.tuning_label', { name: item.name }) : t('livetv.play_label', { name: item.name })}
         >
           <View style={styles.channelNumberBox}>
             <Text style={styles.channelNumber}>{String(item.number)}</Text>
@@ -253,9 +254,9 @@ const LiveTvScreen: React.FC = () => {
             </Text>
             <Text style={styles.channelNow} numberOfLines={1}>
               {isResolving
-                ? 'Tuning…'
+                ? t('livetv.tuning')
                 : live
-                  ? `Now: ${live.title}`
+                  ? t('livetv.now_playing', { title: live.title })
                   : channelTypeLabel(item.type)}
             </Text>
           </View>
@@ -267,16 +268,16 @@ const LiveTvScreen: React.FC = () => {
           onPress={() => handleToggleGuide(item)}
         >
           <Text style={styles.guideToggleText}>
-            {expanded ? 'Hide guide ▲' : 'Show guide ▼'}
+            {expanded ? t('livetv.hide_guide') : t('livetv.show_guide')}
           </Text>
         </TouchableOpacity>
 
         {expanded ? (
           <View style={styles.guideList}>
             {guideLoading && guideChannelId === item.id ? (
-              <Text style={styles.guideHint}>Loading guide…</Text>
+              <Text style={styles.guideHint}>{t('livetv.loading_guide')}</Text>
             ) : channelPrograms.length === 0 ? (
-              <Text style={styles.guideHint}>No guide data for this channel.</Text>
+              <Text style={styles.guideHint}>{t('livetv.no_guide_data')}</Text>
             ) : (
               channelPrograms.map(renderProgram)
             )}
@@ -289,7 +290,7 @@ const LiveTvScreen: React.FC = () => {
   return (
     <SafeContainer edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Live TV</Text>
+        <Text style={styles.headerTitle}>{t('livetv.header_title')}</Text>
         <View style={styles.headerActions}>
           <TouchableOpacity
             style={styles.headerButton}
@@ -303,7 +304,7 @@ const LiveTvScreen: React.FC = () => {
             disabled={refreshingGuide}
           >
             <Text style={styles.headerButtonText}>
-              {refreshingGuide ? 'Refreshing…' : 'Refresh guide'}
+              {refreshingGuide ? t('livetv.refreshing') : t('livetv.refresh_guide')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -324,8 +325,8 @@ const LiveTvScreen: React.FC = () => {
         ListEmptyComponent={
           <EmptyState
             icon="📺"
-            title="No channels"
-            message="No Live TV channels are available. Scan for channels on the server."
+            title={t('livetv.no_channels_title')}
+            message={t('livetv.no_channels_body')}
           />
         }
       />
