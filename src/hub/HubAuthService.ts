@@ -487,6 +487,30 @@ export async function confirmCleartextCredentialTarget(
   confirmedCleartextTargets.add(target);
 }
 
+/**
+ * S-mdata-005 (findings mobile-data-018 + mobile-data-046): the hub-origin
+ * parser, exported so the STORE boundary can run the same belt the wire legs
+ * do — before this, normalization lived only inside the class, so
+ * `hubStore` persisted whatever raw string the user typed and a scheme-less
+ * input came back next boot as a malformed baseURL.
+ *
+ * The belt: strip trailing slashes; an explicit `http(s)://` prefix is
+ * recognized CASE-INSENSITIVELY and lower-cased (pre-cure the compare was
+ * case-sensitive, so `HTTP://host` failed both prefix checks and was
+ * rewritten to the garbage `https://HTTP://host` — and a lower-cased scheme
+ * is also what makes the M-MOBILE-51 ledger see a cleartext hub, since
+ * `isCleartextUrl` only ever matches lowercase `http://`); anything else is
+ * scheme-less and defaults to `https://`.
+ */
+export function normalizeHubUrl(hubUrl: string): string {
+  const stripped = hubUrl.replace(/\/+$/, '');
+  const schemeMatch = stripped.match(/^(https?):\/\//i);
+  if (schemeMatch !== null) {
+    return `${schemeMatch[1].toLowerCase()}://${stripped.slice(schemeMatch[0].length)}`;
+  }
+  return `https://${stripped}`;
+}
+
 export class HubAuthService {
   private client: AxiosInstance;
 
@@ -854,12 +878,16 @@ export class HubAuthService {
    * repo passes through it, so it reports the resolved URL to the shared
    * cleartext ledger and the banner now fires for a WAN hub on http too.
    * (Posture unchanged — LAN http stays accepted-but-VISIBLE.)
+   *
+   * S-mdata-005 (findings mobile-data-018 + mobile-data-046): the belt moved
+   * to the module-level export (shared with the store boundary) and the
+   * prefix compare became case-insensitive — pre-cure `HTTP://host` fell
+   * through both `startsWith` checks and came back as the garbage
+   * `https://HTTP://host`, whose upper-case scheme also hid it from the
+   * ledger's lowercase `isCleartextUrl` match.
    */
   private normalizeHubUrl(hubUrl: string): string {
-    let url = hubUrl.replace(/\/+$/, '');
-    if (!url.startsWith('https://') && !url.startsWith('http://')) {
-      url = `https://${url}`;
-    }
+    const url = normalizeHubUrl(hubUrl);
     useConnectionSecurityStore.getState().mark('hubApi', url);
     return url;
   }

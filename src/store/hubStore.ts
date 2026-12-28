@@ -14,6 +14,7 @@ import {
   hubAuthService,
   hubSessionIsExpired,
   monotonicNowMs,
+  normalizeHubUrl,
 } from '../hub/HubAuthService';
 import { apiErrorMessage, setRestBaseAuthority, type RestBaseAuthority } from '../api/client';
 import { hostOf } from '../utils/serverHost';
@@ -176,6 +177,33 @@ function buildSanitizedHubBlob(
  */
 const HUB_MIGRATION_ABANDONED_COPY =
   'Your hub sign-in could not be moved into secure storage, so it was discarded. Please sign in to your Hub again.';
+
+/**
+ * S-mdata-005 (findings mobile-data-018 + mobile-data-046): the restore-gate
+ * parser for the blob's hubUrl. The persisted marker is tamperable plaintext
+ * written before this cure (and by any hand), so the boot read runs the same
+ * belt as the sign-in boundary: a foreign-scheme value (`ftp://…`,
+ * `javascript:…`) is REFUSED — null falls the whole restore through the
+ * existing refuse-and-sweep path; a scheme-less legacy value SELF-HEALS to
+ * `https://host`, and an upper-case `HTTP://` variant is lower-cased to a
+ * scheme the M-MOBILE-51 ledger can actually see. Everything downstream of
+ * this call (vault pin, refresh leg, sanitized rewrites, the committed
+ * state) therefore only ever holds a normalized http(s) origin.
+ */
+function restoredHubUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value === '') {
+    return null;
+  }
+  const scheme = value.trim().match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (
+    scheme !== null &&
+    scheme[1].toLowerCase() !== 'http' &&
+    scheme[1].toLowerCase() !== 'https'
+  ) {
+    return null;
+  }
+  return normalizeHubUrl(value);
+}
 
 /**
  * S-mdata-004: count one deferred-migration failure. Returns TRUE when the
@@ -438,9 +466,19 @@ export const useHubStore = create<HubState>((set, get) => {
     password: string
   ) => {
     set({ isLoading: true, error: null });
+    // S-mdata-005 (findings mobile-data-018 + mobile-data-046): parse at the
+    // store boundary with the ONE shared belt (HubAuthService's exported
+    // normalizeHubUrl). Pre-cure the raw typed string was what the state and
+    // the persisted marker held, so a scheme-less input came back next boot
+    // as a malformed baseURL and `HTTP://host` became the garbage
+    // `https://HTTP://host`. Every leg below — sign-in, roster, the vault
+    // pin, the marker, the committed state — runs against the NORMALIZED
+    // origin, which is what hubRestAuthority.hubProxyRoot() then joins into
+    // config.baseURL (client.ts) as a valid http(s) root.
+    const normalizedHubUrl = normalizeHubUrl(hubUrl);
     try {
-      const session = await hubAuthService.signIn(hubUrl, username, password);
-      const servers = await hubAuthService.listServers(hubUrl, session);
+      const session = await hubAuthService.signIn(normalizedHubUrl, username, password);
+      const servers = await hubAuthService.listServers(normalizedHubUrl, session);
 
       const activeServerId = servers.length > 0 ? servers[0].serverId : null;
       const connectionMode = get().connectionMode;
@@ -456,7 +494,7 @@ export const useHubStore = create<HubState>((set, get) => {
       // with memory untouched — the hub answer simply never became the app's
       // session, which is what "failed to sign in" is supposed to mean.
       const outcome = await persistCommit(
-        () => persistSession(hubUrl, session, activeServerId, connectionMode),
+        () => persistSession(normalizedHubUrl, session, activeServerId, connectionMode),
         () => {
           // A sign-in that lands the user on a different active server than
           // the app last knew (cold case: null → first server) moves the
@@ -464,7 +502,7 @@ export const useHubStore = create<HubState>((set, get) => {
           // setActiveServer.
           const nextGeneration = switchServerIdentity(activeServerId);
           const patch: Partial<HubState> = {
-            hubUrl,
+            hubUrl: normalizedHubUrl,
             session,
             servers,
             activeServerId,
@@ -775,16 +813,21 @@ export const useHubStore = create<HubState>((set, get) => {
           await secureStorage.clearHubTokens();
           return;
         }
-        const { hubUrl, session, activeServerId } = parsed as Record<string, unknown>;
+        const { hubUrl: rawHubUrl, session, activeServerId } = parsed as Record<string, unknown>;
         const rawMode = (parsed as Record<string, unknown>).connectionMode;
         const connectionMode: ConnectionMode =
           rawMode === 'direct' || rawMode === 'relay' ? rawMode : 'direct';
+        // S-mdata-005: the hub origin is parsed through the restore-gate
+        // helper BEFORE the envelope gate — a foreign-scheme or empty/
+        // non-string value lands as null and fails the gate below exactly
+        // like the M-MOBILE-31 refusals; a scheme-less legacy value arrives
+        // already self-healed to an https origin.
+        const hubUrl = restoredHubUrl(rawHubUrl);
         // Shape-validate the whole restored envelope before use (review
         // M-MOBILE-31): the old truthiness-only gate let a non-string hubUrl
         // reach fetch() and a garbage `session` reach the hydrated HubSession.
         if (
-          typeof hubUrl === 'string' &&
-          hubUrl !== '' &&
+          hubUrl !== null &&
           // S-data-10 (finding phlix-mobile-data-012): `activeServerId=null`
           // is the LEGITIMATE zero-server shape — signInToHub persists null
           // when the hub hosts no servers, and buildSanitizedHubBlob accepts

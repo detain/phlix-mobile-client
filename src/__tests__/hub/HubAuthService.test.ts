@@ -10,6 +10,7 @@ import {
   HubAuthService,
   hubSessionIsExpired,
   monotonicNowMs,
+  normalizeHubUrl,
   setCleartextConfirmer,
   __resetCleartextConfirmForTests,
 } from '../../hub/HubAuthService';
@@ -20,6 +21,31 @@ import axios from 'axios';
 
 const mockPost = (axios as unknown as { post: jest.Mock }).post;
 const mockGet = (axios as unknown as { get: jest.Mock }).get;
+
+// S-mdata-005 (findings mobile-data-018 + mobile-data-046): the belt is now
+// the exported module function shared by the wire legs and the store
+// boundary. These pins hold it directly — the class-side legs below prove
+// the call sites, this block proves the parse.
+describe('normalizeHubUrl (S-mdata-005)', () => {
+  it("scheme-less input defaults to 'https://'", () => {
+    expect(normalizeHubUrl('hub.example.com')).toBe('https://hub.example.com');
+  });
+
+  it("an explicit 'HTTP://' prefix is recognized case-insensitively and lower-cased (no 'https://HTTP://host')", () => {
+    expect(normalizeHubUrl('HTTP://hub.example.com')).toBe('http://hub.example.com');
+    expect(normalizeHubUrl('Https://hub.example.com')).toBe('https://hub.example.com');
+  });
+
+  it('trailing slashes are stripped before the prefix decision', () => {
+    expect(normalizeHubUrl('hub.example.com///')).toBe('https://hub.example.com');
+    expect(normalizeHubUrl('HTTP://hub.example.com/')).toBe('http://hub.example.com');
+  });
+
+  it('an already-normalized origin passes through unchanged (idempotent)', () => {
+    expect(normalizeHubUrl('https://hub.example.com')).toBe('https://hub.example.com');
+    expect(normalizeHubUrl('http://hub.example.com')).toBe('http://hub.example.com');
+  });
+});
 
 describe('HubAuthService', () => {
   let service: HubAuthService;

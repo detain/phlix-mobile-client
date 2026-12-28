@@ -3132,3 +3132,207 @@ describe('hubStore persist-commit discipline (S-mdata-003)', () => {
     expect(settings).not.toMatch(/\(\) => setConnectionMode\(/);
   });
 });
+
+// ============================================================================
+// S-mdata-005 (findings mobile-data-018 + mobile-data-046): the hub origin is
+// PARSED AT THE STORE BOUNDARY. Pre-cure, hubStore persisted whatever raw
+// string the caller typed: a scheme-less 'hub.example.com' rode into the
+// marker and came back next boot as the baseURL join `hub.example.com/api/…`
+// (invalid), and the class-side belt's case-sensitive prefix compare turned
+// 'HTTP://host' into the garbage 'https://HTTP://host'. The cure: signInToHub
+// runs the exported normalizeHubUrl before ANY wire leg, persist, or state
+// commit, and the restore gate runs restoredHubUrl — scheme-less legacy blobs
+// self-heal, foreign-scheme blobs are refused, and the committed state only
+// ever holds a normalized http(s) origin, which is what
+// hubRestAuthority.hubProxyRoot() joins into config.baseURL (client.ts).
+// ============================================================================
+describe('hub origin parsed at the store boundary (S-mdata-005)', () => {
+  const keychainMock = jest.requireMock('react-native-keychain') as {
+    __resetKeychainMock: () => void;
+  };
+  const BLOB_KEY = 'phlix_hub_session';
+
+  const mSession = {
+    accessToken: 'hub-access-token',
+    refreshToken: 'hub-refresh-token',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    userId: 'user-123',
+  };
+
+  const mRoster = [
+    {
+      serverId: 'server-1',
+      serverName: 'My Server',
+      version: '1.0.0',
+      status: 'online' as const,
+      hostname: 'https://192.168.1.100:32400',
+    },
+  ];
+
+  /** The marker currently on disk, parsed (the LAST blob write). */
+  function diskMarker(): Record<string, unknown> {
+    const calls = (AsyncStorage.setItem as jest.Mock).mock.calls.filter(
+      (c) => c[0] === BLOB_KEY
+    );
+    expect(calls.length).toBeGreaterThan(0);
+    return JSON.parse(calls[calls.length - 1][1] as string) as Record<string, unknown>;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    keychainMock.__resetKeychainMock();
+    __resetHubHydrationForTests();
+    useHubStore.setState({
+      hubUrl: null,
+      session: null,
+      servers: [],
+      activeServerId: null,
+      connectionMode: 'direct',
+      effectiveServerUrl: '',
+      serverGeneration: 0,
+      isLoading: false,
+      error: null,
+      lastHydrationError: null,
+    });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    (AsyncStorage.setItem as jest.Mock).mockResolvedValue(undefined);
+    (AsyncStorage.removeItem as jest.Mock).mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getHubIssuedHost').mockResolvedValue('hub.example.com');
+  });
+
+  it("sign-in with a scheme-less 'hub.example.com' persists and commits 'https://hub.example.com'", async () => {
+    mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(mSession);
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mRoster);
+    // The vault write is observed (jest spies keep the real implementation)
+    // so the PIN argument can be pinned: the minted-origin stamp must ride
+    // the NORMALIZED origin, or the next boot's MOB-8 check would refuse it.
+    const storeSpy = jest.spyOn(secureStorage, 'storeHubTokens');
+
+    await useHubStore.getState().signInToHub('hub.example.com', 'u', 'p');
+
+    // The wire legs run against the NORMALIZED origin, not the typed string.
+    expect(mockedHubAuthService.hubAuthService.signIn).toHaveBeenCalledWith(
+      'https://hub.example.com',
+      'u',
+      'p'
+    );
+    const state = useHubStore.getState();
+    expect(state.hubUrl).toBe('https://hub.example.com');
+    // The marker holds the normalized origin, so the next boot's
+    // hubProxyRoot() join is a valid https root.
+    expect(diskMarker().hubUrl).toBe('https://hub.example.com');
+    expect(storeSpy.mock.calls[0][2]).toBe('https://hub.example.com');
+  });
+
+  it("sign-in with 'HTTP://hub.example.com' normalizes the scheme (no 'https://HTTP://host' garbage)", async () => {
+    mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(mSession);
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mRoster);
+
+    await useHubStore.getState().signInToHub('HTTP://hub.example.com', 'u', 'p');
+
+    // Case-insensitive prefix compare: the explicit http scheme survives,
+    // lower-cased — it is NOT treated as scheme-less and re-prefixed. The
+    // pre-cure garbage shape was 'https://HTTP://host'.
+    const state = useHubStore.getState();
+    expect(state.hubUrl).toBe('http://hub.example.com');
+    expect(state.hubUrl).not.toMatch(/^https:\/\/HTTP/i);
+    expect(diskMarker().hubUrl).toBe('http://hub.example.com');
+    expect(mockedHubAuthService.hubAuthService.signIn).toHaveBeenCalledWith(
+      'http://hub.example.com',
+      'u',
+      'p'
+    );
+  });
+
+  it('relay-mode hubProxyRoot joins a valid origin after a scheme-less sign-in', async () => {
+    mockedHubAuthService.hubAuthService.signIn.mockResolvedValue(mSession);
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mRoster);
+    await useHubStore.getState().signInToHub('hub.example.com', 'u', 'p');
+    await useHubStore.getState().setConnectionMode('relay');
+
+    // hubRestAuthority.hubProxyRoot() is `trimTrailingSlash(state.hubUrl) +
+    // '/api/v1/servers/{id}/proxy'` — with the boundary-normalized state it
+    // can only ever produce an absolute http(s) root for client.ts:636's
+    // baseURL join.
+    const proxyRoot =
+      useHubStore.getState().hubUrl!.replace(/\/+$/, '') +
+      '/api/v1/servers/' +
+      encodeURIComponent(useHubStore.getState().activeServerId!) +
+      '/proxy';
+    expect(proxyRoot).toBe(
+      'https://hub.example.com/api/v1/servers/server-1/proxy'
+    );
+  });
+
+  it("a legacy scheme-less blob self-heals at restore: 'hub.example.com' → 'https://hub.example.com'", async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        hubUrl: 'hub.example.com',
+        session: mSession,
+        activeServerId: 'server-1',
+        connectionMode: 'direct',
+      })
+    );
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mRoster);
+
+    await useHubStore.getState().loadPersistedState();
+
+    const state = useHubStore.getState();
+    expect(state.session).not.toBeNull();
+    expect(state.hubUrl).toBe('https://hub.example.com');
+    // The legacy-pair migration rewrite puts the healed origin back on disk.
+    expect(diskMarker().hubUrl).toBe('https://hub.example.com');
+  });
+
+  it("an 'HTTP://' blob normalizes at restore (lower-cased scheme, no double prefix)", async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        hubUrl: 'HTTP://hub.example.com',
+        session: mSession,
+        activeServerId: 'server-1',
+        connectionMode: 'direct',
+      })
+    );
+    mockedHubAuthService.hubAuthService.listServers.mockResolvedValue(mRoster);
+
+    await useHubStore.getState().loadPersistedState();
+
+    expect(useHubStore.getState().hubUrl).toBe('http://hub.example.com');
+  });
+
+  it('the restore gate REFUSES a foreign-scheme hubUrl (no session, no wire)', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        hubUrl: 'ftp://hub.example.com',
+        session: mSession,
+        activeServerId: 'server-1',
+        connectionMode: 'direct',
+      })
+    );
+
+    await useHubStore.getState().loadPersistedState();
+
+    const state = useHubStore.getState();
+    expect(state.hubUrl).toBeNull();
+    expect(state.session).toBeNull();
+    expect(mockedHubAuthService.hubAuthService.listServers).not.toHaveBeenCalled();
+  });
+
+  it('source pin: both store-boundary writes run the shared belt, never the raw string', () => {
+    const store = fs.readFileSync(
+      path.resolve(__dirname, '../../store/hubStore.ts'),
+      'utf8'
+    );
+    // Sign-in normalizes BEFORE signIn/listServers/persist/commit.
+    expect(store).toContain('const normalizedHubUrl = normalizeHubUrl(hubUrl);');
+    expect(store).toContain('hubAuthService.signIn(normalizedHubUrl');
+    expect(store).toContain('persistSession(normalizedHubUrl');
+    expect(store).toContain('hubUrl: normalizedHubUrl,');
+    // Restore parses through the gate helper; the raw value never reaches the
+    // envelope body.
+    expect(store).toContain('const hubUrl = restoredHubUrl(rawHubUrl);');
+    expect(store).toContain('hubUrl !== null &&');
+    // The old raw-string gate is gone.
+    expect(store).not.toMatch(/typeof hubUrl === 'string' &&\s*hubUrl !== ''/);
+  });
+});
