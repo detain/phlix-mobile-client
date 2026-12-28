@@ -50,6 +50,18 @@ RCT_EXTERN_METHOD(setAudioTrack:(nonnull NSNumber *)reactTag index:(double)index
 // "setBrightness"/"setVideoGravity" branches.
 RCT_EXTERN_METHOD(setBrightness:(nonnull NSNumber *)reactTag brightness:(double)brightness)
 RCT_EXTERN_METHOD(setVideoGravity:(nonnull NSNumber *)reactTag gravity:(NSString *)gravity)
+// S-mnative-015 (finding mobile-native-015): the now-playing arm — ONE
+// dictionary {title, artworkUri, canSkipNext, canSkipPrevious}, the same payload
+// Android's receiveCommand "setNowPlaying" branch reads (args.getMap(0)), so the
+// JS dispatch is platform-blind. It feeds MPNowPlayingInfoCenter (lock-screen /
+// Control Center card) and the MPRemoteCommandCenter skip buttons' enabled
+// state; see PhlixNowPlaying in PhlixPlayerView.swift. CROSS_PLATFORM by
+// design: unlike the labeled ANDROID_ONLY pair (setSubtitleStyle /
+// setSubtitleDelay, which AVPlayer's WebVTT layer cannot honor), the now-playing
+// surface has a real iOS implementation, so the name joins
+// PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS and the boundary test's iOS command
+// roster.
+RCT_EXTERN_METHOD(setNowPlaying:(nonnull NSNumber *)reactTag options:(NSDictionary *)options)
 // P3-S4: Picture-in-Picture
 RCT_EXTERN_METHOD(startPiP:(nonnull NSNumber *)reactTag)
 RCT_EXTERN_METHOD(stopPiP:(nonnull NSNumber *)reactTag)

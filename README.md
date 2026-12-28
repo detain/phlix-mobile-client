@@ -51,17 +51,28 @@ Phlix Mobile is a React Native application built for the **Phlix media server** 
   device, rendering styled on Android.<!-- S-mobile-once-10 --><!-- S-monce-012 -->
 
 <!-- review mobile__casualgamer M-MOBILE-02 -->
-> **Background/lock-screen audio playback is iOS-only today; picture-in-picture
-> (PiP) is not — it is genuinely live on both platforms.** The iOS player
-> activates a `.playback` `AVAudioSession` and declares `UIBackgroundModes =
-> [audio, fetch]` (the honest declaration for the download/resume work this
-> app does; the rationale ships as a comment beside the key in
-> `ios/PhlixMobile/Info.plist`), and Android's 📺 control implements
-> startPiP/stopPiP (S-mobile-once-13 / finding mobile-once-031), so PiP works
-> from the foreground there too and both exit edges (user-dismiss and stopPiP)
-> pause playback explicitly. What Android still lacks is a **MediaSession /
-> foreground service**: backgrounding stops playback and PiP has no background
-> audio bed behind it — a feature-scale gap, not a configuration oversight.
+> **Background audio playback is iOS-only today; the lock-screen card is not —
+> it is live on both platforms — and neither is picture-in-picture (PiP), which
+> is genuinely live on both.** The iOS player activates a `.playback`
+> `AVAudioSession` and declares `UIBackgroundModes = [audio, fetch]` (the honest
+> declaration for the download/resume work this app does; the rationale ships as
+> a comment beside the key in `ios/PhlixMobile/Info.plist`), and Android's 📺
+> control implements startPiP/stopPiP (S-mobile-once-13 / finding
+> mobile-once-031), so PiP works from the foreground there too and both exit
+> edges (user-dismiss and stopPiP) pause playback explicitly.
+>
+> S-mnative-015 (finding mobile-native-015) closed the media-session half of
+> that old gap on both platforms: Android now registers a media3
+> **MediaSessionService** (lock screen + notification title/artwork, headset and
+> Bluetooth play/pause/next/previous, and the headphone-unplug stop that was
+> finding mobile-native-017), and iOS feeds **MPNowPlayingInfoCenter** on the
+> player's state/position edges with **MPRemoteCommandCenter** play/pause/next/
+> prev handlers wired. What still differs is what backgrounding *does*: iOS
+> keeps playing (its `.playback` session is the background bed), while Android
+> **pauses when you leave the app** — the M14 posture in
+> `PhlixPlayerView.kt onHostPause`. That pause is now a decision rather than the
+> absence of a session, and lifting it (a foreground service that keeps audio
+> alive) is an owner posture call, not a configuration oversight.
 - **Subtitle & Audio Tracks**: The player's menus list the server's subtitle
   and audio tracks per title, and the picks are **live** on the playing
   video. Audio selection applies immediately via the native `setAudioTrack`

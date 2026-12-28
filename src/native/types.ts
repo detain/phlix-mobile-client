@@ -12,8 +12,28 @@ import { NativeSyntheticEvent, type ViewStyle } from 'react-native';
 // module shape is an open object (methods are declared per-interface below).
 type NativeModule = object;
 
+/**
+ * The onPlaybackEvent channel. The five STATE edges ('ready', 'play', 'pause',
+ * 'ended', 'buffering') are the S-native-02 grammar: one emitter each on both
+ * bridges, and JS mirrors them into isPlaying / the server progress reporter.
+ *
+ * S-mnative-015 (finding mobile-native-015) adds two names of a DIFFERENT kind:
+ * 'skipNext' / 'skipPrevious' are REQUESTS, not state edges. A lock-screen /
+ * headset skip flips nothing in this player and reports nothing to the server —
+ * the queue lives in JS (useQueueStore), so the native side can only ask for the
+ * move. They arrive from media3's seek-to-next/previous session commands
+ * (Android) and MPRemoteCommandCenter's next/prevTrackCommand (iOS), each
+ * minted by exactly one arm, so the one-emitter law keeps its teeth.
+ */
 export interface PlaybackEvent {
-  event: 'ready' | 'play' | 'pause' | 'ended' | 'buffering';
+  event:
+    | 'ready'
+    | 'play'
+    | 'pause'
+    | 'ended'
+    | 'buffering'
+    | 'skipNext'
+    | 'skipPrevious';
   currentTime?: number;
   duration?: number;
 }
@@ -189,6 +209,19 @@ export const PHLIX_PLAYER_COMMANDS = {
   // class, so PlayerScreen gates the dispatch behind Platform.OS (the same
   // once-14 divergence shape as setSubtitleStyle).
   setSubtitleDelay: 'setSubtitleDelay',
+  // S-mnative-015 (finding mobile-native-015): the now-playing arm — ONE
+  // dictionary {title, artworkUri, canSkipNext, canSkipPrevious} that feeds the
+  // platform media-session surface: Android's media3 MediaSessionService
+  // (lock-screen/notification title + art + the skip buttons' enabled commands)
+  // and iOS's MPNowPlayingInfoCenter card + MPRemoteCommandCenter skip flags.
+  // CROSS_PLATFORM: both bridges carry a real arm (Android
+  // PhlixPlayerViewManager.kt receiveCommand, iOS
+  // PhlixPlayerViewManager.m setNowPlaying:options:), so unlike the labeled
+  // ANDROID_ONLY subtitle pair this name dispatches unconditionally. The
+  // payload is deliberately NOT a prop and never re-prepares the stream: the
+  // title resolves from metadata AFTER src loads (M-MOBILE-44) and a src write
+  // would restart playback (the S-mnative-012 drop-out law).
+  setNowPlaying: 'setNowPlaying',
 } as const;
 
 /** Every command name any supported bridge can receive. */
@@ -217,6 +250,8 @@ export const PHLIX_PLAYER_PENDING_COMMANDS: readonly PhlixPlayerCommandName[] = 
  * setAudioTrack graduated in S-mobile-once-10b, setBrightness +
  * setVideoGravity in S-mobile-once-55b, and the startPiP/stopPiP pair in
  * S-mobile-once-13 (finding mobile-once-031), making the shared set eleven.
+ * S-mnative-015 (finding mobile-native-015) added setNowPlaying — the media-
+ * session arm — on BOTH bridges, so the shared set is twelve.
  */
 export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandName[] = [
   'play',
@@ -230,6 +265,7 @@ export const PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS: readonly PhlixPlayerCommandNa
   'setAudioTrack',
   'setBrightness',
   'setVideoGravity',
+  'setNowPlaying',
 ];
 
 /** Commands iOS exports but Android's receiveCommand has no branch for. */

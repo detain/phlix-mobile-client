@@ -176,15 +176,30 @@ ios/LocalPods/PhlixPlayer/
 - Native AVPlayer for video playback, HLS included
 - Picture-in-picture via `AVPictureInPictureController`
 - Background audio (`.playback` audio session + `UIBackgroundModes=[audio]`)
+- Now Playing / remote control — S-mnative-015 (finding mobile-native-015).
+  `PhlixNowPlaying` in `PhlixPlayerView.swift` feeds `MPNowPlayingInfoCenter`
+  on the player's own state/position edges (the `timeControlStatus` KVO handler,
+  the `duration` cache, the seek-commit frame, the end latch) and arms
+  `MPRemoteCommandCenter` play/pause/toggle/next/prev. Title, poster and the two
+  skip flags arrive from JS through the same `setNowPlaying` command Android
+  takes; next/prev are forwarded to JS as `skipNext`/`skipPrevious`
+  `onPlaybackEvent` REQUESTS (the queue is JS state, so neither platform can
+  move by itself). Both system classes are PROCESS singletons, so the surface is
+  identity-CLAIMED per load (`claim` at the head of `loadVideo`, `relinquish` in
+  `teardown`) and every write is checked against the owner — two mounted players
+  cannot share one lock-screen card or both answer one headset button. The
+  Control Center scrubber (`MPChangePlaybackPositionCommand`) is deliberately
+  NOT armed: it would be a fourth completion-handler seek, and
+  S-mnative-016's law pins that count at 3.
 - Bridge surface — the player is a `requireNativeComponent` view driven by
   `UIManager.dispatchViewManagerCommand` with NAME-dispatched commands
   (S-native-01). The live externs in `PhlixPlayerViewManager.m` are the
-  shared eleven: `play`/`pause`/`seekTo`/`setVolume`/`setMuted`/
+  shared twelve: `play`/`pause`/`seekTo`/`setVolume`/`setMuted`/
   `setPlaybackRate`/`setAudioTrack`/`setBrightness`/`setVideoGravity`/
-  `startPiP`/`stopPiP` (each takes `reactTag:` first; `updateVolume`/
-  `updateMuted` are retired spellings that exist nowhere on disk). View
-  props: `src`/`autoPlay`/`startPosition`/`volume`/`muted`/`subtitleUrl`
-  + the three event callbacks.
+  `startPiP`/`stopPiP`/`setNowPlaying` (each takes `reactTag:` first;
+  `updateVolume`/`updateMuted` are retired spellings that exist nowhere on
+  disk). View props: `src`/`autoPlay`/`startPosition`/`volume`/`muted`/
+  `subtitleUrl` + the three event callbacks.
 - Subtitles: the `subtitleUrl` prop is accepted, but native rendering is an
   open `TODO(E3-native)` sidecar seam in `PhlixPlayerView.swift` — no
   AVPlayerLayer subtitle track is wired up yet
@@ -242,6 +257,7 @@ The Android player is implemented as a React Native native module:
 android/.../player/
 ├── PhlixPlayerView.kt         # Native view component
 ├── PhlixPlayerViewManager.kt  # ViewManager: bridge props + play/pause/seekTo commands
+├── PhlixMediaSessionService.kt # media3 session service (lock screen / notification / remote control)
 └── PhlixPlayerPackage.kt     # React Native package
 ```
 
@@ -253,20 +269,42 @@ android/.../player/
   E3-native)
 - Bridge surface — `play`/`pause`/`seekTo`/`setVolume`/`setMuted`/
   `setPlaybackRate`/`setAudioTrack`/`setBrightness`/`setVideoGravity`/
-  `startPiP`/`stopPiP` — the shared eleven (identical to the iOS externs and
-  `PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS` in `src/native/types.ts`) — plus the
-  Android-only `setSubtitleStyle` branch, with `src`/`autoPlay`/
+  `startPiP`/`stopPiP`/`setNowPlaying` — the shared twelve (identical to the iOS
+  externs and `PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS` in `src/native/types.ts`) —
+  plus the Android-only `setSubtitleStyle` branch, with `src`/`autoPlay`/
   `startPosition`/`volume`/`muted`/`subtitleUrl` props (as implemented — the
   surface is `PhlixPlayerViewManager.kt`). PiP, audio-track selection and
   speed control are ALL shipped here (startPiP/stopPiP →
   `MainActivity.enterPhlixPictureInPicture`, S-mobile-once-13;
   `setAudioTrack` → `setTrackSelectionOverride`, S-mobile-once-10b;
   `setPlaybackRate` 0.5..3.0, S-mobile-once-12).
-- Pauses automatically when the host view pauses (lifecycle safety). The
-  honest remaining Android gap is a **MediaSession / foreground service**:
-  backgrounding stops playback and PiP has no background audio bed behind it
-  (README states this for users; iOS keeps playing via its `.playback`
-  `AVAudioSession` + `UIBackgroundModes=[audio]`)
+- Media session / lock screen / remote control — S-mnative-015 (findings
+  mobile-native-015/017). `PhlixMediaSessionService.kt` is registered in
+  `AndroidManifest.xml` with the `androidx.media3.session.MediaSessionService`
+  action and `foregroundServiceType="mediaPlayback"` (plus the
+  `FOREGROUND_SERVICE_MEDIA_PLAYBACK` permission that type needs on Android
+  14+). The player lives in the VIEW, so the service exposes whatever player is
+  live through a process-wide rendezvous (`PhlixMediaSessionHost`):
+  `initializePlayer` publishes, `releasePlayer` withdraws, and a src swap
+  re-points the session with `MediaSession.setPlayer` instead of stacking a
+  session over a released player. Title/artwork/skip-flags arrive from JS via
+  `setNowPlaying` — never baked into the `MediaItem`, which would re-prepare the
+  stream (the S-mnative-012 law) — and are layered over the container's own
+  metadata by `PhlixSessionPlayer`, a `ForwardingPlayer` that advertises the
+  skip commands only while the queue has somewhere to go and answers a skip
+  with a `skipNext`/`skipPrevious` `onPlaybackEvent` REQUEST (JS owns the
+  navigation). Unplugging wired headphones or dropping the Bluetooth sink now
+  pauses: the builder sets `setHandleAudioBecomingNoisy(true)` (the flag
+  defaults to FALSE, which is why it used to keep talking to the speaker) and
+  media3's own receiver answers it by dropping `playWhenReady` — so the stop
+  rides the existing honest `'pause'` edge, no grammar exception.
+- Pauses automatically when the host view pauses (lifecycle safety). That M14
+  hard pause is UNCHANGED by the session above: it is now a posture choice
+  rather than the absence of a lock-screen surface, and lifting it (a foreground
+  service that keeps audio alive behind a closed app) is a separate owner call,
+  the same lane as the iOS auto-PiP ruling (S-mnative-018). iOS keeps playing
+  via its `.playback` `AVAudioSession` + `UIBackgroundModes=[audio]` and now
+  carries the matching lock-screen card (see the iOS section above).
 
 ### Passkeys / WebAuthn — PhlixWebAuthn
 

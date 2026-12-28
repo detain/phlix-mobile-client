@@ -339,14 +339,37 @@ jest.mock('../../api/SyncPlayManager', () => ({
 // sibling suite (incl. the M-MOBILE-15 episode law) falls through the queue
 // arm untouched.
 jest.mock('../../stores/useQueueStore', () => {
+  const real = jest.requireActual('../../stores/useQueueStore');
   const state = {
     ownsItem: jest.fn(() => false),
     advanceAtEnd: jest.fn(() => null),
+    // S-mnative-015 (finding mobile-native-015): the lock-screen surface needs
+    // the queue's SHAPE, not just its two verbs — PlayerScreen reads
+    // tracks/currentIndex/shuffleOrder/repeat to derive the skip flags and uses
+    // nextTrack/previousTrack for a skip request. The defaults are "no active
+    // queue", so every pre-existing suite still falls through the queue arm.
+    tracks: [] as unknown[],
+    currentIndex: -1,
+    shuffle: false,
+    shuffleOrder: null as number[] | null,
+    repeat: 'off',
+    nextTrack: jest.fn(() => null),
+    previousTrack: jest.fn(() => null),
   };
   const hook = Object.assign((sel: (s: unknown) => unknown) => sel(state), {
     getState: () => state,
   });
-  return { __state: state, useQueueStore: hook };
+  // The advance laws stay the REAL ones (the module's exported pure functions):
+  // a stubbed "no successor" would let the flag derivation rot silently, which
+  // is exactly the class sMnative015MediaSession's (9b) leg convicts.
+  return {
+    __state: state,
+    useQueueStore: hook,
+    nextUserIndex: real.nextUserIndex,
+    prevUserIndex: real.prevUserIndex,
+    nextRepeatMode: real.nextRepeatMode,
+    buildShuffleOrder: real.buildShuffleOrder,
+  };
 });
 // S-mobile-once-07: the track walk's default deps are the live musicManager —
 // mock the module so the track arm never touches the real API.

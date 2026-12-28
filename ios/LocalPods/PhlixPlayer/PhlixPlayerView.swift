@@ -1,6 +1,7 @@
 // ios/LocalPods/PhlixPlayer/PhlixPlayerView.swift
 import AVKit
 import AVFoundation
+import MediaPlayer
 import React
 
 @objc(PhlixPlayerView)
@@ -76,6 +77,30 @@ class PhlixPlayerView: RCTViewManager {
         withPlayerView(reactTag) { $0.setVideoGravity(gravity) }
     }
 
+    // S-mnative-015 (finding mobile-native-015): the now-playing arm. ONE
+    // dictionary payload {title, artworkUri, canSkipNext, canSkipPrevious} — the
+    // exact shape Android's receiveCommand "setNowPlaying" branch reads with
+    // args.getMap(0), so the JS dispatch is platform-blind (the CROSS_PLATFORM
+    // roster in src/native/types.ts). Unpacked here defensively — bridge input
+    // is untrusted: a missing key is "" and a missing flag is false — then
+    // applied to the live wrapper, which STORES it and re-posts the card (the
+    // S-native-02 prop-order law: the payload can land before the item loads,
+    // and loadVideo()'s claim publishes whatever is stored).
+    @objc func setNowPlaying(_ reactTag: NSNumber, options: NSDictionary) {
+        let title = options["title"] as? String ?? ""
+        let artworkUri = options["artworkUri"] as? String ?? ""
+        let canSkipNext = options["canSkipNext"] as? Bool ?? false
+        let canSkipPrevious = options["canSkipPrevious"] as? Bool ?? false
+        withPlayerView(reactTag) {
+            $0.setNowPlaying(
+                title: title,
+                artworkUri: artworkUri,
+                canSkipNext: canSkipNext,
+                canSkipPrevious: canSkipPrevious
+            )
+        }
+    }
+
     @objc func startPiP(_ reactTag: NSNumber) {
         withPlayerView(reactTag) { $0.startPiP() }
     }
@@ -92,6 +117,154 @@ class PhlixPlayerView: RCTViewManager {
     // would be dead code of the mobile-native-001 class. The release path
     // here is the wrapper-side drop hook: removeFromSuperview() / teardown()
     // below.
+}
+
+/**
+ * S-mnative-015 (findings mobile-native-015/017): what a remote command means.
+ * The four the acceptance names (play / pause / next / prev) plus the
+ * single-button play-pause toggle the Control Center, earbuds and CarPlay all
+ * expose. play/pause/toggle drive the LIVE player and announce themselves
+ * through the existing timeControlStatus handler; next/prev are REQUESTS
+ * forwarded to JS (see PhlixPlayerViewWrapper.handleRemoteIntent).
+ */
+enum PhlixRemoteIntent {
+    case play
+    case pause
+    case toggle
+    case next
+    case previous
+}
+
+/**
+ * S-mnative-015 (finding mobile-native-015): the iOS Now Playing /
+ * remote-control surface — the counterpart of Android's
+ * PhlixMediaSessionService.kt.
+ *
+ * MPNowPlayingInfoCenter and MPRemoteCommandCenter are PROCESS singletons, so
+ * the surface is CLAIMED, never assumed: exactly one live wrapper owns it (the
+ * most recent load wins), every write is checked against that owner, and every
+ * remote command routes to the owner alone. Without the claim, two mounted
+ * players (the queue dock's PiP path, a src swap mid-teardown) would both write
+ * one lock-screen card and both answer one headset button — the multi-owner
+ * class Android sidesteps by exposing exactly one session per live player.
+ *
+ * The command roster is EXACTLY the acceptance's play/pause/next/prev (plus the
+ * toggle the same buttons send). MPChangePlaybackPositionCommand — Control
+ * Center's scrubber — is deliberately NOT armed: this estate's seek law
+ * (S-mnative-016) pins the file-wide count of completion-handler seeks at 3,
+ * and a fourth seek arm is a re-anchor of that law, not a free addition. An
+ * un-armed command simply never appears, which is honest; a dead control is the
+ * M-MOBILE-33 class this repo deletes on sight.
+ */
+final class PhlixNowPlaying {
+    static let shared = PhlixNowPlaying()
+
+    /// The onPlaybackEvent names a skip REQUEST carries. Deliberately not one of
+    /// the five state-edge names: a skip flips no isPlaying mirror and reports
+    /// nothing to the server (the S-native-02 grammar law), it only asks JS to
+    /// move. Mirrors Android's PHLIX_SKIP_NEXT / PHLIX_SKIP_PREVIOUS.
+    static let skipNextName = "skipNext"
+    static let skipPreviousName = "skipPrevious"
+
+    private weak var owner: PhlixPlayerViewWrapper?
+    private var commandsArmed = false
+
+    func claim(_ wrapper: PhlixPlayerViewWrapper) {
+        owner = wrapper
+        armCommandsOnce()
+        // Start from an EMPTY card, then let the new owner fill it. The reset is
+        // what makes a src swap honest: without it the outgoing title's name and
+        // art ride the incoming one's first frames — the same staleness law
+        // S-mnative-014 implements for the duration cache.
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [:]
+        wrapper.publishNowPlaying()
+    }
+
+    /**
+     * Give the surface back. A wrapper that is no longer the owner (a newer load
+     * already took it) must NOT tear the newer one's card down — that is the
+     * whole reason the release is identity-checked rather than unconditional.
+     * Clearing the card (rather than leaving the last frame up) is the lock
+     * screen's equivalent of Android's stopService: a dead player must not keep
+     * a live control surface.
+     */
+    func relinquish(_ wrapper: PhlixPlayerViewWrapper) {
+        guard owner === wrapper else { return }
+        owner = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        applySkip(next: false, previous: false)
+    }
+
+    /// Merge fields into the live card (the dict is created on first write).
+    /// Silently ignored when `wrapper` no longer owns the surface.
+    func merge(_ wrapper: PhlixPlayerViewWrapper, _ fields: [String: Any]) {
+        guard owner === wrapper else { return }
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        for (key, value) in fields {
+            info[key] = value
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /**
+     * The card's artwork, or its removal when `artwork` is nil. MPMediaItemArtwork
+     * needs a decoded UIImage (unlike media3's setArtworkUri, which fetches for
+     * us), so art arrives asynchronously from loadNowPlayingArtwork and lands
+     * here — ownership-checked, so a download that finishes after its wrapper
+     * lost the surface can never paint the next title's card.
+     */
+    func setArtwork(_ wrapper: PhlixPlayerViewWrapper, _ artwork: MPMediaItemArtwork?) {
+        guard owner === wrapper else { return }
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = artwork
+        } else {
+            info.removeValue(forKey: MPMediaItemPropertyArtwork)
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /**
+     * The skip buttons' enabled state. media3 derives this on Android from the
+     * session player's available commands (PhlixSessionPlayer); iOS has no such
+     * derivation, so JS pushes the queue's verdict through setNowPlaying and it
+     * lands here. Off by default at arm time: a button whose target does not
+     * exist is worse than no button.
+     */
+    func setSkipAvailability(_ wrapper: PhlixPlayerViewWrapper, next: Bool, previous: Bool) {
+        guard owner === wrapper else { return }
+        applySkip(next: next, previous: previous)
+    }
+
+    private func applySkip(next: Bool, previous: Bool) {
+        let center = MPRemoteCommandCenter.shared()
+        center.nextTrackCommand.isEnabled = next
+        center.previousTrackCommand.isEnabled = previous
+    }
+
+    /// Arm the roster. The handlers address `PhlixNowPlaying.shared` rather
+    /// than a captured `self`: both the target list and this coordinator are
+    /// process-lifetime singletons, so a weak capture protects nothing — and
+    /// the `{ [weak self] _ in` shape is exactly what S-mnative-016's whole-file
+    /// roster counts (five `{ [weak self]` closures would move that pin for a
+    /// reason that has nothing to do with seeks).
+    private func armCommandsOnce() {
+        guard !commandsArmed else { return }
+        commandsArmed = true
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { _ in PhlixNowPlaying.shared.route(.play) }
+        center.pauseCommand.addTarget { _ in PhlixNowPlaying.shared.route(.pause) }
+        center.playPauseCommand.addTarget { _ in PhlixNowPlaying.shared.route(.toggle) }
+        center.nextTrackCommand.addTarget { _ in PhlixNowPlaying.shared.route(.next) }
+        center.previousTrackCommand.addTarget { _ in PhlixNowPlaying.shared.route(.previous) }
+        center.nextTrackCommand.isEnabled = false
+        center.previousTrackCommand.isEnabled = false
+    }
+
+    fileprivate func route(_ intent: PhlixRemoteIntent) -> MPRemoteCommandHandlerStatus {
+        guard let owner else { return .commandFailed }
+        return owner.handleRemoteIntent(intent)
+    }
 }
 
 class PhlixPlayerViewWrapper: UIView {
@@ -129,6 +302,23 @@ class PhlixPlayerViewWrapper: UIView {
     // src switch and on teardown, so the outgoing title's runtime can never
     // ride the incoming one's first frames.
     private var cachedDurationSeconds: Double = 0
+
+    // S-mnative-015 (finding mobile-native-015): the now-playing fields JS owns
+    // and pushes through the setNowPlaying command — {title, artworkUri,
+    // canSkipNext, canSkipPrevious}. Stored on the VIEW, exactly like the
+    // S-native-02 autoPlay/startPosition family, because RN does not guarantee
+    // bridge order: the command can land before the item is loaded (PlayerScreen
+    // resolves its title from metadata that arrives AFTER src), so the arm
+    // stores the value and loadVideo()'s claim re-publishes it. Nothing is baked
+    // into the AVPlayerItem, which is also why a now-playing update can never
+    // re-prepare the stream (the S-mnative-012 drop-out law).
+    private var nowPlayingTitle: String = ""
+    private var nowPlayingArtworkUri: String = ""
+    private var nowPlayingCanSkipNext = false
+    private var nowPlayingCanSkipPrevious = false
+    /// The in-flight artwork download, so a superseded URI cannot finish into
+    /// the new title's card.
+    private var nowPlayingArtworkTask: URLSessionDataTask?
 
     // S-mnative-031 (finding mobile-native-033): the audio-session dirty
     // flag. ensureAudioSession() used to run setCategory/setActive — two
@@ -629,6 +819,14 @@ class PhlixPlayerViewWrapper: UIView {
         // cleanup() strips it on every src switch and on teardown.
         player?.addObserver(self, forKeyPath: "timeControlStatus", options: [.new], context: nil)
 
+        // S-mnative-015 (finding mobile-native-015): take the process-wide Now
+        // Playing surface for THIS load — the iOS counterpart of Android's
+        // PhlixMediaSessionHost.publishSessionPlayer(). Claiming per load (not
+        // per view) is what keeps one lock-screen card and one headset-button
+        // target when a src swap reuses this wrapper for the next title; the
+        // card starts empty and is refilled from the stored fields above.
+        PhlixNowPlaying.shared.claim(self)
+
         // Add time observer
         let interval = CMTime(seconds: 1.0, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
         timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
@@ -772,6 +970,8 @@ class PhlixPlayerViewWrapper: UIView {
                 // it and announce the honest start.
                 didFinishPlaying = false
                 onPlaybackEvent?(["event": "play"])
+                // S-mnative-015: the state edge settles the card's clock too.
+                syncNowPlayingPlaybackState(observed)
             case .paused:
                 // S-mnative-001 r2 (r1 major): the terminal .paused of a
                 // finished item is NOT a deliberate stop. When an item plays
@@ -790,6 +990,10 @@ class PhlixPlayerViewWrapper: UIView {
                 if !didFinishPlaying && !Self.itemEndSettled(observed) {
                     onPlaybackEvent?(["event": "pause"])
                 }
+                // S-mnative-015: the state edge also settles the card's clock —
+                // playbackRate 0 stops the system-side position advance, so a
+                // paused lock screen cannot drift ahead of the video.
+                syncNowPlayingPlaybackState(observed)
             default:
                 break
             }
@@ -810,6 +1014,10 @@ class PhlixPlayerViewWrapper: UIView {
             // finite positive duration is ever cached.
             guard let observed = object as? AVPlayerItem else { return }
             cachedDurationSeconds = Self.sanitizedDurationSeconds(observed.duration)
+            // S-mnative-015: the duration is a card field too (the lock screen's
+            // total). Riding the same KVO edge as the progress cache means the
+            // card can never show a runtime the progress lane does not have.
+            syncNowPlayingPlaybackState(nil)
         }
     }
 
@@ -848,6 +1056,9 @@ class PhlixPlayerViewWrapper: UIView {
         // it (see the handler's guard); the terminal edge stays 'ended'.
         didFinishPlaying = true
         onPlaybackEvent?(["event": "ended"])
+        // S-mnative-001 r2: the latched terminal .paused mints no 'pause' edge,
+        // so this is the end's own card update (rate 0, position at the end).
+        syncNowPlayingPlaybackState(nil)
     }
 
     #if os(iOS)
@@ -966,6 +1177,169 @@ class PhlixPlayerViewWrapper: UIView {
         #endif
     }
 
+    // S-mnative-015 (finding mobile-native-015): the iOS now-playing surface,
+    // fed by the setNowPlaying command and by the player's own state/position
+    // edges. Everything below is a WRITE to the process-wide card; none of it
+    // mints an onPlaybackEvent state edge, so the S-native-02 grammar law (five
+    // names, one emitter each) is untouched — the only events these arms send
+    // are the two new skip REQUESTS in handleRemoteIntent.
+    //
+    // Declared UNGUARDED, like the PhlixNowPlaying coordinator above and the
+    // brightness/audio-session arms below it: this pod's platform is iOS
+    // (PhlixPlayer.podspec), MediaPlayer is an iOS-family framework, and the
+    // claim/relinquish call sites in loadVideo()/teardown() are unguarded too —
+    // a guard here would leave those calls unresolved on any other target. The
+    // file's own discipline is to guard the iOS-only SYSTEM calls inside a body
+    // (UIScreen.main, AVAudioSession), never a whole declaration.
+
+    /**
+     * The bridge arm. Mirrors Android's PhlixPlayerView.setNowPlaying (same
+     * dictionary payload, same store-then-apply posture): store, then re-post
+     * the live card when this wrapper owns it. A command that lands before any
+     * load is stored only — loadVideo()'s claim publishes it.
+     */
+    func setNowPlaying(
+        title: String,
+        artworkUri: String,
+        canSkipNext: Bool,
+        canSkipPrevious: Bool
+    ) {
+        nowPlayingTitle = title
+        nowPlayingArtworkUri = artworkUri
+        nowPlayingCanSkipNext = canSkipNext
+        nowPlayingCanSkipPrevious = canSkipPrevious
+        publishNowPlaying()
+    }
+
+    /// Re-post the whole card (title, duration, position, rate, skip flags) plus
+    /// a fresh artwork fetch. Called at claim time and on every setNowPlaying;
+    /// ownership-guarded inside PhlixNowPlaying, so a wrapper that already lost
+    /// the surface writes nothing.
+    func publishNowPlaying() {
+        var fields: [String: Any] = [:]
+        if !nowPlayingTitle.isEmpty {
+            fields[MPMediaItemPropertyTitle] = nowPlayingTitle
+        }
+        if cachedDurationSeconds > 0 {
+            fields[MPMediaItemPropertyPlaybackDuration] = cachedDurationSeconds
+        }
+        if let player {
+            fields[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Self.positionSeconds(player)
+            fields[MPNowPlayingInfoPropertyPlaybackRate] = Double(player.rate)
+        }
+        PhlixNowPlaying.shared.merge(self, fields)
+        PhlixNowPlaying.shared.setSkipAvailability(
+            self,
+            next: nowPlayingCanSkipNext,
+            previous: nowPlayingCanSkipPrevious
+        )
+        loadNowPlayingArtwork()
+    }
+
+    /**
+     * The position/rate half of the card, written on the player's own edges (the
+     * acceptance's "state/position edges"). `observed` is the KVO-carried player
+     * when this comes from observeValue — read the OBSERVED player, not the live
+     * property (the S-mnative-001 r1-info law: a callback racing cleanup()'s
+     * strip must never be answered with the NEW player's state) — and nil
+     * everywhere else, where the live property is the right source.
+     */
+    private func syncNowPlayingPlaybackState(_ observed: AVPlayer?) {
+        guard let player = observed ?? self.player else { return }
+        var fields: [String: Any] = [
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Self.positionSeconds(player),
+            // AVPlayer.rate is 0 while paused and the selected speed while
+            // playing (S-mobile-once-12), which is exactly what the system-side
+            // clock needs: a 1.5x title must not advance its lock-screen
+            // position at 1x.
+            MPNowPlayingInfoPropertyPlaybackRate: Double(player.rate),
+        ]
+        if cachedDurationSeconds > 0 {
+            fields[MPNowPlayingInfoPropertyPlaybackDuration] = cachedDurationSeconds
+        }
+        PhlixNowPlaying.shared.merge(self, fields)
+    }
+
+    /// currentTime() is kCMTimeIndefinite (NaN seconds) before the presentation
+    /// loads — the same non-finite class S-mnative-014 keeps off the bridge for
+    /// duration. A NaN elapsed time would freeze the lock-screen counter, so it
+    /// collapses to the honest 0.
+    private static func positionSeconds(_ player: AVPlayer) -> Double {
+        let seconds = CMTimeGetSeconds(player.currentTime())
+        return seconds.isFinite && seconds >= 0 ? seconds : 0
+    }
+
+    /**
+     * Fetch the card artwork. media3 loads a setArtworkUri for us; iOS wants a
+     * decoded UIImage in the info dict, so the poster is pulled here —
+     * fail-soft, off the main thread, and superseded on every re-post: a
+     * download that finishes after its URI was replaced, or after this wrapper
+     * lost the surface, is dropped (the ownership check in setArtwork is the
+     * second door).
+     */
+    private func loadNowPlayingArtwork() {
+        nowPlayingArtworkTask?.cancel()
+        nowPlayingArtworkTask = nil
+        guard !nowPlayingArtworkUri.isEmpty, let url = URL(string: nowPlayingArtworkUri) else {
+            PhlixNowPlaying.shared.setArtwork(self, nil)
+            return
+        }
+        let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self, let data, let image = UIImage(data: data) else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            DispatchQueue.main.async {
+                PhlixNowPlaying.shared.setArtwork(self, artwork)
+            }
+        }
+        nowPlayingArtworkTask = task
+        task.resume()
+    }
+
+    /**
+     * The single remote-command entry point (PhlixNowPlaying routes every
+     * MPRemoteCommandCenter target here, and only ever for the current owner).
+     *
+     * play/pause/toggle drive the LIVE player and announce themselves through
+     * the timeControlStatus handler like every other start/stop — this arm mints
+     * no event of its own, which is what keeps that handler the sole
+     * 'play'/'pause' emitter (S-mnative-001).
+     *
+     * next/prev are NOT state edges and NOT a seek: they are requests, forwarded
+     * to JS as the new skipNext/skipPrevious onPlaybackEvent names, because the
+     * queue lives in JS (useQueueStore) and neither platform can move to the next
+     * title by itself. Android's PhlixSessionPlayer mints the same two names from
+     * the media session's skip commands; the flags that gate them come from the
+     * same setNowPlaying payload on both platforms.
+     */
+    func handleRemoteIntent(_ intent: PhlixRemoteIntent) -> MPRemoteCommandHandlerStatus {
+        switch intent {
+        case .play:
+            guard player != nil else { return .commandFailed }
+            play()
+            return .success
+        case .pause:
+            guard player != nil else { return .commandFailed }
+            pause()
+            return .success
+        case .toggle:
+            guard let player else { return .commandFailed }
+            if player.timeControlStatus == .playing {
+                pause()
+            } else {
+                play()
+            }
+            return .success
+        case .next:
+            guard nowPlayingCanSkipNext else { return .invalidPlaybackState }
+            onPlaybackEvent?(["event": PhlixNowPlaying.skipNextName])
+            return .success
+        case .previous:
+            guard nowPlayingCanSkipPrevious else { return .invalidPlaybackState }
+            onPlaybackEvent?(["event": PhlixNowPlaying.skipPreviousName])
+            return .success
+        }
+    }
+
     // React Native methods
     // S-mnative-001 (finding mobile-native-001): neither command announces
     // itself any more. play()/pause() flip timeControlStatus, and the KVO
@@ -1003,6 +1377,14 @@ class PhlixPlayerViewWrapper: UIView {
             "currentTime": player.currentTime().seconds,
             "duration": cachedDurationSeconds
         ])
+        // S-mnative-015 (finding mobile-native-015): the position edge the
+        // acceptance names — a seek commit moves the lock-screen scrubber with
+        // it instead of leaving it on the pre-seek time. The 1 Hz periodic tick
+        // deliberately does NOT write here: with elapsedPlaybackTime +
+        // playbackRate in the card, the system advances the displayed position
+        // itself, and a per-tick write to a system service would be 1 Hz of
+        // churn for a value that is already correct.
+        syncNowPlayingPlaybackState(nil)
     }
 
     @objc func seekTo(_ position: Double) {
@@ -1062,6 +1444,13 @@ class PhlixPlayerViewWrapper: UIView {
         // other app-global leg is unwound here — snapshot restored exactly
         // once (the nil-out makes the drop-then-deinit double call safe).
         restoreBrightness()
+        // S-mnative-015: hand the Now Playing surface back the same way every
+        // other app-global leg is unwound here — the card is cleared and the
+        // skip buttons go inert, so a released player cannot keep a live
+        // lock-screen control (identity-checked: a newer load that already took
+        // the claim keeps its card). Android's mirror is the withdraw leg in
+        // releasePlayer().
+        PhlixNowPlaying.shared.relinquish(self)
         deactivateAudioSession()
     }
 

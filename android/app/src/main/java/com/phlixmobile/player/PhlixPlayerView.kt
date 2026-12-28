@@ -122,6 +122,24 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
     // second release is a no-op.
     private var brightnessOverrideActive = false
 
+    // S-mnative-015 (finding mobile-native-015): the now-playing surface's
+    // JS-supplied state. The title and poster are resolved by PlayerScreen from
+    // GET /api/v1/media/{id} AFTER the signed stream URL is already loaded
+    // (M-MOBILE-44), so the MediaItem cannot carry them and the session reads
+    // them from here instead — stored view-side like currentVolume, because of
+    // the S-native-02 prop-order law: setNowPlaying can settle BEFORE setSrc, so
+    // the next player must adopt the intent that is already held. The two skip
+    // flags are the queue verdict (only the JS lane knows a successor exists);
+    // an unavailable direction is never advertised, so the lock screen shows no
+    // dead button (M-MOBILE-33).
+    private var sessionTitle: String = ""
+    private var sessionArtworkUri: String = ""
+    private var mediaSkipNextEnabled = false
+    private var mediaSkipPreviousEnabled = false
+    // The wrapper the session exposes for the CURRENT player — the handle the
+    // terminal release paths hand back to PhlixMediaSessionHost.
+    private var sessionPlayer: PhlixSessionPlayer? = null
+
     // Event callbacks — declared here and WIRED IN init{} BELOW to the RN
     // bridge (S-native-05 r1 CRITICAL: they were invoked by emitProgress and
     // the player listener but never assigned, so the dispatch leg never
@@ -314,13 +332,22 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         onPlaybackEvent = { map -> dispatchDirectEvent("topPlaybackEvent", map) }
         onProgress = { map -> dispatchDirectEvent("topProgress", map) }
         onError = { map -> dispatchDirectEvent("topError", map) }
-        // M14 (deferred lane): backgrounding the app used to leave ExoPlayer
-        // playing blind (no audio focus, no lifecycle awareness — a video
-        // audio bed running behind a closed app, or silently dropped when the
-        // OS reclaimed the stream). Pausing on host-pause is the same posture
-        // every mainstream player takes without a lock-screen MediaSession;
-        // the JS 'pause' event fires through onIsPlayingChanged, so the UI
-        // and the notification mirror stay in sync automatically.
+        // M14: backgrounding the app used to leave ExoPlayer playing blind (no
+        // audio focus, no lifecycle awareness — a video audio bed running behind
+        // a closed app, or silently dropped when the OS reclaimed the stream).
+        // Pausing on host-pause was the posture every player took WITHOUT a
+        // lock-screen surface to pause instead.
+        // S-mnative-015 (finding mobile-native-015) retires that premise: a
+        // media3 MediaSessionService is now published for every live player
+        // (PhlixMediaSessionService.kt), so this hard pause is a CHOICE rather
+        // than the absence of an alternative — and the choice stands. This step
+        // adds the session surface and changes nothing about what backgrounding
+        // does, because letting playback run behind a closed app is a
+        // foreground-service + battery posture the owner has not ruled on; the
+        // revisit is a separate owner call, the same lane as the iOS auto-PiP
+        // ruling (S-mnative-018). The JS 'pause' event still fires through
+        // onIsPlayingChanged, so the UI and the notification mirror stay in sync
+        // automatically.
         (context as? ReactContext)?.addLifecycleEventListener(lifecycleListener)
     }
 
@@ -363,11 +390,30 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
             // media3-recommended configuration for streaming video.
             .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus= */ true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            // S-mnative-015 (finding mobile-native-017): losing the wired
+            // headphones or the Bluetooth sink now PAUSES playback on Android —
+            // the parity iOS's route-change arm already had
+            // (PhlixPlayerView.swift handleAudioSessionRouteChange,
+            // .oldDeviceUnavailable). The receiver is media3's own
+            // AudioBecomingNoisyManager: it registers ACTION_AUDIO_BECOMING_NOISY
+            // for this player and answers it by dropping playWhenReady, so the
+            // stop surfaces as the honest 'pause' through
+            // onIsPlayingChanged's playWhenReady gate — the S-native-02 grammar
+            // needs no exception, because a pulled sink IS a deliberate stop
+            // (JS force-reports paused:true, and that is the truth here). The
+            // builder flag defaults to FALSE, which is exactly why unplugging
+            // used to keep talking to the speaker.
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 playerView?.player = this
                 addListener(playerListener)
             }
+
+        // S-mnative-015 (finding mobile-native-015): put THIS player on the
+        // media session (lock screen, notification, remote control). Done after
+        // the builder expression settles because the wrapper reads `player`.
+        player?.let { publishSessionPlayer(it) }
 
         updatePlayerState()
     }
@@ -981,8 +1027,79 @@ class PhlixPlayerView(context: Context) : FrameLayout(context) {
         setMuted(muted)
     }
 
+    /**
+     * S-mnative-015 (finding mobile-native-015): the now-playing arm — the one
+     * dictionary JS holds and the session needs: {title, artworkUri,
+     * canSkipNext, canSkipPrevious}. Stored view-side (prop-order law) and
+     * pushed to the LIVE session, so a title that resolves after the load still
+     * reaches the lock screen and the next title adopts it at build time.
+     * Bridge input is untrusted: the strings are used as-is (a title is display
+     * text, never a URL this layer dereferences) and the artwork is only ever
+     * parsed into a media3 artworkUri the notification's own bitmap loader
+     * fetches — the JS lane hands it through absolutizeApiPath, the estate's one
+     * server-root choke point.
+     */
+    fun setNowPlaying(
+        title: String,
+        artworkUri: String,
+        canSkipNext: Boolean,
+        canSkipPrevious: Boolean,
+    ) {
+        val changed = title != sessionTitle ||
+            artworkUri != sessionArtworkUri ||
+            canSkipNext != mediaSkipNextEnabled ||
+            canSkipPrevious != mediaSkipPreviousEnabled
+        sessionTitle = title
+        sessionArtworkUri = artworkUri
+        mediaSkipNextEnabled = canSkipNext
+        mediaSkipPreviousEnabled = canSkipPrevious
+        if (changed) PhlixMediaSessionHost.sessionMetadataChanged()
+    }
+
+    /**
+     * Wrap the freshly built player and hand it to the session
+     * (PhlixMediaSessionService.kt). The metadata provider reads the CONTAINER's
+     * answer at call time and layers the JS props over it, so an embedded HLS/
+     * muxed title survives until the server's own name lands.
+     */
+    private fun publishSessionPlayer(p: ExoPlayer) {
+        val wrapper = PhlixSessionPlayer(
+            delegate = p,
+            metadataProvider = {
+                buildPhlixSessionMetadata(p.mediaMetadata, sessionTitle, sessionArtworkUri)
+            },
+            nextEnabledProvider = { mediaSkipNextEnabled },
+            previousEnabledProvider = { mediaSkipPreviousEnabled },
+            skipRequestProvider = { eventName -> dispatchSkipRequest(eventName) },
+        )
+        sessionPlayer = wrapper
+        PhlixMediaSessionHost.publish(context.applicationContext, wrapper)
+    }
+
+    /**
+     * A lock-screen / headset skip is a REQUEST, not a state edge: it rides the
+     * existing onPlaybackEvent channel with its own name and mints nothing else
+     * — no isPlaying flip, no server report. PlayerScreen owns the navigation
+     * (the queue law lives there, and the src swap that follows announces its
+     * own honest edges).
+     */
+    private fun dispatchSkipRequest(eventName: String) {
+        val map = Arguments.createMap().apply {
+            putString("event", eventName)
+        }
+        onPlaybackEvent?.invoke(map)
+    }
+
     private fun releasePlayer() {
         handler.removeCallbacks(progressRunnable)
+        // S-mnative-015: retire the session's view of this player BEFORE the
+        // pipeline goes down, so the notification and any connected controller
+        // see the retirement rather than a session pointed at a released
+        // player. withdraw() ignores a player the host no longer holds, which is
+        // what makes the setSrc order (releasePlayer → initializePlayer →
+        // publish) safe: the swap's publish already owns the slot.
+        sessionPlayer?.let { PhlixMediaSessionHost.withdraw(it) }
+        sessionPlayer = null
         player?.removeListener(playerListener)
         player?.release()
         player = null

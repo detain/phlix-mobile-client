@@ -144,6 +144,24 @@ class PhlixPlayerViewManager : SimpleViewManager<PhlixPlayerView>() {
                     view.setSubtitleDelay(args.getDouble(0))
                 }
             }
+            // S-mnative-015 (finding mobile-native-015): the now-playing arm —
+            // ONE dictionary {title, artworkUri, canSkipNext,
+            // canSkipPrevious} feeding the media session (lock screen /
+            // notification / remote control). CROSS_PLATFORM: iOS takes the
+            // same payload into MPNowPlayingInfoCenter + the
+            // MPRemoteCommandCenter enabled flags. The view stores it (prop-
+            // order law) and re-posts the live session's metadata.
+            "setNowPlaying" -> {
+                val nowPlaying = if (args != null && args.size() > 0) args.getMap(0) else null
+                if (nowPlaying != null) {
+                    view.setNowPlaying(
+                        nowPlaying.getString("title") ?: "",
+                        nowPlaying.getString("artworkUri") ?: "",
+                        nowPlaying.getBoolean("canSkipNext"),
+                        nowPlaying.getBoolean("canSkipPrevious"),
+                    )
+                }
+            }
             // S-mobile-once-13 (finding mobile-once-031): PiP arms — iOS
             // PhlixPlayerViewManager.m startPiP/stopPiP parity (no args cross
             // the bridge; the view resolves the activity itself). Declared

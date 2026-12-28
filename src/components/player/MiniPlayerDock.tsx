@@ -20,10 +20,16 @@
 // ('state'/'ready' listeners — the ref buffers listeners registered before
 // mount, so boot order cannot strand the first transition).
 //
-// Background audio is a separate disclosed gap (no MediaSession/Now-Playing
-// bed on either native bridge — README law): this dock is an IN-APP control,
-// not a lock-screen remote, and is deliberately silent when the app is not
-// foreground.
+// S-mnative-015 (finding mobile-native-015) shipped the lock-screen half of
+// this surface for real: Android's media3 MediaSessionService and iOS's
+// MPNowPlayingInfoCenter/MPRemoteCommandCenter, fed by the setNowPlaying
+// command, with next/prev on the lock screen routed back through the SAME store
+// laws this dock uses. That does not make this dock redundant — it is the
+// IN-APP control and stays deliberately silent when the app is not foreground,
+// while the system surface owns the lock screen. Background AUDIO remains a
+// separate disclosed divergence (README law): iOS keeps playing behind a closed
+// app on its .playback session; Android's M14 onHostPause hard-pause is
+// unchanged by this step and its revisit is a separate owner call.
 
 import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, Text, TouchableOpacity } from 'react-native';

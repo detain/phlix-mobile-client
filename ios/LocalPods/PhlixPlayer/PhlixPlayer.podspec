@@ -17,8 +17,11 @@ Pod::Spec.new do |s|
   # AuthenticationServices powers the WebAuthn/passkey ceremony (E10e); AVKit +
   # AVFoundation back the video player; Security provides SecRandomCopyBytes
   # for the device-identity CSPRNG (M7); Photos + UIKit back the photo
-  # save-to-gallery / system-share module (S-monce-026). All are system
+  # save-to-gallery / system-share module (S-monce-026); MediaPlayer backs the
+  # Now Playing card + remote-command surface (S-mnative-015, finding
+  # mobile-native-015 — MPNowPlayingInfoCenter / MPRemoteCommandCenter, the iOS
+  # counterpart of Android's media3 session service). All are system
   # frameworks.
-  s.frameworks   = "AVKit", "AVFoundation", "AuthenticationServices", "Security", "Photos", "UIKit"
+  s.frameworks   = "AVKit", "AVFoundation", "AuthenticationServices", "Security", "Photos", "UIKit", "MediaPlayer"
   s.dependency "React-Core"
 end

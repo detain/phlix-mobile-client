@@ -22,6 +22,13 @@
          the app's build intermediates is the acceptance evidence for
          the single entry carrying the type. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- S-mnative-015 (finding mobile-native-015): the media session's
+         notification promotion. Android 14+ (targetSdk 36 here) refuses
+         startForeground() for a service whose type is mediaPlayback unless that
+         type permission is declared — the session would then post no
+         notification and the lock-screen controls would die with it. The
+         SERVICE-side type declaration rides on the service entry below. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- S-monce-026 (finding mobile-once-027): photo save-to-gallery. This is
          the change the MW-013 paragraph below pre-authorized — "If gallery
          access is ever built, the declaration AND the request AND the
@@ -300,6 +307,28 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+        <!-- S-mnative-015 (findings mobile-native-015/017): the media session
+             the lock screen, the notification and every remote control (headset,
+             Bluetooth, Android Auto, Assistant) bind. The ACTION is media3's own
+             constant ("androidx.media3.session.MediaSessionService", verified
+             against the pinned 1.4.1 artifact) — the platform's media controls
+             look services up by it, so a wrong string is a session that exists
+             and is never found. exported=true is required by that binding (the
+             controller lives in another process, e.g. SystemUI);
+             foregroundServiceType="mediaPlayback" is the Android 14+ type media3
+             promotes the ongoing notification with, which is what the permission
+             above gates. The class is ours (PhlixMediaSessionService.kt), NOT
+             media3's: the player lives in PhlixPlayerView, so the service
+             publishes whatever player is live rather than owning one.
+             fs-pinned by src/__tests__/sMnative015MediaSession.gate.test.ts. -->
+        <service
+            android:name=".player.PhlixMediaSessionService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
         <!-- S-monce-026 (finding mobile-once-027): FileProvider for the photo
              SHARE leg. ACTION_SEND cannot carry a raw file:// URI to another
              app (FileUriExposedException since API 24), so the fetched photo

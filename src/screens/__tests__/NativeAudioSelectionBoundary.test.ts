@@ -56,15 +56,16 @@
 // setAudioTrack at 10b, the brightness/gravity pair at S-mobile-once-55b,
 // and the startPiP/stopPiP pair at S-mobile-once-13).
 //
-// Bridge evidence (re-verified at S-mobile-once-13):
+// Bridge evidence (re-verified at S-mobile-once-13, again at S-mnative-015):
 //   - ios/LocalPods/PhlixPlayer/PhlixPlayerViewManager.m — 9 RCT props,
-//     11 RCT commands (each reactTag:-routed on the manager, names unified
-//     with Android — the PiP pair gained its Android arms at S-mobile-once-13);
+//     12 RCT commands (each reactTag:-routed on the manager, names unified
+//     with Android — the PiP pair gained its Android arms at S-mobile-once-13
+//     and setNowPlaying joined the shared set at S-mnative-015);
 //     the Swift wrapper resolves the
 //     ordinal inside the audible mediaSelectionGroup and bounds-checks.
 //   - android/app/src/main/java/com/phlixmobile/player/PhlixPlayerViewManager.kt
 //     — @ReactProp set unchanged; receiveCommand handles EXACTLY the pinned
-//     eleven names.
+//     twelve shared names plus the two labeled ANDROID_ONLY subtitle arms.
 
 import { readFileSync } from 'fs';
 import * as path from 'path';
@@ -206,6 +207,7 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
         'setAudioTrack',
         'setBrightness',
         'setMuted',
+        'setNowPlaying',
         'setPlaybackRate',
         'setVideoGravity',
         'setVolume',
@@ -275,7 +277,7 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
     expect(props.filter((p) => AUDIO_SELECTION_RE.test(p) && !/autoPlay/i.test(p))).toEqual([]);
   });
 
-  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity|startPiP|stopPiP|setSubtitleStyle|setSubtitleDelay', () => {
+  it('Android receiveCommand handles EXACTLY play|pause|seekTo|setVolume|setMuted|setPlaybackRate|setAudioTrack|setBrightness|setVideoGravity|startPiP|stopPiP|setSubtitleStyle|setSubtitleDelay|setNowPlaying', () => {
     const android = androidCommandNames();
     expect(android).toEqual([
       'pause',
@@ -284,6 +286,11 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
       'setAudioTrack',
       'setBrightness',
       'setMuted',
+      // S-mnative-015 (finding mobile-native-015): the now-playing arm — LIVE on
+      // BOTH bridges (Android PhlixPlayerViewManager.kt receiveCommand, iOS
+      // PhlixPlayerViewManager.m), so it joins the unified set rather than
+      // either labeled roster.
+      'setNowPlaying',
       'setPlaybackRate',
       // S-monce-049 (finding phlix-mobile-once-066): subtitle render delay —
       // LIVE on the Android bridge only (SubtitleDelayDataSource re-stamps
@@ -372,11 +379,13 @@ describe('S407/S-mobile-once-10b native bridge surface — the graduated audio c
 
     // The cross-platform subset must equal what BOTH bridges implement —
     // setAudioTrack joined at 10b, setBrightness/setVideoGravity at 55b,
-    // startPiP/stopPiP at S-mobile-once-13 — the shared set is eleven.
+    // startPiP/stopPiP at S-mobile-once-13 and setNowPlaying at S-mnative-015
+    // — the shared set is twelve.
     expect([...PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS].sort()).toEqual(
       iosCommandNames().filter((c) => androidCommandNames().includes(c)).sort(),
     );
     expect(PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS).toContain('setAudioTrack');
+    expect(PHLIX_PLAYER_CROSS_PLATFORM_COMMANDS).toContain('setNowPlaying');
     // iOS-only extras are honestly labeled — nothing in the typed surface is
     // fabricated (the retired PhlixPlayerInterface module-methods were).
     expect([...PHLIX_PLAYER_IOS_ONLY_COMMANDS].sort()).toEqual(

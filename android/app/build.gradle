@@ -361,9 +361,15 @@ dependencies {
 
     // Media3 ExoPlayer — the maintained successor of the archived
     // `com.google.android.exoplayer` v2 line (M-MOBILE-14). 1.4.1 is the
-    // baseline; keep the pair on one version (they cross-depend).
+    // baseline; keep the trio on one version (they cross-depend).
+    // S-mnative-015 (finding mobile-native-015): media3-session joins the pair
+    // for the lock-screen / notification / remote-control surface
+    // (PhlixMediaSessionService.kt). It is the same 1.4.1 line and depends on
+    // media3-exoplayer/media3-common itself, so a version skew here is a
+    // duplicate-class build failure, not a warning.
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-ui:1.4.1'
+    implementation 'androidx.media3:media3-session:1.4.1'
 
     // Credential Manager — WebAuthn / passkeys (E10e). The play-services-auth
     // artifact provides the FIDO2 / passkey provider behind Credential Manager.

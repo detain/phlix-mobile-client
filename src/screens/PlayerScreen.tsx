@@ -104,7 +104,11 @@ import { resolveNextEpisodeId } from '../utils/autoplayNextEpisode';
 // S-mobile-once-07 (finding mobile-once-005): continuous album play — the
 // music queue store owns the 'ended' advance for a queued track, and the
 // sibling-track walk is the no-queue fallback on the /music rail.
-import { useQueueStore } from '../stores/useQueueStore';
+import {
+  useQueueStore,
+  nextUserIndex,
+  prevUserIndex,
+} from '../stores/useQueueStore';
 import { resolveNextTrackId } from '../utils/albumTrackWalk';
 // S-mobile-once-22 (finding phlix-mobile-once-023): the stored default
 // audio/subtitle languages seed the track picks — pure matcher shared with
@@ -572,18 +576,23 @@ const PlayerScreen: React.FC = () => {
   // native 'play'/'pause'/'ended' events; the enableNotifications setting is
   // what makes the toggle real for this lane too. Android gets the ongoing
   // LOW-importance notification; media3 AudioFocus + wake mode are set on the
-  // native side (PhlixPlayerView.kt). Full media3 MediaSession / lock-screen
-  // controls and iOS MPNowPlayingInfoCenter remain companion follow-ups.
+  // native side (PhlixPlayerView.kt).
   //
-  // Review Major 2 cure: that Android-only intent is now ENFORCED, not just
-  // commented. A bare notifee displayNotification on iOS posts a REAL
-  // UNUserNotificationCenter banner (the ongoing/channelId fields are
-  // Android-only; presentation is not), and requestPermissions() prompts the
-  // OS at first play — so out-of-the-box iOS got a permission alert plus a
-  // "Now Playing"/"Paused" banner on every transition. The whole playback
-  // lane gates on Platform below until MPNowPlayingInfoCenter ships.
-  // Jest pins BOTH platforms (PlayerScreen.test.tsx): the iOS no-display
-  // pin measured red pre-cure.
+  // S-mnative-015 (finding mobile-native-015) closes the companion follow-up
+  // this comment used to disclose: the media-session surface is LIVE on both
+  // platforms — Android's media3 MediaSessionService (lock-screen /
+  // notification card + remote control + the headphone-unplug stop that was
+  // finding 017) and iOS's MPNowPlayingInfoCenter + MPRemoteCommandCenter —
+  // fed by the setNowPlaying forward below. That surface is the SYSTEM's card;
+  // the notifee lane here stays the app's own in-app ongoing notification, and
+  // it remains Android-only for the reason Review Major 2 cured: a bare notifee
+  // displayNotification on iOS posts a REAL UNUserNotificationCenter banner (the
+  // ongoing/channelId fields are Android-only; presentation is not) and
+  // requestPermissions() prompts the OS at first play — so iOS would get a
+  // permission alert plus a "Now Playing"/"Paused" banner on every transition
+  // ON TOP of its now-live lock-screen card. The Platform guard below stays
+  // load-bearing, and Jest pins BOTH platforms (PlayerScreen.test.tsx): the
+  // iOS no-display pin measured red pre-cure.
   const playbackNotifAskedRef = useRef(false);
   const playbackNotifVisibleRef = useRef(false);
   // Review Minor 2 cure: generation counter for the in-flight first-ask.
@@ -907,6 +916,56 @@ const PlayerScreen: React.FC = () => {
   useEffect(() => {
     forwardSubtitleDelay();
   }, [forwardSubtitleDelay]);
+
+  // ── S-mnative-015 (finding mobile-native-015): the now-playing forward ────
+  // The platform media-session surface (Android's media3 MediaSessionService,
+  // iOS's MPNowPlayingInfoCenter + MPRemoteCommandCenter) cannot know WHAT is
+  // playing or WHERE the queue can move: the title resolves from metadata that
+  // arrives AFTER `src` (M-MOBILE-44), the poster rides that same read, and the
+  // advance law lives in useQueueStore. So JS owns the four fields and pushes
+  // them through the CROSS_PLATFORM `setNowPlaying` command; both natives store
+  // the payload and re-post their card (the S-native-02 prop-order law — a
+  // command can land before the item is loaded, so the arm stores first).
+  //
+  // A COMMAND, deliberately not a prop and never folded into the MediaItem:
+  // anything that re-writes what the player is loading would re-prepare the
+  // stream and drop out mid-playback (the S-mnative-012 law), and the title is
+  // not known at load time anyway.
+  const queueTracks = useQueueStore((state) => state.tracks);
+  const queueIndex = useQueueStore((state) => state.currentIndex);
+  const queueShuffleOrder = useQueueStore((state) => state.shuffleOrder);
+  const queueRepeat = useQueueStore((state) => state.repeat);
+  // The skip flags ARE the store's advance law, not a guess about it:
+  // nextUserIndex answers null exactly where the dock's next stops (tail with
+  // repeat 'off'), and prevUserIndex answers null only without a live cursor
+  // (prev at the front restarts the front row). So the lock screen can never
+  // offer a move the in-app dock refuses, nor hide one it allows — the two
+  // surfaces read one law. (The requests themselves are handled in
+  // handlePlaybackEvent's 'skipNext'/'skipPrevious' arms.)
+  const canSkipNext =
+    nextUserIndex(queueIndex, queueTracks.length, queueShuffleOrder, queueRepeat) !==
+    null;
+  const canSkipPrevious =
+    prevUserIndex(queueIndex, queueTracks.length, queueShuffleOrder) !== null;
+  const forwardNowPlaying = useCallback(() => {
+    dispatchPlayerCommand(playerRef, PHLIX_PLAYER_COMMANDS.setNowPlaying, [
+      {
+        title: mediaTitle ?? 'Phlix',
+        // The card wants an ABSOLUTE uri — media3 fetches setArtworkUri itself
+        // and iOS decodes the bytes it downloads — while the wire row is
+        // server-relative: the same absolutizeApiPath boundary the subtitle URL
+        // crosses. '' means "no art", which both natives render as absent
+        // rather than as a broken image.
+        artworkUri: castPoster ? absolutizeApiPath(castPoster) : '',
+        canSkipNext,
+        canSkipPrevious,
+      },
+    ]);
+  }, [mediaTitle, castPoster, canSkipNext, canSkipPrevious]);
+
+  useEffect(() => {
+    forwardNowPlaying();
+  }, [forwardNowPlaying]);
 
   // ── S-mobile-once-55 (finding phlix-mobile-once-056): slide gestures +
   // aspect selector ──────────────────────────────────────────────────────────
@@ -2001,6 +2060,53 @@ const PlayerScreen: React.FC = () => {
       .catch(() => undefined); // wire failure → silent stop, never an Alert ambush at episode end
   }, [isLiveStream, itemId, navigation]);
 
+  /**
+   * S-mnative-015 (finding mobile-native-015): the lock-screen / headset skip
+   * seam. A 'skipNext' / 'skipPrevious' request arrives from the platform media
+   * session — Android's PhlixSessionPlayer seek-to-next/previous arms, iOS's
+   * MPRemoteCommandCenter next/prevTrackCommand — and the queue is JS state, so
+   * the native side can only ASK. The move itself is MiniPlayerDock's exact
+   * idiom (nextTrack()/previousTrack(), then re-route onto the picked row), with
+   * the autoplay seam's replace() rather than a push(): a skip performed on the
+   * lock screen must not stack a second Player behind the current one, and Back
+   * still returns to wherever the viewer came from.
+   *
+   * Every refusal is a silent no-op, never an error toast: the flags that gate
+   * the buttons on both bridges come from the SAME store law, so a request that
+   * reaches a queue which moved in the meantime (an 'ended' advance racing a
+   * headset press) simply has nowhere to go.
+   */
+  const handleQueueSkip = useCallback(
+    (direction: 'next' | 'previous') => {
+      if (isLiveStream) {
+        return; // live / direct-URL streams have no queue to skip through
+      }
+      const queue = useQueueStore.getState();
+      if (!queue.ownsItem(itemId)) {
+        return; // this screen is not playing out of an active queue
+      }
+      const target =
+        direction === 'next' ? queue.nextTrack() : queue.previousTrack();
+      if (target === null) {
+        return; // end-of-album: the disclosed stop, same as the dock's
+      }
+      if (target.id === itemId) {
+        // The queue picked the row already playing (prev at the front, or a
+        // one-row queue). replace() onto the SAME id does not remount the route
+        // param — the autoplay seam's discovery (PlayerScreen repeat-'one'
+        // arm) — so drive the bridge and restart in place.
+        dispatchPlayerCommand(playerRef, 'seekTo', [0]);
+        dispatchPlayerCommand(playerRef, 'play');
+        return;
+      }
+      const skipNav = navigation as {
+        replace?: (name: string, params: RootStackParamList['Player']) => void;
+      };
+      skipNav.replace?.('Player', { itemId: target.id, startPosition: 0 });
+    },
+    [isLiveStream, itemId, navigation],
+  );
+
   const handlePlaybackEvent = useCallback((event: NativeSyntheticEvent<PlaybackEvent>) => {
     const { event: playbackEvent, currentTime: ct, duration: dur } = event.nativeEvent;
     // MOB-10: every non-buffering event means the stall (if any) is over.
@@ -2032,6 +2138,12 @@ const PlayerScreen: React.FC = () => {
             dispatchPlayerCommand(playerRef, 'setAudioTrack', [rearmTrack.index]);
           }
         }
+        // S-mnative-015: the same instance law the rate and audio arms above
+        // follow. dispatchPlayerCommand no-ops while the ref is unmounted, so a
+        // setNowPlaying that rode the metadata read BEFORE the native view
+        // existed was dropped, and the card stayed blank until the next title
+        // change. Re-posting on every 'ready' costs one dictionary per load.
+        forwardNowPlaying();
         break;
       case 'play':
         setIsPlaying(true);
@@ -2091,13 +2203,23 @@ const PlayerScreen: React.FC = () => {
       case 'buffering':
         // Spinner is rendered from the store's isBuffering (set above).
         break;
+      case 'skipNext':
+      case 'skipPrevious':
+        // S-mnative-015 (finding mobile-native-015): a REQUEST, not a state
+        // edge — deliberately outside the isPlaying / progress-reporter arms
+        // above. A lock-screen skip flips nothing about this player's own
+        // playing state (the next row's load mints its own honest 'play'
+        // through the native edge grammar) and reports nothing to the server,
+        // so the only thing it does is ask the queue to move.
+        handleQueueSkip(playbackEvent === 'skipNext' ? 'next' : 'previous');
+        break;
     }
     if (ct !== undefined) {
       // S-ui-07: publish instead of screen-state — the islands re-render, the
       // screen does not.
       publishPosition(ct);
     }
-  }, [isLiveStream, itemId, playerSetDuration, playerSetIsPlaying, playerSetIsBuffering, maybeAutoplayNextEpisode, updatePlaybackNotification, dismissPlaybackNotification, publishPosition, audioTracksState]);
+  }, [isLiveStream, itemId, playerSetDuration, playerSetIsPlaying, playerSetIsBuffering, maybeAutoplayNextEpisode, handleQueueSkip, forwardNowPlaying, updatePlaybackNotification, dismissPlaybackNotification, publishPosition, audioTracksState]);
 
   const handleProgress = useCallback((event: NativeSyntheticEvent<{ currentTime: number; duration: number }>) => {
     const { currentTime: ct, duration: dur } = event.nativeEvent;
