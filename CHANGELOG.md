@@ -32,6 +32,12 @@ Recurring estate shorthand, defined once here:
 
 ## [Unreleased]
 
+### Fix — AdminStreamsScreen: fresh mount never shows the retained slot's rows or error (mobile-ui-005 remount leg) (phlix-mobile-client__ui::S-mui-005) — 2026-12-28
+
+- `src/screens/admin/AdminStreamsScreen.tsx` — the r1 review caught the scope gate still matching empty-on-empty: on a fresh mount `profileId` and `loadedId` both start as `''`, so after a native-stack pop the surviving Zustand slot's rows (or its error) rendered under "Pick a profile". The gate is now `loadedId !== '' && profileId.trim() === loadedId`, which also keeps the poll disarmed in that state; the seat's structural pins (`profileId.trim() === loadedId` substring, gate shape) still hold.
+- `src/screens/__tests__/AdminStreamsScreen.profileScope.test.tsx` — one new behavior leg: mount with a retained slot (rows + error) shows neither, only the empty prompt.
+- Gates: `npm test` green (258 suites / 4037 passed / 1 skipped), `npm run lint` 0 errors, `npm run typecheck` clean.
+
 ### Fix — AdminStreamsScreen rows scoped to their loaded profile; refresh rides the app-active seam (mobile-ui-005, mobile-ui-006) (phlix-mobile-client__ui::S-mui-005) — 2026-12-28
 
 - `src/screens/admin/AdminStreamsScreen.tsx` — the active-streams rail is ONE shared store slot, so the screen now records `loadedId` (stamped when a load settles — success or error, since `loadActiveStreams` routes failures to the error rail rather than throwing) and shows rows only while `profileId.trim() === loadedId`: re-typing the input or clearing it can no longer leave the previous profile's rows — or its error — on screen under the new query. The FlatList data, the error view and the "No active streams" claim all gate on that equality, and the in-flight spinner covers the mismatch case. The 10 s refresh left its raw background-ticking timer behind: it is now `useAppActiveInterval(() => fetchStreams(loadedId), STREAMS_POLL_MS, isAdmin && rowsForInput && activeStreams.length > 0)` — backgrounded tears the tick down, foreground resumes, and it re-fetches the LOADED profile rather than whatever the field happens to hold. The cadence is an exported `STREAMS_POLL_MS` per the S-mui-018 law so a fake-timer test imports the seam's real value.

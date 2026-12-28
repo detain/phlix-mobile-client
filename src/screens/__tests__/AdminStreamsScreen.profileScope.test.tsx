@@ -314,6 +314,21 @@ describe('S-mui-005 / mobile-ui-005 — rows are scoped to the profile that load
     expect(hasEmptyState(host.tree, 'Pick a profile')).toBe(true);
   });
 
+  it('a fresh mount never shows the retained slot\'s rows or error under "Pick a profile"', async () => {
+    // r1 cure (mobile-ui-005 remount leg): the Zustand slot survives a
+    // native-stack pop — re-entering the screen remounts it with empty local
+    // state while the slot still holds profile-a's rows (or its error). Both
+    // profileId and loadedId start as '', so the scope gate must also refuse
+    // the empty-on-empty match: nothing may render but the empty prompt.
+    mockAdminState.activeStreams = [STREAM_A];
+    mockAdminState.activeStreamsError = 'Failed to load active streams';
+    const host = mount();
+
+    expect(listData(host.tree)).toEqual([]);
+    expect(streamErrorView(host.tree)).toBeNull();
+    expect(hasEmptyState(host.tree, 'Pick a profile')).toBe(true);
+  });
+
   it('an error from a superseded profile is not shown against the new input', async () => {
     const host = mount();
     await loadProfile(host, 'profile-a');

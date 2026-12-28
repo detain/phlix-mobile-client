@@ -75,8 +75,11 @@ const AdminStreamsScreen: React.FC = () => {
   );
 
   // S-mui-005 (mobile-ui-005): the displayed rows are the loaded profile's
-  // only while the input still names it.
-  const rowsForInput = profileId.trim() === loadedId;
+  // only while the input still names it. The `loadedId !== ''` arm closes the
+  // remount case: the Zustand slot survives a native-stack pop, so a fresh
+  // mount would otherwise match empty-on-empty and paint the previous
+  // profile's rows (or its error) under "Pick a profile".
+  const rowsForInput = loadedId !== '' && profileId.trim() === loadedId;
 
   // Keep the list fresh while a profile is loaded (streams are live state).
   // S-mui-005 (mobile-ui-006): the tick rides the shared app-active seam —
