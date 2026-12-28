@@ -305,6 +305,13 @@ jest.mock('../../api/LibraryManager', () => ({
 }));
 jest.mock('../../api/TranscodeManager', () => ({ transcodeManager: { prepare: jest.fn() } }));
 jest.mock('../../api/MarkerManager', () => ({ markerManager: { getPlaybackInfo: jest.fn() } }));
+// S-monce-030 (finding mobile-once-031): PlayerScreen now fetches the optional
+// scrub-preview rail. Mock it so the wiring test controls the resolve and no
+// real byte-lane fetch runs during a pass; the default is a null preview (the
+// degradation path), which every pre-existing test relies on.
+jest.mock('../../api/TrickplayManager', () => ({
+  trickplayManager: { getPreview: jest.fn(() => Promise.resolve(null)) },
+}));
 jest.mock('../../services/DownloadService', () => ({
   downloadService: { getItemLocalPath: jest.fn() },
 }));
@@ -412,6 +419,9 @@ const mockTranscodeManager = (jest.requireMock('../../api/TranscodeManager') as 
   .transcodeManager as { prepare: jest.Mock };
 const mockMarkerManager = (jest.requireMock('../../api/MarkerManager') as any)
   .markerManager as { getPlaybackInfo: jest.Mock };
+// S-monce-030: the optional scrub-preview rail's fetch seam.
+const mockTrickplayManager = (jest.requireMock('../../api/TrickplayManager') as any)
+  .trickplayManager as { getPreview: jest.Mock };
 const mockDownloadService = (jest.requireMock('../../services/DownloadService') as any)
   .downloadService as { getItemLocalPath: jest.Mock };
 const mockSyncplayStore = (jest.requireMock('../../store/syncplayStore') as any)
@@ -675,6 +685,11 @@ beforeEach(() => {
   // start each test blank (a leaked mockResolvedValue would fake a "next").
   mockLibrary.getMediaItem.mockReset();
   mockLibrary.browseMedia.mockReset();
+  // S-monce-030: the scrub-preview rail's honest default is NO preview (every
+  // sibling suite keeps the time-only band); clearAllMocks keeps the factory
+  // impl, but a test that flips it to a resolved sheet must not leak it.
+  mockTrickplayManager.getPreview.mockReset();
+  mockTrickplayManager.getPreview.mockImplementation(() => Promise.resolve(null));
   // S-mobile-once-07: same law for the queue arm + the track walk's rail —
   // the honest default is NO queue (every sibling suite keeps the episode
   // law), and a leaked ownsItem:true would fake a queue into all of them.
@@ -4176,5 +4191,45 @@ describe('PlayerScreen — S-mobile-once-55 slide gestures + aspect selector', (
     h.rerender();
     expect(sheet().props.selected).toBe('fit');
     expect(activeArm()).toBe(false);
+  });
+});
+
+// ── S-monce-030 (finding mobile-once-031): the scrub-preview wiring ────────
+// The tile math + URL construction are pure and pinned in
+// src/utils/__tests__/trickplay.test.ts; what THIS suite convicts is the
+// screen-level contract: the fetched preview reaches the SeekBar's `trickplay`
+// prop, and its ABSENT default (no rail / a live stream) leaves the prop null
+// so the bar keeps the time-only display. The manager is the mocked seam, so
+// no byte-lane fetch runs during a pass.
+describe('PlayerScreen — S-monce-030 trickplay scrub-preview wiring', () => {
+  const preview = {
+    spriteUrl: 'https://srv.test/trickplay/m-1/sprite.jpg?exp=1&sig=a',
+    sheet: {
+      entries: [
+        { time: 5, x: 2, y: 2 },
+        { time: 15, x: 163, y: 2 },
+      ],
+      columns: 2,
+      rows: 1,
+      strideX: 161,
+      strideY: 91,
+      sheetWidth: 324,
+      sheetHeight: 93,
+    },
+  };
+
+  it('feeds the fetched preview into the SeekBar trickplay prop', async () => {
+    mockTrickplayManager.getPreview.mockResolvedValue(preview);
+    const h = await bootDirectPlay();
+    // The manager was dialled for THIS item, and the resolved sheet is on the
+    // bar (the island re-rendered with the new state after the flush).
+    expect(mockTrickplayManager.getPreview).toHaveBeenCalledWith('m-1');
+    expect(findSeekBar(h.trees())!.props.trickplay).toEqual(preview);
+  });
+
+  it('a null preview (no rail on this server) leaves the bar time-only', async () => {
+    // The beforeEach default resolves getPreview → null; nothing overrides it.
+    const h = await bootDirectPlay();
+    expect(findSeekBar(h.trees())!.props.trickplay).toBeNull();
   });
 });

@@ -34,6 +34,27 @@
 //    its own boundary). SyncPlay wire milliseconds are converted ONLY at the
 //    PlayerScreen send boundary (`toSyncPlayPositionMs`); never in here.
 //
+// S-monce-030 (review mobile-once-031): the drag band now carries a TRICKPLAY
+// PREVIEW — while a drag is in flight the scrubbed instant is shown as the
+// sprite tile the server pre-generated for it, not just as a time. Everything
+// about it is opt-in on the `trickplay` prop:
+//
+//  - Absent (no rail on this server for this item, a rail whose sheet could
+//    not be measured, or a caller that never fetched one) renders EXACTLY the
+//    previous surface — the time-only display. The degradation is the absence
+//    of a node, not a fallback branch inside one, so the pre-existing drag
+//    laws above cannot be disturbed by this feature being broken.
+//  - Present: the tile for the DRAG position (never the ticker — same pause
+//    rule as the thumb) is cropped out of the sheet by translating the whole
+//    sheet inside a clipped window. The crop math is pure and unit-tested in
+//    src/utils/trickplay.ts; nothing in here decides geometry.
+//  - The sheet URL is the server's MINTED signed path, absolutized by the
+//    fetch layer (`absolutizeApiPathAsync`) before it ever reaches this file.
+//    SeekBar never rewrites it: the `exp`/`sig`/`pid` query IS the credential
+//    (server S-http-03), so a re-written path would HMAC-fail.
+//  - The band is `pointerEvents="none"`: it is a preview, and it must never
+//    take the responder away from the track mid-drag.
+//
 // Grouped (SyncPlay) disposition lives with the caller via `canSeek`: the wire
 // makes seeking a HOST-ONLY command (phlix-syncplay SPEC.md §9 item 2 —
 // `syncplay_playback_seek` is authorized by the server against the connection's
@@ -58,7 +79,7 @@
 // track stays thin inside it.
 
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, Image, StyleSheet } from 'react-native';
 import type {
   AccessibilityActionEvent,
   GestureResponderEvent,
@@ -71,6 +92,11 @@ import Animated, {
 import { fireHaptic } from '../../utils/haptics';
 import { DOUBLE_TAP_SEEK_SECONDS } from '../../utils/doubleTapSeek';
 import { stepSeekSeconds } from '../../syncplay/wireUnits';
+import {
+  TRICKPLAY_PREVIEW_WIDTH,
+  trickplayPreviewLayout,
+  type TrickplayPreview,
+} from '../../utils/trickplay';
 
 interface SeekBarProps {
   /** Live playback clock in SECONDS (fed by the native progress ticker). */
@@ -84,6 +110,13 @@ interface SeekBarProps {
    * follow the host timeline — see the header for the wire law behind it.
    */
   canSeek: boolean;
+  /**
+   * S-monce-030: the item's trickplay sheet (minted sprite URL + measured
+   * grid), resolved by the caller through `trickplayManager.getPreview`.
+   * Null/absent — no rail on this server, an unmeasurable sheet, or a caller
+   * that never asked — renders the previous time-only drag display.
+   */
+  trickplay?: TrickplayPreview | null;
 }
 
 /**
@@ -119,6 +152,7 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
   duration,
   onSeek,
   canSeek,
+  trickplay = null,
 }) => {
   // Non-null while a drag is in flight: the preview position in SECONDS.
   // Doubles as the "ticker visually paused" flag (see header).
@@ -203,6 +237,24 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
     onSeek(stepSeekSeconds(displayedSeconds, delta, duration));
   };
 
+  // S-monce-030 (finding mobile-once-031): the sprite tile for the DRAG
+  // position. Derived from the SAME whole-second state the time label rides,
+  // so a drag recomputes it once per displayed second — not per pixel — and
+  // the preview follows the finger under the same ticker-pause rule as the
+  // thumb. Null the instant the drag ends, and null whenever there is no
+  // sheet: the band below is then absent, not empty.
+  const dragPreview =
+    dragSeconds !== null && trickplay !== null
+      ? {
+          spriteUrl: trickplay.spriteUrl,
+          layout: trickplayPreviewLayout(
+            trickplay.sheet,
+            dragSeconds,
+            TRICKPLAY_PREVIEW_WIDTH,
+          ),
+        }
+      : null;
+
   const adjustableHandlers = isAdjustable
     ? {
         accessibilityRole: 'adjustable' as const,
@@ -227,52 +279,117 @@ const SeekBarImpl: React.FC<SeekBarProps> = ({
     : {};
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.timeText}>{formatTime(displayedSeconds)}</Text>
-      <View style={styles.sliderContainer}>
-        <View style={styles.sliderTrack}>
+    <View style={styles.wrapper}>
+      {dragPreview !== null && dragPreview.layout !== null && (
+        /* The drag band: a clipped window onto the sprite sheet, positioned by
+           translating the WHOLE sheet so the wanted tile fills the window. No
+           per-tile image exists on the wire, and cropping client-side keeps the
+           signed URL untouched (the token is in its query). */
+        <View
+          style={styles.previewBand}
+          testID="seek-trickplay"
+          accessibilityElementsHidden
+          pointerEvents="none"
+        >
+          <View
+            style={[
+              styles.previewWindow,
+              {
+                width: dragPreview.layout.windowWidth,
+                height: dragPreview.layout.windowHeight,
+              },
+            ]}
+          >
+            <Image
+              source={{ uri: dragPreview.spriteUrl }}
+              style={[
+                styles.previewImage,
+                {
+                  width: dragPreview.layout.imageWidth,
+                  height: dragPreview.layout.imageHeight,
+                  left: dragPreview.layout.offsetX,
+                  top: dragPreview.layout.offsetY,
+                },
+              ]}
+              resizeMode="stretch"
+            />
+          </View>
+          <Text style={styles.previewTime}>{formatTime(displayedSeconds)}</Text>
+        </View>
+      )}
+      <View style={styles.container}>
+        <Text style={styles.timeText}>{formatTime(displayedSeconds)}</Text>
+        <View style={styles.sliderContainer}>
+          <View style={styles.sliderTrack}>
+            <Animated.View
+              style={[
+                styles.sliderProgress,
+                { width: `${fraction * 100}%` },
+                previewStyle,
+              ]}
+            />
+          </View>
           <Animated.View
             style={[
-              styles.sliderProgress,
-              { width: `${fraction * 100}%` },
-              previewStyle,
+              styles.sliderThumb,
+              { left: fraction * trackWidth },
+              thumbPreviewStyle,
             ]}
+            pointerEvents="none"
+          />
+          {/* Measurement lives on the ALWAYS-rendered surface: without a width
+              the bar cannot map a touch, and capture is gated on exactly that
+              width being known (isScrubbing) — no bogus position-0 commits. */}
+          <View
+            style={styles.scrubSurface}
+            testID="seek-track"
+            onLayout={handleLayout}
+            accessibilityLabel="Seek"
+            /* S-mui-020: the value is carried on EVERY render — a grouped
+               member (canSeek=false) can HEAR where the playhead sits even
+               though the bar is display-only for them. */
+            accessibilityValue={{
+              min: 0,
+              max: Math.floor(duration),
+              now: Math.floor(displayedSeconds),
+            }}
+            {...adjustableHandlers}
+            {...scrubbingHandlers}
           />
         </View>
-        <Animated.View
-          style={[
-            styles.sliderThumb,
-            { left: fraction * trackWidth },
-            thumbPreviewStyle,
-          ]}
-          pointerEvents="none"
-        />
-        {/* Measurement lives on the ALWAYS-rendered surface: without a width
-            the bar cannot map a touch, and capture is gated on exactly that
-            width being known (isScrubbing) — no bogus position-0 commits. */}
-        <View
-          style={styles.scrubSurface}
-          testID="seek-track"
-          onLayout={handleLayout}
-          accessibilityLabel="Seek"
-          /* S-mui-020: the value is carried on EVERY render — a grouped
-             member (canSeek=false) can HEAR where the playhead sits even
-             though the bar is display-only for them. */
-          accessibilityValue={{
-            min: 0,
-            max: Math.floor(duration),
-            now: Math.floor(displayedSeconds),
-          }}
-          {...adjustableHandlers}
-          {...scrubbingHandlers}
-        />
+        <Text style={styles.timeText}>{formatTime(duration)}</Text>
       </View>
-      <Text style={styles.timeText}>{formatTime(duration)}</Text>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  // S-monce-030: the band column sits ABOVE the row, so the scrubber's own
+  // geometry (and every touch law keyed on it) is what it was. The rail parent
+  // is a stretch column, so this wrapper spans the same width the row always
+  // did and the inner `flex: 1` slider keeps its locationX math.
+  wrapper: {
+    flexDirection: 'column',
+  },
+  previewBand: {
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 8,
+  },
+  previewWindow: {
+    overflow: 'hidden',
+    borderRadius: 6,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  // Absolute inside the clipped window: the offsets are negative, which is how
+  // the wanted tile is slid into view.
+  previewImage: {
+    position: 'absolute',
+  },
+  previewTime: {
+    color: '#fff',
+    fontSize: 12,
+  },
   container: {
     flexDirection: 'row',
     alignItems: 'center',

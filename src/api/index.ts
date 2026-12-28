@@ -58,6 +58,12 @@ export {
   isWithinMarker,
   type MarkersResponse,
 } from './MarkerManager';
+// S-monce-030 (finding mobile-once-031): the scrub-preview rail (typed parse
+// lives in src/utils/trickplay.ts; this is the fetch half).
+export {
+  default as trickplayManager,
+  TRICKPLAY_SHEET_CACHE_LIMIT,
+} from './TrickplayManager';
 export {
   default as castManager,
   type CastMediaInput,

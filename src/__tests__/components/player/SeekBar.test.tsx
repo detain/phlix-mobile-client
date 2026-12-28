@@ -453,3 +453,94 @@ describe('SeekBar — S-mui-020 responder band clears the 44pt floor', () => {
     expect(styleHeight('sliderTrack')).toBeLessThan(10);
   });
 });
+
+// ── S-monce-030 (finding mobile-once-031): the trickplay drag band ─────────
+//
+// The tile math + URL construction are pure and pinned in
+// src/utils/__tests__/trickplay.test.ts; the screen-level feed is pinned in
+// PlayerScreen.test.tsx. What THIS block convicts is the bar's own render law:
+// the sprite band exists ONLY while a drag is in flight AND a preview was
+// supplied — so the degradation (no rail / no drag) is the ABSENCE of a node,
+// never a broken-image box, and the pre-existing time-only surface is
+// untouched when the feature is off.
+
+import { measureTrickplaySheet, TRICKPLAY_PREVIEW_WIDTH } from '../../../utils/trickplay';
+
+describe('SeekBar — S-monce-030 trickplay drag band', () => {
+  const TRACK = 300;
+  const DURATION = 600;
+
+  // A 6-column server-shaped sheet (see the utils suite for the geometry law).
+  const sheet = measureTrickplaySheet(
+    Array.from({ length: 60 }, (_, i) => ({
+      time: (i + 0.5) * 10,
+      x: 2 + (i % 6) * 161,
+      y: 2 + Math.floor(i / 6) * 91,
+    })),
+  )!;
+  const preview = { spriteUrl: 'https://srv.test/trickplay/m1/sprite.jpg?exp=1&sig=a', sheet };
+
+  type Props = {
+    currentTime: number;
+    duration: number;
+    onSeek: jest.Mock;
+    canSeek: boolean;
+    trickplay?: typeof preview | null;
+  };
+
+  function mountMeasured(props: Props) {
+    const host = new SlotHost();
+    const renderTree = () =>
+      host.render(() => (SeekBar as unknown as { type: (p: unknown) => unknown }).type(props));
+    const track = () => findTrack(renderTree())!;
+    (track().props.onLayout as (e: unknown) => void)(layoutEvent(TRACK));
+    renderTree();
+    const call = (prop: string, ...args: unknown[]) =>
+      (track().props[prop] as (...a: unknown[]) => unknown)(...args);
+    return { host, renderTree, track, call };
+  }
+
+  const findBand = (tree: unknown): El | null =>
+    findEl(tree, (el) => el.props.testID === 'seek-trickplay');
+
+  it('renders the band while a drag is in flight, with the sprite tile', () => {
+    const h = mountMeasured({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true, trickplay: preview });
+    expect(findBand(h.renderTree())).toBeNull(); // at rest: no band
+    h.call('onResponderGrant', responderEvent(150)); // 150/300 of 600 = 300s
+    const band = findBand(h.renderTree());
+    expect(band).not.toBeNull();
+    // The band is a non-capturing preview (it must never steal the responder).
+    expect(band!.props.pointerEvents).toBe('none');
+    // The <Image> dials the minted URL verbatim — no re-write, no re-join.
+    const image = findEl(band!, (el) => typeof el.props.source?.uri === 'string');
+    expect(image!.props.source.uri).toBe(preview.spriteUrl);
+    // The clipped window is the pure layout's width (tile math proven in utils).
+    const window = findEl(band!, (el) =>
+      Array.isArray(el.props.style) &&
+      el.props.style.some((s: any) => s?.width === TRICKPLAY_PREVIEW_WIDTH),
+    );
+    expect(window).not.toBeNull();
+  });
+
+  it('drops the band the instant the drag ends', () => {
+    const h = mountMeasured({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true, trickplay: preview });
+    h.call('onResponderGrant', responderEvent(150));
+    expect(findBand(h.renderTree())).not.toBeNull();
+    h.call('onResponderRelease', responderEvent(150));
+    expect(findBand(h.renderTree())).toBeNull();
+  });
+
+  it('renders NO band when there is no preview (the time-only degradation)', () => {
+    for (const trickplay of [undefined, null]) {
+      const h = mountMeasured({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true, trickplay });
+      h.call('onResponderGrant', responderEvent(150));
+      expect(findBand(h.renderTree())).toBeNull();
+    }
+  });
+
+  it('the band is hidden from screen readers (decorative over the value on the track)', () => {
+    const h = mountMeasured({ currentTime: 0, duration: DURATION, onSeek: jest.fn(), canSeek: true, trickplay: preview });
+    h.call('onResponderGrant', responderEvent(150));
+    expect(findBand(h.renderTree())!.props.accessibilityElementsHidden).toBe(true);
+  });
+});

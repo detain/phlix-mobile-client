@@ -210,6 +210,12 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // (server AuthMiddleware group); rotated from the gate's own measured red,
   // per this file's rotation ritual.
   'src/api/ThemeManager.ts': 1,
+  // +1 S-monce-030 (finding mobile-once-031): the scrub-preview advertiser leg —
+  // GET /media/{id}/trickplay from TrickplayManager.getRail(), tuple-exact
+  // against the vendored manifest (server AuthMiddleware group; the minted
+  // sprite/timeline URLs are BYTE-lane fetches and are outside this gate by
+  // receiver shape, exactly like the Live TV stream probe).
+  'src/api/TrickplayManager.ts': 1,
   'src/api/TranscodeManager.ts': 2,
   'src/api/UserManager.ts': 12,
   'src/api/WebAuthnManager.ts': 6,

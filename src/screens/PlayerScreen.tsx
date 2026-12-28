@@ -32,6 +32,9 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { playbackManager } from '../api/PlaybackManager';
 import { transcodeManager } from '../api/TranscodeManager';
 import { markerManager } from '../api/MarkerManager';
+// S-monce-030 (finding mobile-once-031): the OPTIONAL scrub-preview rail.
+import { trickplayManager } from '../api/TrickplayManager';
+import type { TrickplayPreview } from '../utils/trickplay';
 import { libraryManager } from '../api/LibraryManager';
 import type { PrepareHandle } from '../api/TranscodeManager';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -683,6 +686,13 @@ const PlayerScreen: React.FC = () => {
   // ── E3: markers (SECONDS) ────────────────────────────────────────────────
   const [introMarker, setIntroMarker] = useState<Marker | null>(null);
   const [outroMarker, setOutroMarker] = useState<Marker | null>(null);
+  // ── S-monce-030: the item's trickplay sheet for the scrub band ───────────
+  // Null is the whole degradation story: no rail on this server, an unreadable
+  // sheet, a live stream or a fetch that failed all leave the SeekBar on its
+  // time-only preview (the prop is simply absent, so the band renders nothing).
+  const [trickplayPreview, setTrickplayPreview] = useState<TrickplayPreview | null>(
+    null,
+  );
 
   // ── S-mui-026 (finding mobile-ui-034): measured top-bar height ───────────
   // The skip cluster used to park at `insets.top + 60` — a FIXED assumption
@@ -1301,6 +1311,38 @@ const PlayerScreen: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId]);
+
+  /**
+   * S-monce-030 (finding mobile-once-031): fetch this item's trickplay sheet
+   * for the scrub band. A live stream has none (the same law as the markers
+   * above), and every failure mode resolves to null INSIDE the manager, so
+   * this effect has no error branch by design — a missing preview is the
+   * pre-existing time-only display, not a state the viewer can be stuck in.
+   * The `cancelled` flag is the stale-write law the other item-scoped loaders
+   * obey: a sheet that resolves after the viewer moved on paints nothing.
+   */
+  useEffect(() => {
+    if (isLiveStream) {
+      setTrickplayPreview(null);
+      return;
+    }
+    let cancelled = false;
+    trickplayManager
+      .getPreview(itemId)
+      .then((preview) => {
+        if (!cancelled) {
+          setTrickplayPreview(preview);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTrickplayPreview(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, isLiveStream]);
 
   // Stop transcode polling when the screen unmounts or the item changes.
   useEffect(() => {
@@ -2949,6 +2991,9 @@ const PlayerScreen: React.FC = () => {
                 currentTime={position}
                 duration={duration}
                 onSeek={handleSeek}
+                // S-monce-030: the sprite tile for the scrubbed instant while a
+                // drag is in flight; null keeps the time-only preview.
+                trickplay={trickplayPreview}
                 // Members follow the host timeline (host-only wire command,
                 // SPEC §9) — the bar goes display-only for them.
                 canSeek={currentGroup === null || isHost}
