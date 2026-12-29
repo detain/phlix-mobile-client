@@ -85,6 +85,9 @@ const PINNED_FILES = [
   'src/screens/LiveTvScreen.tsx',
   'src/screens/LiveTvRecordingsScreen.tsx',
   'src/components/settings/HubSignInModal.tsx',
+  // S-monce-004 (finding mobile-once-003): the account-deletion confirm
+  // surface — born converted, every display sentence rides the catalog.
+  'src/screens/DeleteAccountScreen.tsx',
 ];
 
 // Known technical values inside pinned files: never display prose.

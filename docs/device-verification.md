@@ -104,6 +104,67 @@ platform-and-condition pair the claim can fail differently on.
   platform only if that platform's arms pass, and is **visibly** broken where
   they do not.
 
+### DV-002 — the account-erasure sweep against a real server — STATUS: OWED
+
+- **Finding cured:** mobile-once-003 · **Step:** `phlix-mobile-client__once::S-monce-004`
+- **The claim under test:** `runAccountErasure()` in `src/utils/accountErasure.ts`
+  erases a member's account data by dialing seven served legs (history, avatar,
+  favorites + their ratings, passkeys, profiles, collections, other sessions)
+  with the **member's own bearer** — and the sweep's disclosed laws hold
+  against the real server: every leg answers 2xx for a non-admin token, the
+  session row the server flags `current` really is the dialing device (so the
+  sweep never signs the user out mid-erase), and the favorites paging walk
+  terminates on a real shrinking list.
+- **Why CI cannot certify it:** `src/utils/__tests__/accountErasure.test.ts`
+  drives the sweep over **injected fakes** — it certifies the orchestration
+  (best-effort, ordering, the `current` skip, collect-then-delete), never what
+  a live phlix-server answers to a member DELETE on any of the seven rails.
+  `jest.setup.js` mocks the native modules and the suites run on node, so the
+  transport, the auth middleware and the server-side cascade are all outside
+  what a green lane can see.
+- **What each outcome means:**
+  - **Every leg answers 2xx for a member token** → the sweep does what the
+    screen promises: the account's enumerable data is gone and the per-leg
+    results render all-clear.
+  - **A leg 403s for a member (admin-only in practice)** → that data class
+    silently survives every deletion the user confirms; the per-leg result
+    says "could not be deleted", which is honest but means the store-
+    compliance story is incomplete and a finding must open here.
+  - **The server flags the WRONG row `current`** → the sweep revokes its own
+    token mid-flight and the remaining legs land on 401s — the deletion
+    stalls half-done. The screen's results list would disclose that, but the
+    flow would be broken in a way only hardware against a live server shows.
+- **The arms** — the claim can fail per platform transport **and** per
+  account condition, so four arms, all OWED:
+
+| Arm | Platform / transport | Account condition | Expected if the claim holds | Result | Verdict |
+|-----|----------------------|-------------------|-----------------------------|--------|---------|
+| DV-002-A | Android / OkHttp, direct `https://` server | populated (history, favorites incl. rated items, 2 passkeys, 2 profiles, 2 collections, a second live session) | all seven legs 2xx; the second session is revoked; this device's row is skipped and the app stays signed in until the final tap | _OWED_ | _OWED_ |
+| DV-002-B | iOS / NSURLSession, direct `https://` server | as above | as above | _OWED_ | _OWED_ |
+| DV-002-C | either platform | **empty** account (zero rows in every list) | every leg reports `done` with nothing dialed past the list reads — no phantom failures, no stuck button | _OWED_ | _OWED_ |
+| DV-002-D | either platform, **hub-relay** mode | populated | the seven legs ride the relay proxy unchanged and answer as in A/B — the relay must not rewrite or drop a member DELETE | _OWED_ | _OWED_ |
+
+  Run each arm against a real phlix-server (never this repo's CI) with a test
+  account whose data you are willing to lose, and read the screen's own
+  per-leg results as the observation: a ✓ row means the server confirmed that
+  leg, a ✗ row names what it refused.
+
+- **The cure that is not client-side:** the account RECORD itself is still
+  not deletable from the app — the server exposes **no member-scope account
+  DELETE** (verified against the vendored 436-tuple manifest; the only
+  user-delete is admin-gated `/api/v1/admin/users/{id}`). Adding it to
+  **phlix-server** (re-auth gated, cascades per the PRIVACY Q5 retention
+  answers), mirroring it on the **hub**, and carrying the tuple through the
+  **contracts** train is an **owner decision** — an upstream API call. The
+  screen's copy discloses the admin path in plain words while that is the
+  state, and `src/__tests__/sMonce004AccountDeletionSurface.gate.test.ts`
+  pins the absence so the endpoint's arrival reddens the client instead of
+  being silently ignored.
+- **Client posture while the row is OWED:** the sweep ships as described —
+  best-effort, per-leg disclosed, the calling session intact — with the
+  account-record limit stated on the surface itself. Store submission stays
+  blocked until the estate endpoint lands (finding mobile-once-003).
+
 ## Device obligations recorded elsewhere today
 
 This register exists to absorb them, so they are listed with their current home

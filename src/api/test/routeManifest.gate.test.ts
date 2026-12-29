@@ -218,7 +218,12 @@ const PER_MODULE_COVERAGE: Record<string, number> = {
   // receiver shape, exactly like the Live TV stream probe).
   'src/api/TrickplayManager.ts': 1,
   'src/api/TranscodeManager.ts': 2,
-  'src/api/UserManager.ts': 12,
+  // 12 → 13 2026-12-29 S-monce-004 (finding mobile-once-003): the account-
+  // erasure sweep's avatar leg — DELETE /users/me/avatar from
+  // UserManager.deleteAvatar(), tuple-exact against the vendored manifest
+  // (server WebPortalRouter::deleteAvatar); rotated from the gate's own
+  // measured red, per this file's rotation ritual.
+  'src/api/UserManager.ts': 13,
   'src/api/WebAuthnManager.ts': 6,
   'src/api/client.ts': 1,
   // S280 finding: one screen mints a request URL directly (bypassing the api

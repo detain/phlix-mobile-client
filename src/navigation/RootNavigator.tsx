@@ -748,6 +748,20 @@ const RootNavigator = () => {
                 ...chrome.header,
               }}
             />
+            {/* S-monce-004 (finding mobile-once-003): the account-deletion
+                confirm surface. Deliberately NOT in the phlix:// linking
+                table — a deep link must never be able to pre-arm a
+                destructive flow; the route is reachable only from
+                Settings → Account while a session exists. */}
+            <Stack.Screen
+              name="DeleteAccount"
+              getComponent={() => require('../screens/DeleteAccountScreen').default}
+              options={{
+                headerShown: true,
+                title: 'Delete Account',
+                ...chrome.header,
+              }}
+            />
             <Stack.Screen
               name="Passkeys"
               getComponent={() => require('../screens/PasskeysScreen').default}

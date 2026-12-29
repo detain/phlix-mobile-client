@@ -1,5 +1,6 @@
 [
   "src/components/settings/HubSignInModal.tsx",
+  "src/screens/DeleteAccountScreen.tsx",
   "src/screens/LiveTvRecordingsScreen.tsx",
   "src/screens/LiveTvScreen.tsx",
   "src/screens/admin/AdminAuthProvidersScreen.tsx",

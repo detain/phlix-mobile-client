@@ -69,6 +69,11 @@ export type RootStackParamList = {
   // E10 (Favorites). Account-level favorited items; the list re-fetches from
   // the server, so no params are passed.
   Favorites: undefined;
+  // S-monce-004 (finding mobile-once-003): the account-deletion confirm
+  // surface reached from Settings → Account. Param-free BY LAW — the sweep
+  // reads its own session state; nothing about the account rides nav
+  // params (and a deep link must never be able to pre-arm a deletion).
+  DeleteAccount: undefined;
   // P4-S6 (Watch History). Recently watched items; the list re-fetches from
   // the server, so no params are passed.
   WatchHistory: undefined;

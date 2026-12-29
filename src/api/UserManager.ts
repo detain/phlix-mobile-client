@@ -60,6 +60,17 @@ class UserManager {
   }
 
   /**
+   * DELETE /api/v1/users/me/avatar → { message } (S-monce-004, finding
+   * mobile-once-003): the served self-delete rail for the profile image —
+   * the server drops the stored file AND clears the row's avatar column
+   * (UserAvatarController::deleteAvatar). First caller is the account-
+   * erasure sweep in src/utils/accountErasure.ts.
+   */
+  async deleteAvatar(): Promise<void> {
+    await apiClient.delete<{ message: string }>('/users/me/avatar');
+  }
+
+  /**
    * Next Up rail → GET /api/v1/users/me/next-up?limit → { items }.
    *
    * Wire truth (S-mobile-once-36 priority 2): rows are shaped IDENTICALLY to

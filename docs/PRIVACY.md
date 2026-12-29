@@ -120,6 +120,17 @@ migration never deletes the only copy.
   instance (self-hosted admin), not by this client and not by the Phlix
   project unless you also host on infrastructure they run. See open question
   Q5.
+- **Account deletion (S-monce-004, finding mobile-once-003):** the app
+  carries a "Delete account" surface (Settings → Account) that runs the
+  full member-scope erasure the API serves today — watch history, avatar,
+  favorites and their ratings, passkeys, profiles, collections, and every
+  other signed-in session. The account RECORD itself cannot be deleted from
+  the app because the server exposes no member-scope DELETE for it (the
+  only user-delete is admin-gated); the surface discloses that in plain
+  words and names the admin path that finishes the job. When the estate
+  ships the re-auth-gated endpoint, this screen gains the final leg. Store
+  submission (Apple 5.1.1(v), Play's account-deletion policy) stays blocked
+  until that lands.
 
 ## Children / responsible use
 

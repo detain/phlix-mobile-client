@@ -959,6 +959,24 @@ const SettingsScreen: React.FC = () => {
                 <Text style={styles.chevron}>›</Text>
               </TouchableOpacity>
             )}
+            {/* S-monce-004 (finding mobile-once-003): the account-deletion
+                surface the store policies require (Apple 5.1.1(v) / Play).
+                Gated on `user` like the sessions row — the flow runs
+                authenticated legs only. The row navigates; every
+                confirmation step lives on DeleteAccountScreen, where the
+                consequences render before any control can be armed. */}
+            {user && (
+              <TouchableOpacity
+                style={styles.settingRow}
+                accessibilityLabel="delete-account"
+                onPress={() => navigation.navigate('DeleteAccount')}
+              >
+                <Text style={[styles.settingLabel, styles.deleteAccountLabel]}>
+                  Delete account
+                </Text>
+                <Text style={styles.chevron}>›</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -1905,6 +1923,12 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 16,
     fontWeight: '600',
+  },
+  // S-monce-004 (finding mobile-once-003): the Delete account row ink —
+  // the danger-text value (same ink as the colors.dangerText token, 5.97:1
+  // on the sheet, AA-clear) so the row reads destructive without a fill.
+  deleteAccountLabel: {
+    color: '#ff6666',
   },
   appInfo: {
     alignItems: 'center',

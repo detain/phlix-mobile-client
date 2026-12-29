@@ -89,6 +89,9 @@ library), **MediaDetailScreen** (movie/series/music detail), **PlayerScreen**
 **SettingsScreen** (app/server/hub preferences), **DownloadsScreen** (offline
 content), **LoginScreen** (server sign-in + passkey), **ProfileSelectScreen**
 (profile chooser/PIN), **FavoritesScreen**, **WatchHistoryScreen**,
+**DeleteAccountScreen** (the account-deletion confirm surface + erasure
+sweep, S-monce-004 — Settings-only, deliberately absent from the deep-link
+table so no link can pre-arm a deletion),
 **RecommendationsScreen**, **CollectionsScreen** + **CollectionDetailScreen**,
 **MusicScreen** + **MusicAlbumScreen**, **PhotosScreen** + **PhotoAlbumScreen** +
 **PhotoViewerScreen**, **LiveTvScreen** + **LiveTvRecordingsScreen**,
