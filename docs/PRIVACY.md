@@ -1,19 +1,25 @@
-<!-- S-mobile-once-31 (review phlix-mobile-once-026): draft source text for the
-     privacy policy + Play Data-Safety record. STATUS: DRAFT — publication and
-     the store-listing answers are the M34 owner-only decision (CHANGELOG
-     "deferred-items lane" dispositions); every such decision is surfaced as an
-     explicit OPEN QUESTION below, never fabricated. Machine-mapped rows live in
+<!-- S-mobile-once-31 (review phlix-mobile-once-026): source text for the
+     privacy policy + Play Data-Safety record. STATUS: PUBLISHED — the M34
+     owner-only decisions (CHANGELOG "deferred-items lane" dispositions) were
+     RATIFIED by the owner on 2026-12-29 (owner ruling S-monce-036) as
+     recommended and are recorded, dated, as the ANSWERED Q1–Q6 entries below;
+     nothing here goes beyond that ratified text. Machine-mapped rows live in
      docs/data-safety.md; the release-time duties are the docs/signing.md
      Release Checklist privacy rows. -->
 
-# Phlix Mobile — Privacy Policy (draft source text)
+# Phlix Mobile — Privacy Policy
 
-**Status: DRAFT — not yet published.** This document is the authoritative
-internal record of what the Phlix Mobile client collects, stores, and transmits.
-Publishing it as a store-facing policy (and the store-listing URLs, contact,
-and controller identity) is an owner decision — see "Open questions (M34)" at
-the bottom. Do not link this file from a store listing until those questions
-are answered.
+**Status: PUBLISHED — owner-ratified 2026-12-29.** This document is the
+authoritative record of what the Phlix Mobile client collects, stores, and
+transmits, and the canonical source text of the published privacy policy. The
+six publication decisions that gated it (Q1–Q6) were answered by the owner on
+2026-12-29, as recommended, and are recorded dated under "Owner decisions
+(M34)" at the bottom. The canonical policy URL is
+**`https://detain.github.io/phlix-mobile-client/privacy/`** (Q1) — a page
+generated from this file and never hand-edited, and the same string in both
+store consoles. Standing that page up (and the store-console filings) are
+owner acts the `docs/signing.md` privacy rows keep as release duties; this
+file records the decisions, not the deployment.
 
 ## The short version
 
@@ -30,6 +36,19 @@ dependency list (`package.json`) is React Native, the navigation/storage/
 keychain/notification primitives it uses directly, and the `@phlix/*` wire
 contracts. Nothing about what you watch leaves your own infrastructure except
 through the Hub relay you explicitly opted into.
+
+## Who is the controller (ratified Q2 — owner, 2026-12-29)
+
+Phlix Mobile is distributed by an individual maintainer; there is no company or
+other legal entity behind the app. For the app itself, the maintainer is the
+data controller and the privacy contact — **Joe Huss, detain@interserver.net**.
+The app operates no backend of its own: the data it transmits goes to the Phlix
+server you (or your household) configure, and, only if you enable it, to the
+Phlix Hub you sign in to. **For any data held on a Phlix server or a Phlix Hub
+instance, the controller is whoever operates that instance** — for a self-hosted
+server or Hub, that is you or whoever gave you access, not the app's maintainer.
+Requests about data on the maintainer-operated Hub (if and while the project
+operates one) go to the same contact.
 
 ## What the app stores on this device
 
@@ -93,6 +112,25 @@ migration never deletes the only copy.
 - **iOS:** narrower by platform design — App Transport Security with
   `NSAllowsLocalNetworking` only (`ios/PhlixMobile/Info.plist`), so
   non-local cleartext is refused at the OS layer.
+- **Store answer (ratified Q4 — owner, 2026-12-29):** "encrypted in transit"
+  is answered **No** per data type for every type that travels to a
+  user-configured server (password, email, user IDs, device ID, product
+  interaction), because the Android cleartext grant above is global, and the
+  qualified sentence — the honest, complete claim — goes in the form's
+  explanation field and stands here:
+
+  > Phlix Mobile uses HTTPS by default: a server address typed without a
+  > scheme is dialed over `https`. If you point the app at an `http://`
+  > address, that traffic — including your login password — crosses your
+  > network unencrypted, and the app warns you on screen for every such
+  > connection. On iOS the operating system additionally refuses non-local
+  > plaintext. On Android the app permits plaintext by design, because
+  > self-hosted servers live at private addresses no fixed domain list can
+  > enumerate.
+
+  For the vault credentials alone, transit can be answered **Yes with the same
+  caveat**, since they are only ever carried back to their minting origin — but
+  the origin's scheme is the user's choice, so the caveat is not optional.
 
 ## Permissions the app asks for
 
@@ -118,8 +156,35 @@ migration never deletes the only copy.
   under **your server's** administration, like every other file on it.
 - **On your server/Hub:** retention is controlled by whoever runs that
   instance (self-hosted admin), not by this client and not by the Phlix
-  project unless you also host on infrastructure they run. See open question
-  Q5.
+  project unless you also host on infrastructure they run. The ratified
+  split is below (Q5, owner, 2026-12-29).
+- **Hub-relay retention and deletion (ratified Q5 — owner, 2026-12-29).**
+  - **The Hub relay.** The relay lane carries only what a remote play command
+    needs: a short-lived bearer token and, inbound, a `pending_command` frame
+    naming the server, the media item, its title, a dispatch timestamp and the
+    command's origin (`src/syncplay/hubRelay.ts:88-101`). It carries no
+    playback history, no ratings, and no media bytes. Relay tokens are minted
+    per (user, server) and expire — one hour by default
+    (`src/hub/RelayTokenProvider.ts:15-17`, `:264-281`); the client refuses to
+    act on a command older than 15 minutes (`src/syncplay/hubRelay.ts:200`).
+  - **Where the project operates the Hub**, session records are pruned on the
+    shipped defaults: closed relay-session rows after a keep-90-day window
+    (`phlix-hub/src/Hub/RelaySessionManager.php:106`,
+    `phlix-hub/config/server.php:194`) and minted relay tokens once expired
+    past a day or revoked. That window is an operator knob
+    (`HUB_RELAY_SESSION_RETENTION_DAYS`), so a deployment can shorten it; it
+    cannot be silently lengthened past the shipped clamp.
+  - **Where anyone else operates a Hub**, that operator's own setting is the
+    retention policy and that operator is the controller — the app cannot
+    speak for it, and this policy does not.
+  - **Deletion.** The app's Delete-account surface runs the full member-scope
+    erasure the API serves today — history, avatar, favorites and their
+    ratings, passkeys, profiles, collections, and every other session
+    (`src/utils/accountErasure.ts:46-54`) — and says plainly that the account
+    *record* is deleted by the server administrator, because no member-scope
+    DELETE endpoint exists yet (`src/utils/accountErasure.ts:11-18`,
+    `src/screens/DeleteAccountScreen.tsx:13-22`). Deletion from a Hub the
+    project operates is honored by the Q2 contact.
 - **Account deletion (S-monce-004, finding mobile-once-003):** the app
   carries a "Delete account" surface (Settings → Account) that runs the
   full member-scope erasure the API serves today — watch history, avatar,
@@ -135,32 +200,58 @@ migration never deletes the only copy.
 ## Children / responsible use
 
 Phlix servers can host restricted catalogs and carry parental controls; the
-client shows what its configured server exposes. Store age-rating declarations
-are an open question (Q6), not a claim made here.
+client shows what its configured server exposes.
 
-## Open questions (M34 — owner-only decisions, surfaced not fabricated)
+**Ratified audience (Q6 — owner, 2026-12-29):** the app is **not directed at
+children**. Both stores are answered adults / 13+, not primarily children, with
+no Designed-for-Families opt-in, and the content question answered as *content
+is supplied by the operator of the media server the user connects to, and is
+not curated or rated by the app developer*. The listing carries one sentence:
 
-- **Q1 — publication:** Is this text published verbatim (and where — a URL on
-  the project site? per-instance pages on user servers?) and what canonical
-  `PRIVACY_POLICY_URL` goes into the Play Console and App Store Connect
-  listings?
-- **Q2 — data controller / contact:** Who is named as the privacy contact and
-  data controller for store forms, given there is no company entity behind the
-  app and each server instance is administered independently?
-- **Q3 — Play Data-Safety form:** The final form selections for the vault
-  credentials and the login password (collection yes/no; the "Passwords" and
-  "Device or other IDs" categories) are per-row `OPEN` calls in
-  `docs/data-safety.md` and must be made with store access, since the
-  candidate readings are defensible both ways (see rows 1 and 2 there).
-- **Q4 — in-transit/at-rest encryption answers:** Play asks per data type;
-  the honest answer is conditional on the user's server (see Transport
-  security) — confirm the wording the form accepts for "encrypted in transit"
-  where a LAN `http://` dial is possible by design.
-- **Q5 — retention commitments:** Does the project publish any retention
-  statement for `relay.phlix.app` hub-relay traffic (it proxies commands
-  carrying session material), or does each Hub admin own that disclosure?
-- **Q6 — age rating / children:** Play's target-audience and families
-  declarations for an app whose catalog is operator-defined.
+> "Phlix Mobile is for people who run a Phlix media server, or who have been
+> given access to one. What a server contains is decided by whoever runs it;
+> parental controls and profile restrictions are enforced by the server and
+> shown as the server exposes them."
+
+## Owner decisions (M34 — Q1–Q6 ANSWERED by the owner 2026-12-29; Q7 resolved by disclosure)
+
+- **Q1 — publication: ANSWERED (owner, 2026-12-29).** This text is published
+  verbatim as the single canonical policy at a stable, version-free URL on the
+  project's GitHub Pages site:
+  **`https://detain.github.io/phlix-mobile-client/privacy/`**. The published
+  page is generated from this file and never hand-edited, so the repo stays
+  the source of truth. That exact string goes into **both** the Play Console
+  `PRIVACY_POLICY_URL` field and App Store Connect's privacy-policy URL — one
+  URL, two consoles. No per-instance policy pages are published from user
+  servers: the client's data handling is identical for every server, and
+  per-instance pages would fork the text with no fork control.
+- **Q2 — data controller / contact: ANSWERED (owner, 2026-12-29).** Split
+  controller, published verbatim as the "Who is the controller" section above
+  and mirrored into both consoles: Joe Huss / detain@interserver.net is the
+  data controller and privacy contact for the app itself, and each server/Hub
+  operator is the controller for the data on their instance.
+- **Q3 — Play Data-Safety form: ANSWERED (owner, 2026-12-29).** Over-declare,
+  and keep the sharing answer clean: the login **password** is declared
+  collected (category *Personal info → Passwords*) and never stored; the vault
+  **JWTs** are declared collected, encrypted at rest **Yes** (OS
+  keystore/keychain), not shared; the app-generated device **UUID** is
+  declared collected, not shared, purpose app functionality. Email / User IDs
+  / Product Interaction are collected and sent only to the user's own server,
+  matching the four shipped Apple labels. The reconciled worksheet rows are
+  `docs/data-safety.md` Rows 1, 2 and 2a.
+- **Q4 — in-transit/at-rest encryption answers: ANSWERED (owner, 2026-12-29).**
+  **No** per data type for server-bound types, with the qualified sentence
+  recorded under "Transport security" above; the vault credentials may be
+  answered Yes with the same caveat.
+- **Q5 — retention commitments: ANSWERED (owner, 2026-12-29).** Both, split by
+  who operates what, published as the Hub-relay block under "Retention and
+  deletion" above: where the project operates the Hub, records are pruned on
+  the shipped defaults; where anyone else operates a Hub, that operator owns
+  the policy; deletion is device-local until a member-scope DELETE ships.
+- **Q6 — age rating / children: ANSWERED (owner, 2026-12-29).** Not
+  child-directed: adults / 13+ in both stores, no Families program, content
+  operator-supplied — the one listing sentence is recorded under "Children /
+  responsible use" above.
 - **Q7 — RESOLVED by disclosure (S-monce-035, 2026-12-28):** the
   `https://api.phlix.app` build-time fallback in `src/api/client.ts`'s
   base-URL resolution is the designated hosted demo/reviewer server (README

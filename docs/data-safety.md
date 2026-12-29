@@ -1,9 +1,12 @@
 <!-- S-mobile-once-31 (review phlix-mobile-once-026): Play Data-Safety /
      App Store privacy-label worksheet. Every row traces to a code cite for
-     the four collection sites named in the finding; store-form final answers
-     that need store access or the owner's call are marked OPEN and enumerated
-     as Q1..Q7 in docs/PRIVACY.md "Open questions (M34)" — never fabricated
-     here. Companion: docs/PRIVACY.md (policy source text), docs/signing.md
+     the four collection sites named in the finding; the owner-call answers
+     that were marked OPEN are RATIFIED (owner ruling S-monce-036,
+     2026-12-29) and closed in place below, enumerated as Q1..Q7 in
+     docs/PRIVACY.md "Owner decisions (M34)" — never fabricated here. The
+     literal Console control labels still need store access to file; that is
+     the owner-only act, not a worksheet OPEN marker. Companion:
+     docs/PRIVACY.md (policy source text), docs/signing.md
      (Release Checklist rows that re-run this worksheet per release). -->
 
 # Play Data-Safety worksheet (working record)
@@ -24,7 +27,7 @@ subtree is selected with store access (Q3).
 | Leaves the device | Bearer tokens are transmitted back ONLY to the origin that minted them (`Authorization` header; the SyncPlay direct lane refuses any other host — the pin exists to enforce that). Not sent to any third party; no analytics/SDK sees them. |
 | At rest | OS keychain/keystore, iOS class `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` (no iCloud backup, no device migration); Android app-private + `allowBackup="false"` (manifest). Legacy pre-vault plaintext AsyncStorage keys migrated (read → secure-write → delete) with a never-orphan order. |
 | Wipe | `clearTokens()` / `clearHubTokens()` on sign-out remove both slots + pins. |
-| Play Data-Safety mapping | Credential material the app receives from the user's server. Candidate treatment: "Auth/credential data, stored locally, not shared with third parties"; whether it must be declared as *collected* (received from a server counts as collection under Play's definition) → **OPEN (Q3)**, paired with password handling in Row 2a. |
+| Play Data-Safety mapping | Credential material the app receives from the user's server. **CLOSED (Q3) — owner ruling S-monce-036, 2026-12-29:** declared **collected: Yes** (over-declaration; received from a server counts as collection under Play's definition), category *Passwords*/credential type, encrypted at rest **Yes — OS keystore/keychain**, shared with third parties **No**. Paired with password handling in Row 2a. |
 | Apple label | Not a separate NSPrivacyCollectedDataType entry; covered by the User ID declaration (below) — documented posture, re-verified per release by the signing.md manifest row. |
 
 ## Row 2 — Device identity (`src/api/deviceIdentity.ts`)
@@ -34,7 +37,7 @@ subtree is selected with store access (Q3).
 | Data held | One **app-generated v4 UUID** (`AsyncStorage` key `phlix_device_id`), created once per install from the OS CSPRNG (`PhlixRandom` native module; documented Math.random fallback for Jest/pre-native windows only). Plus a FIXED, non-hardware name string: `Phlix Mobile (ios)` / `Phlix Mobile (android)`. |
 | Leaves the device | YES — on EVERY API request to the configured server, as `X-Phlix-Device-ID`, `X-Phlix-Device-Name`, `X-Phlix-Device-Type` (built by `buildPhlixHeaders` from `@phlix/contracts` in `src/api/client.ts`), and as `X-Device-Id` on the login device-binding. The Hub lanes send their bearer session material and `X-Server-Id` only (`hubAwareClient.ts` `getHeaders`); the device-header family is exclusive to the configured server API. |
 | At rest | AsyncStorage plaintext (app sandbox). NOT a hardware identifier, NOT an advertising ID, NOT derived from device characteristics; survives sign-out (it is per-install), removed by clearing app storage/reinstall. |
-| Play Data-Safety mapping | **Device or other IDs** (app-generated ID) — collected, not shared with third parties beyond the user's own server/Hub; used for app functionality (device listing + login binding). Encryption in transit/at rest answers → **OPEN (Q4)**, same caveat as Row 4. |
+| Play Data-Safety mapping | **Device or other IDs** (app-generated ID) — collected, not shared with third parties beyond the user's own server/Hub; used for app functionality (device listing + login binding). Encryption in transit/at rest answers → **CLOSED (Q4) — owner ruling S-monce-036, 2026-12-29:** in transit **No** (the Android cleartext grant is global; the qualified sentence is ratified in docs/PRIVACY.md "Transport security"), same caveat as Row 4. |
 | Apple label | `NSPrivacyCollectedDataTypeDeviceID` — linked to user, NOT tracking, purpose app-functionality (declared in `PrivacyInfo.xcprivacy`). |
 
 ## Row 2a — Account payload (login/register; context for Rows 1 and the labels)
@@ -42,7 +45,7 @@ subtree is selected with store access (Q3).
 | Field | Value |
 |---|---|
 | Data held/transmitted | Username; email (register only, `AuthManager.register` → `{username, email, password}`); the login password, sent to authenticate that one request; the JWTs received in return (Row 1). |
-| Play Data-Safety mapping | **Email** (from register) and **User IDs** (account name / JWT subject the server hands back) — collected for account functionality, sent only to the user's server. Whether the **Password** type is declared (sent-but-not-stored, hashed at rest server-side) → **OPEN (Q3)**. |
+| Play Data-Safety mapping | **Email** (from register) and **User IDs** (account name / JWT subject the server hands back) — collected for account functionality, sent only to the user's server. **Password** type → **CLOSED (Q3) — owner ruling S-monce-036, 2026-12-29:** declared **collected: Yes** (category *Personal info → Passwords*), stored/encrypted at rest **No — the app never stores it**, shared **No** (it goes only to the server answering that login); transit carries the conditional Q4 answer. |
 | Apple label | `NSPrivacyCollectedDataTypeEmailAddress` and `NSPrivacyCollectedDataTypeUserID` — linked, not tracking (declared). The password itself is NOT declared — the recorded rationale lives in the signing.md manifest row (S-mobile-once-06): it travels only to the service answering that request and is retained server-side as a one-way hash. |
 
 ## Row 3 — `POST_NOTIFICATIONS` (`android.permission.POST_NOTIFICATIONS` `<uses-permission>` in `android/app/src/main/AndroidManifest.xml`)
@@ -61,7 +64,7 @@ subtree is selected with store access (Q3).
 | What it is | A transport POLICY, not a data type: Android may open plain `http://` connections to the user-typed server. Retained by explicit documented ruling (2026-12-02 note in the manifest; original grant M-MOBILE-12) because self-hosted servers live at arbitrary private addresses no static domain list enumerates; iOS is narrower (`NSAllowsLocalNetworking` only). |
 | Privacy consequence | If a user configures an `http://` server, everything in Rows 1–2a (including the login password) crosses that network unencrypted. |
 | Mitigations on disk | Scheme-less input defaults to https (LoginScreen, audit M6); every dial seam (`api/client.ts`, `api/hubAwareClient.ts`, `hub/HubAuthService.ts`, `hub/RelayTokenProvider.ts`, `syncplay/wsEndpoint.ts`, `syncplay/hubRelay.ts`) reports its cleartext verdict into `src/stores/useConnectionSecurityStore.ts`, driving `InsecureConnectionBanner`. |
-| Play Data-Safety mapping | Doesn't add a collected type; it conditions the **"data encrypted in transit"** answers for every collected type above → **OPEN (Q4)**: the honest form answer is "encrypted in transit when the user's server is reached over TLS; the app warns in UI whenever a dial is cleartext". Confirm acceptable Play wording with store access. |
+| Play Data-Safety mapping | Doesn't add a collected type; it conditions the **"data encrypted in transit"** answers for every collected type above → **CLOSED (Q4) — owner ruling S-monce-036, 2026-12-29:** the ratified form answer is **No** per type for server-bound data, with the qualified sentence (HTTPS by default, scheme-less input dialed over https, in-app warning on every cleartext dial, iOS refuses non-local plaintext, Android permits plaintext by design) filed in the explanation field and published verbatim in docs/PRIVACY.md "Transport security". The vault credentials alone may be answered Yes with the same caveat. |
 | Apple label | No effect on NSPrivacyCollectedDataTypes; ATS posture is in `Info.plist`, not the manifest. |
 
 ## Row 5 — Foreground service: `FOREGROUND_SERVICE_DATA_SYNC`, type `dataSync`<!-- S-monce-037 (finding mobile-once-038) -->
@@ -91,9 +94,12 @@ subtree is selected with store access (Q3).
 - **Tracking:** none — `NSPrivacyTracking` is `false` and the tracking-domain
   array is empty in `PrivacyInfo.xcprivacy`; nothing is matched to third-party
   identifiers for ads.
-- **Deletion:** export path for store forms → server-admin side is **OPEN
-  (Q2/Q5)**; on-device deletion is clearing storage (documented in
-  docs/PRIVACY.md).
+- **Deletion:** export path for store forms → server-admin side is **CLOSED
+  (Q2/Q5) — owner ruling S-monce-036, 2026-12-29:** split controller — Joe
+  Huss / detain@interserver.net for the app + contact, each server/Hub
+  operator for data on their instance; the project-Hub retention/deletion
+  block is ratified in docs/PRIVACY.md "Retention and deletion". On-device
+  deletion is clearing storage (documented in docs/PRIVACY.md).
 
 ## Maintenance law
 

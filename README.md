@@ -289,7 +289,7 @@ Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keych
 | [docs/themes.md](docs/themes.md) | Which themes actually render on this client and what Settings → Appearance → Theme writes (built-ins, plugin layering, unknown-id disclosure) |
 | [docs/pip.md](docs/pip.md) | Home-button picture-in-picture: the iOS-auto-floats / Android-pauses divergence (mobile-native-019), what Settings → Playback → Auto picture-in-picture chooses, and why the row is iOS-only |
 | [docs/data-safety.md](docs/data-safety.md) | Google Play Data-Safety / App Store privacy-label working worksheet — every collection site traced to a code cite |
-| [docs/PRIVACY.md](docs/PRIVACY.md) | Privacy policy draft source text — STATUS: DRAFT; publication and the store-listing answers are owner-gated (open questions enumerated there) |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | Privacy policy — STATUS: PUBLISHED (owner-ratified 2026-12-29, Q1–Q6 answered); canonical URL `https://detain.github.io/phlix-mobile-client/privacy/` |
 | [docs/device-verification.md](docs/device-verification.md) | Device-verification register — claims about real-device behavior CI cannot certify (each row OWED hardware arms); opens with DV-001: does RN fetch honor `redirect: 'manual'` on the Live TV stream probe, both platforms × http/https tuner hosts (mobile-data-016) |
 | [CHANGELOG.md](CHANGELOG.md) | Landed-change history (repo-local format, see its header preamble) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Human contribution entry point: ground rules live in AGENTS.md; commit-subject and CHANGELOG duties; version-bump duties summarized |
