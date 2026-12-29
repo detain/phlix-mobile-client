@@ -238,6 +238,78 @@ platform-and-condition pair the claim can fail differently on.
   the interesting case for the skip-button gating, M-MOBILE-33: a control that
   changes nothing is the theater this estate deletes on sight).
 
+### DV-004 — "Nearby servers": real LAN multicast reception and the iOS local-network gate — STATUS: OWED
+
+- **Finding cured:** mobile-once-028 · **Step:** `phlix-mobile-client__once::S-monce-027`
+- **The claims under test:**
+  - **Reception** — the native pump (`PhlixDiscoveryModule.kt` on Android,
+    `PhlixDiscovery.swift` on iOS) binds an ephemeral UDP socket, joins
+    `239.255.255.250:1900` and `224.0.0.251:5353`, sends the JS-built M-SEARCH
+    and mDNS PTR query, and delivers every inbound datagram back to JS, where
+    the pure parsers turn them into server rows. The claim is that a live
+    phlix-server's shipped advertisement — the DLNA `SsdpSearchResponder`
+    echoing `ST: urn:schemas-upnp-org:device:MediaServer:1` and the
+    `DiscoveryManager`'s `_phlix._tcp` mDNS publication — is actually received
+    and lands in the list on each platform.
+  - **The iOS local-network gate** — the first multicast send raises the
+    "allow access to local network" prompt (declared half:
+    `NSLocalNetworkUsageDescription`, pre-existing in
+    `ios/PhlixMobile/Info.plist`); a DENIAL must surface as the probe's
+    `E_DISCOVERY_PERM` branch, print the hint, and leave the manual-URL path
+    fully usable.
+  - **Tap-fills-field** — tapping a discovered row writes the advertised
+    origin verbatim into the Server field (an `http://` LAN address is not
+    silently https-upgraded); nothing dials until the user presses Sign In.
+- **Why CI cannot certify them:** the suites in
+  `src/services/discovery/__tests__/` feed **captured fixtures** — byte-framed
+  from the server's own composers — to the parsers, and `jest.setup.js` mocks
+  the native module, so a green lane certifies the protocol logic and the
+  orchestration (dedupe, timeout, the never-throws law), never that a socket
+  on real hardware joins a group, crosses the OS privacy gate, or sees a
+  unicast answer on an ephemeral port. No iOS/Android device exists in this
+  venue (E3-native law).
+- **What each outcome means:**
+  - **Reception fails on one platform** → discovery is dead there but the
+    screen degrades honestly: the button answers "No Phlix servers found on
+    this network" and the manual field is unchanged — a degraded feature, not
+    a broken login.
+  - **The mDNS arm answers nothing on either platform** → the QU-bit unicast
+    assumption in `buildPhlixPtrQuery()` is wrong on hardware (e.g. a
+    responder that ignores QCLASS-unicast or an mDNS reflector that eats it);
+    the SSDP arm still carries the feature, and the row records which half
+    died.
+  - **The denial arm lands on a silent empty list** instead of the permission
+    hint → the `E_DISCOVERY_PERM` signature in the iOS arm is wrong (the
+    denial presents differently than a send failure) and the hint code needs
+    the real failure shape.
+- **Arming the server first:** DLNA ships **disabled by default**
+  (`dlna.cds_enabled` is FALSE in phlix-server, `DlnaServicesProvider.php:69`
+  docblock) — an arm run against a stock server finds nothing for the wrong
+  reason. Enable DLNA (or run a server with the Discovery stack announcing)
+  before reading any reception arm, and note the server's state in the row.
+- **QR server-side pairing is NOT in this row's scope:** the seat tables it as
+  the follow-on (the approver half already ships behind the auth gate; the
+  Quick-Connect park affordance in LoginScreen is the existing seam). Nothing
+  here claims QR behavior.
+- **Client posture while the row is OWED:** the section renders only where the
+  native module is linked, the probe never throws and never auto-dials, and
+  the manual-URL path is the shipped fallback for every outcome — so the
+  feature is additive-safe on hardware it has never touched.
+
+| Arm | Platform / surface | Condition | Expected if the claims hold | Result | Verdict |
+|-----|--------------------|-----------|-----------------------------|--------|---------|
+| DV-004-A | Android / `MulticastSocket` pump | DLNA enabled on a LAN server, sign-in mode, tap "Find servers on my network" | the SSDP 200 OK arrives unicast on the ephemeral port; the server appears as a row within the 3.5 s window | _OWED_ | _OWED_ |
+| DV-004-B | iOS / POSIX UDP pump | as above | as above (after DV-004-C grants the gate) | _OWED_ | _OWED_ |
+| DV-004-C | iOS / local-network privacy | first probe on a fresh install | the OS prompt appears once, carrying the `NSLocalNetworkUsageDescription` copy; Allow → reception proceeds | _OWED_ | _OWED_ |
+| DV-004-D | iOS / local-network privacy | first probe, answer **Deny** | the probe resolves with the permission hint on screen (not a silent empty list, not a crash), and manual URL entry still logs in | _OWED_ | _OWED_ |
+| DV-004-E | either platform / mDNS | server with the Discovery stack announcing `_phlix._tcp` | the QU PTR query draws a unicast answer; the SRV+A+TXT glue yields the row named by `friendlyName=` | _OWED_ | _OWED_ |
+| DV-004-F | either platform / tap-fills-field | one server in the list, field currently empty or stale | tap writes the advertised `http://host:port` verbatim into the Server field (visible, still editable); no request is dialed by the tap itself | _OWED_ | _OWED_ |
+
+  Run the reception arms against a real phlix-server on the same subnet as the
+  device (a VLAN or client-isolation between them eats multicast silently and
+  would read as a protocol failure — verify the server's own advertisement
+  first, e.g. `curl -m3 http://<server>:8096/dlna/description.xml` answers).
+
 ## Device obligations recorded elsewhere today
 
 This register exists to absorb them, so they are listed with their current home

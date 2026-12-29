@@ -585,3 +585,47 @@ export interface PhlixPhotoSaverInterface extends NativeModule {
    */
   sharePhoto(url: string, fileName: string): Promise<string>;
 }
+
+/**
+ * S-monce-027 (finding mobile-once-028): the LAN multicast pump behind
+ * "Nearby servers" discovery.
+ *
+ * Method signatures MUST stay byte-for-byte aligned across this TS interface,
+ * the iOS module (`ios/LocalPods/PhlixPlayer/PhlixDiscovery.swift` + `.m`) and
+ * the Android module (`android/.../discovery/PhlixDiscoveryModule.kt`).
+ *
+ * The SPLIT IS DELIBERATE: every protocol byte is produced and consumed in JS
+ * (`src/services/discovery/**` — the M-SEARCH text and the mDNS PTR query are
+ * built there and asserted in unit tests), and the native arm is a dumb,
+ * bounded UDP multicast pump. It binds an ephemeral socket, joins the group
+ * each request names, sends the outbound payload, collects every inbound
+ * datagram for `timeoutMs`, then closes. It parses NOTHING — a socket library
+ * is the one thing this seat must not add to package.json, and keeping the
+ * native side format-agnostic is what lets the whole protocol surface stay
+ * testable on node.
+ *
+ * `requestsJson` is a JSON array of
+ *   `{ protocol: 'ssdp' | 'mdns', group: string, port: number, payloadBase64: string }`
+ * The result is a JSON array of `{ protocol, data }` (`data` is base64 of the
+ * raw received datagram), one per inbound datagram, `protocol` echoed from the
+ * request that could have produced it.
+ *
+ * Reject codes shared by both platforms: `E_DISCOVERY_ARGS` (malformed
+ * requestsJson), `E_DISCOVERY_PERM` (the OS refused local-network access —
+ * on iOS the user denied the local-network prompt; the NSLocalNetworkUsage-
+ * Description in Info.plist is the declaration half), anything else is an
+ * operational socket failure.
+ *
+ * NOTE(E3-native convention / DV-004): the native arms are CI-compile-gated
+ * only — no device/simulator run happens in this venue, and real multicast
+ * reception cannot be exercised from a node process. The device-verification
+ * register row DV-004 records the owed hardware legs.
+ */
+export interface PhlixDiscoveryInterface extends NativeModule {
+  /**
+   * Run one bounded multicast capture window. Resolves the JSON array of
+   * captured datagrams (possibly empty — "found nothing" is a success, not an
+   * error). Rejects only on an argument/permission/transport failure.
+   */
+  runProbe(requestsJson: string, timeoutMs: number): Promise<string>;
+}

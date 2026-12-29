@@ -6,7 +6,7 @@
  */
 
 // src/screens/LoginScreen.tsx
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SERVER_HOST } from '../utils/serverLabel';
 import {
   View,
@@ -41,6 +41,18 @@ import {
   cleanUsername,
   webauthnErrorMessage,
 } from './webauthn/webauthnHelpers';
+// S-monce-027 (finding mobile-once-028): "Nearby servers" LAN discovery.
+// Additive by law: the manual-URL path and the quiet no-results state are
+// UNCHANGED — a probe that finds nothing (or is refused by the OS, or has no
+// native module at all) leaves this screen exactly as it was. The whole
+// section renders ONLY when the native multicast pump is linked
+// (isAvailable()); under Jest / web / any build without the module it renders
+// nothing, which is also what keeps every existing LoginScreen pin test
+// byte-identical.
+import { isAvailable as discoveryAvailable } from '../native/PhlixDiscovery';
+import { probeNearbyServers } from '../services/discovery/probe';
+import { serverFieldForTap } from '../services/discovery/reducer';
+import type { DiscoveredServer } from '../services/discovery/types';
 
 /**
  * Normalize a hand-typed server address (audit M6).
@@ -125,6 +137,35 @@ const LoginScreen: React.FC = () => {
   // handler obeys it exactly like the store gate. The state stays cosmetic
   // (spinner swap); the ref is the law.
   const passkeyBusyRef = useRef(false);
+  // S-monce-027 (finding mobile-once-028): "Nearby servers". The whole rail
+  // is ADDITIVE: `showDiscovery` is false wherever the native multicast pump
+  // is not linked (web, Jest, a build without the module), and then this
+  // screen renders byte-for-byte what it rendered before — the manual-URL
+  // path is the fallback for every discovery outcome, including a probe that
+  // finds nothing and one the OS refuses. The probe is viewer-triggered
+  // (never on mount): on iOS the first multicast send raises the local-
+  // network permission prompt, and a prompt nobody asked for on the sign-in
+  // screen is exactly the ambush posture this estate refuses.
+  const showDiscovery = discoveryAvailable();
+  const [discoveryProbing, setDiscoveryProbing] = useState(false);
+  const [discovered, setDiscovered] = useState<DiscoveredServer[]>([]);
+  const [discoveryDenied, setDiscoveryDenied] = useState(false);
+  // The quiet no-results line appears only AFTER a search has actually run —
+  // a screen that has never probed shows the button and nothing else.
+  const [hasSearched, setHasSearched] = useState(false);
+
+  const runDiscovery = useCallback(async () => {
+    setDiscoveryProbing(true);
+    setDiscoveryDenied(false);
+    // The probe NEVER throws: found-nothing and permission-refusal both
+    // arrive as an outcome, and the quiet no-results state is simply the
+    // manual form unchanged (the acceptance's explicit regression law).
+    const outcome = await probeNearbyServers();
+    setDiscovered(outcome.servers);
+    setDiscoveryDenied(outcome.permissionDenied);
+    setHasSearched(true);
+    setDiscoveryProbing(false);
+  }, []);
 
   const login = useAuthStore((state) => state.login);
   const register = useAuthStore((state) => state.register);
@@ -373,6 +414,75 @@ const LoginScreen: React.FC = () => {
                 ({DEFAULT_SERVER_HOST}) instead.
               </Text>
             </View>
+
+            {showDiscovery && mode === 'signin' && (
+              // S-monce-027 (finding mobile-once-028): "Nearby servers". The
+              // whole block is additive — it never renders on web/Jest or a
+              // build without the native pump, and every state below leaves
+              // the manual-URL path exactly as it was. A tap only FILLS the
+              // editable field (never auto-dials): the user still presses
+              // Sign In, so a hostile LAN advertisement cannot even silently
+              // redirect a login attempt — the value is visible and editable.
+              <View style={styles.nearbyContainer}>
+                <Text style={styles.inputLabel}>Nearby servers</Text>
+                <TouchableOpacity
+                  style={styles.nearbyButton}
+                  onPress={runDiscovery}
+                  disabled={discoveryProbing}
+                  accessibilityRole="button"
+                  accessibilityLabel="Find Phlix servers on my network"
+                  accessibilityState={{ disabled: discoveryProbing, busy: discoveryProbing }}
+                >
+                  {discoveryProbing ? (
+                    <ActivityIndicator size="small" color={palette.accentText} />
+                  ) : null}
+                  <Text style={styles.nearbyButtonText}>
+                    {discoveryProbing
+                      ? 'Searching your network…'
+                      : 'Find servers on my network'}
+                  </Text>
+                </TouchableOpacity>
+                {discovered.map((entry) => (
+                  <TouchableOpacity
+                    key={entry.id}
+                    style={styles.nearbyItem}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use server ${entry.name} at ${entry.baseUrl}`}
+                    onPress={() => {
+                      setServerUrl(serverFieldForTap(entry));
+                      setDiscovered([]);
+                    }}
+                  >
+                    <Text style={styles.nearbyItemName} numberOfLines={1}>
+                      {entry.name}
+                    </Text>
+                    <Text style={styles.nearbyItemUrl} numberOfLines={1}>
+                      {entry.baseUrl}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+                {discoveryDenied && (
+                  <Text style={styles.nearbyHint} accessibilityLiveRegion="polite">
+                    Your device blocked local-network access, so no servers
+                    could be found. Enter the address above instead.
+                  </Text>
+                )}
+                {!discoveryProbing && !discoveryDenied && discovered.length > 0 && (
+                  <Text style={styles.nearbyHint}>
+                    Tap a server to fill in its address.
+                  </Text>
+                )}
+                {!discoveryProbing && !discoveryDenied && discovered.length === 0 && hasSearched && (
+                  // The acceptance's quiet no-results line: informative, never
+                  // blocking — the manual field above is always live.
+                  <Text style={styles.nearbyHint} accessibilityLiveRegion="polite">
+                    No Phlix servers found on this network — enter the address
+                    above. (A server only advertises when its DLNA/Discovery
+                    stack is enabled.)
+                  </Text>
+                )}
+              </View>
+            )}
 
             <View style={styles.inputContainer}>
               <Text style={styles.inputLabel}>Username</Text>
@@ -669,6 +779,54 @@ function makeStyles(palette: MobilePalette) {
     color: palette.textPrimary,
     borderWidth: 1,
     borderColor: palette.cardSurface,
+  },
+  // S-monce-027: "Nearby servers" — every ink below is a palette slot (the
+  // no-literal-hex law the wmin61UiPins grounds enforce), and the rows reuse
+  // the sheet/card surfaces the fields above already ride.
+  nearbyContainer: {
+    marginBottom: 16,
+  },
+  nearbyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 12,
+    paddingVertical: 14,
+    borderWidth: 1,
+    // Same outline law as the passkey button (S-mui-019): accent TEXT ink on
+    // the page ground, never an accent fill.
+    borderColor: palette.accentText,
+  },
+  nearbyButtonText: {
+    color: palette.accentText,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  nearbyItem: {
+    backgroundColor: palette.sheetBackground,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: palette.cardSurface,
+  },
+  nearbyItemName: {
+    color: palette.textPrimary,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  nearbyItemUrl: {
+    color: palette.textSecondary,
+    fontSize: 13,
+    marginTop: 2,
+  },
+  nearbyHint: {
+    color: palette.textSecondary,
+    fontSize: 12,
+    marginTop: 8,
+    lineHeight: 17,
   },
   loginButton: {
     backgroundColor: palette.link,
