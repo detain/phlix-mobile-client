@@ -165,6 +165,79 @@ platform-and-condition pair the claim can fail differently on.
   account-record limit stated on the surface itself. Store submission stays
   blocked until the estate endpoint lands (finding mobile-once-003).
 
+### DV-003 — the media-session surface: lock-screen card, remote transport, notification distinctness, backgrounding posture — STATUS: OWED
+
+- **Finding cured:** mobile-once-005 (seat `phlix-mobile-client__once::S-monce-008`) ·
+  **Code shipped by:** `phlix-mobile-client__native::S-mnative-015` (c167fa6)
+- **The claims under test:**
+  - **iOS** — `PhlixNowPlaying` in `ios/LocalPods/PhlixPlayer/PhlixPlayerView.swift`
+    feeds `MPNowPlayingInfoCenter` from the player's state/position edges and
+    arms `MPRemoteCommandCenter` play/pause/toggle/next/previous: the
+    lock-screen/Control-Center card shows the JS-resolved title and artwork,
+    the transport buttons drive the real player, and skip buttons appear only
+    while the queue has somewhere to go. The `.playback` `AVAudioSession` +
+    `UIBackgroundModes = [audio]` is the background bed: playback survives
+    backgrounding.
+  - **Android** — `PhlixMediaSessionService.kt` (media3 `MediaSessionService`,
+    registered under media3's own action string with
+    `foregroundServiceType="mediaPlayback"`) exposes whatever player is live;
+    the JS title overlays the container metadata, skips arrive as
+    `skipNext`/`skipPrevious` REQUESTS JS owns, and media3 promotes its own
+    MediaStyle notification. The three notification lanes are separable:
+    media3's session notification, the notifee `phlix-playback` banner
+    (`src/services/NotificationService.ts`) and the WorkManager
+    `phlix-downloads` progress notification
+    (`android/.../download/PhlixDownloadWorker.kt`). Backgrounding
+    **pauses** — the shipped M14 law in `PhlixPlayerView.kt onHostPause`; see
+    the owner-blocked half below.
+- **Why CI cannot certify them:** `sMnative015MediaSession.gate.test.ts` is a
+  SOURCE-SHAPE battery — it pins the action string, the builder flags, the
+  publish/withdraw order and the payload-key contract. The behavior itself
+  lives in SystemUI, the media framework and `AVAudioSession`, and no device,
+  emulator or Xcode build runs in this venue (E3-native law).
+- **What each outcome means:**
+  - **iOS card + transport live** → the seat's lock-screen bullet holds on
+    that platform.
+  - **iOS card never appears** → the claim/relinquish identity law or the
+    `.playback` activation is broken on hardware; the player then runs blind
+    and the remote buttons are dead.
+  - **Android session never bound** → the action string is a near-miss
+    (media3's constant names the platform's lookup — a session that exists
+    and is never found); the lock screen shows nothing.
+  - **The lanes collapse onto one channel** → two features share one banner
+    identity and the user cannot silence one without the other: exactly the
+    distinctness the acceptance names.
+  - **The backgrounding legs** record what the shipped code DOES: Android
+    stops, iOS continues.
+- **The owner-blocked half (recorded, not ground against):** the seat's
+  acceptance line "Android playback survives backgrounding" cannot land in
+  this lane. Lifting the M14 `onHostPause` hard pause is reserved to the
+  owner, verbatim, in three places on disk — the S-mnative-015 commit body
+  ("its revisit remains a separate owner call"), the `PhlixPlayerView.kt`
+  init comment ("a foreground-service + battery posture the owner has not
+  ruled on"), and README ("lifting it … is an owner posture call, not a
+  configuration oversight") — and `sMnative015MediaSession.gate.test.ts` leg
+  (10) pins the pause as unchanged law. This row records the shipped posture
+  and its device verification; a lift needs its own owner ruling, and when it
+  lands DV-003-F's expectation changes with it.
+- **Client posture while the row is OWED:** the session surface ships exactly
+  as built; the cross-platform backgrounding difference stays disclosed as the
+  law it is (README, DEVELOPER.md), and the notification lanes are not merged
+  anywhere in client code.
+
+| Arm | Platform / surface | Condition | Expected if the claims hold | Result | Verdict |
+|-----|--------------------|-----------|-----------------------------|--------|---------|
+| DV-003-A | iOS / lock screen + Control Center | video or music playing, JS title resolved | card carries the title + artwork, position ticks, play/pause state mirrors the player | _OWED_ | _OWED_ |
+| DV-003-B | iOS / remote transport | same, queue mid-album | play/pause/toggle drive the player; next/previous move the JS queue via the `skipNext`/`skipPrevious` seam; skip buttons hidden when the queue has no move | _OWED_ | _OWED_ |
+| DV-003-C | iOS / background | app backgrounded mid-play | playback **continues** (the `.playback` session + `UIBackgroundModes=[audio]` bed) and the card stays live | _OWED_ | _OWED_ |
+| DV-003-D | Android / media3 session | playing item, session bound | the session notification + lock screen carry the JS-overlay title, play/pause drives the player, skip buttons appear ONLY while the queue has somewhere to go | _OWED_ | _OWED_ |
+| DV-003-E | Android / notification lanes | playing item + a download running | media3's session notification, the notifee `phlix-playback` banner and the WorkManager `phlix-downloads` notification are three separable surfaces — each dismissible/silenceable without the others | _OWED_ | _OWED_ |
+| DV-003-F | Android / background | app backgrounded mid-play, no PiP window | playback **pauses** — the shipped M14 law; a leg that plays on means the pause regressed (or the owner lifted it and this row was not updated) | _OWED_ | _OWED_ |
+
+  Run each arm on hardware against a real server (a populated music queue is
+  the interesting case for the skip-button gating, M-MOBILE-33: a control that
+  changes nothing is the theater this estate deletes on sight).
+
 ## Device obligations recorded elsewhere today
 
 This register exists to absorb them, so they are listed with their current home
