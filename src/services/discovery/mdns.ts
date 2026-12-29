@@ -43,6 +43,7 @@
  * (src/syncplay/sha256.ts carries the same file law). */
 
 import type { DiscoveredCandidate } from './types';
+import { bytesToUtf8 } from './base64';
 
 /** mDNS service type the server registers (DiscoveryManager.php:144). */
 export const PHLIX_MDNS_SERVICE_TYPE = '_phlix._tcp.local.';
@@ -115,13 +116,16 @@ function readName(bytes: Uint8Array, offset: number): NameResult | null {
   };
 }
 
-/** UTF-8 of a label's bytes (malformed sequences become U+FFFD upstream). */
+/**
+ * Decode a DNS label's / TXT item's bytes as UTF-8. A non-ASCII `friendlyName`
+ * (e.g. "Studio Café") is advertised as UTF-8 by the server's announcer, so
+ * these bytes go through `bytesToUtf8`, which matches the platform decoder
+ * byte-for-byte (malformed sequences → U+FFFD, pinned in base64.test.ts). A
+ * latin1 `String.fromCharCode` fold would render mojibake in the row label the
+ * login screen shows (S-monce-027 round 1).
+ */
 function labelText(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += String.fromCharCode(bytes[i]);
-  }
-  return out;
+  return bytesToUtf8(bytes);
 }
 
 function readU16(bytes: Uint8Array, at: number): number | null {

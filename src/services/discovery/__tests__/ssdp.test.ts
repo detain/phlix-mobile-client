@@ -118,6 +118,31 @@ describe('parseSsdpDatagram — 200 OK search responses', () => {
     expect(c?.baseUrl).toBe('http://192.168.1.10:8096');
   });
 
+  it('splits a bracketed IPv6 LOCATION into host and port (S-monce-027 round 1)', () => {
+    // The round-1 regex stopped at the first colon inside the literal:
+    // `http://[fe80::1]:8096` parsed host `[fe80` with the port group
+    // unparticipating → port 80, and two IPv6 servers collapsed into one
+    // dedupe id. The server's own composer emits IPv4 today
+    // (SsdpAdvertiser.php:981-985), so this pins parser shape, not live
+    // impact — the reducer's IPv6 leg hand-built the host and never drove
+    // this path.
+    const c = parseSsdpDatagram(
+      ok200(
+        SEARCH_TARGET,
+        `${DLNA_USN}::${SEARCH_TARGET}`,
+        'http://[fe80::1]:8096/dlna/description.xml'
+      )
+    );
+    expect(c?.baseUrl).toBe('http://[fe80::1]:8096');
+    expect(c?.host).toBe('fe80::1');
+    expect(c?.port).toBe(8096);
+    // A bracketed literal with no explicit port falls to the scheme default,
+    // and a second IPv6 server stays distinct from the first.
+    const c2 = parseSsdpDatagram(ok200(SEARCH_TARGET, DLNA_USN, 'http://[fe80::2]/desc.xml'));
+    expect(c2?.host).toBe('fe80::2');
+    expect(c2?.port).toBe(80);
+  });
+
   it('ignores a NON-Phlix MediaServer (a Jellyfin/Plex/minidlna box)', () => {
     const foreign =
       'HTTP/1.1 200 OK\r\n' +

@@ -29,12 +29,12 @@ export function isAvailable(): boolean {
 
 /**
  * Run one bounded capture window. Returns the parsed JSON array of
- * `{ protocol, data }` datagrams, or `[]` when the module is absent or the
- * native arm rejects — a failed probe is indistinguishable from an empty LAN
- * by design (the manual path must stay reachable). The rejection REASON is
- * surfaced through the thrown error only when a caller explicitly wants to
- * branch on permission denial; see `probeNearbyServers` in
- * src/services/discovery/probe.ts for the posture the login screen uses.
+ * `{ protocol, data }` datagrams, or `[]` when the module is absent (the
+ * caller's quiet no-results path is then the manual-URL entry). A NATIVE
+ * REJECTION PROPAGATES as a thrown error — deliberately, so callers can
+ * branch on the reject code; `probeNearbyServers` in
+ * src/services/discovery/probe.ts is the posture the login screen uses
+ * (E_DISCOVERY_PERM → the permission hint, anything else → found nothing).
  */
 export async function runProbe(
   requestsJson: string,

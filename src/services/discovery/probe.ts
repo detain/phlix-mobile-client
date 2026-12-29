@@ -19,7 +19,7 @@
 // injected-fakes law DV-002's accountErasure suite runs on.
 
 import { runProbe, probeErrorCode } from '../../native/PhlixDiscovery';
-import { bytesToBase64 } from './base64';
+import { bytesToBase64, base64ToBytes, utf8ToBytes } from './base64';
 import {
   buildMSearch,
   SSDP_MULTICAST_ADDRESS,
@@ -27,7 +27,6 @@ import {
   parseSsdpDatagram,
 } from './ssdp';
 import { buildPhlixPtrQuery, parseMdnsPacket } from './mdns';
-import { base64ToBytes } from './base64';
 import { dedupeServers } from './reducer';
 import type { DiscoveredCandidate, DiscoveredServer } from './types';
 
@@ -53,7 +52,7 @@ export const PROBE_TIMEOUT_MS = 3500;
 /** Build the two requests the probe sends. Exported so a test can pin the
  *  exact wire bytes without a native module. */
 export function buildCaptureRequests(): CaptureRequest[] {
-  const msearch = utf8Bytes(buildMSearch());
+  const msearch = utf8ToBytes(buildMSearch());
   const ptr = buildPhlixPtrQuery();
   return [
     {
@@ -69,34 +68,6 @@ export function buildCaptureRequests(): CaptureRequest[] {
       payloadBase64: bytesToBase64(ptr),
     },
   ];
-}
-
-// Local UTF-8 encoder (kept here so the request builder has no cross-module
-// cycle with base64.ts's codec helpers, which only expose the decode side this
-// file otherwise needs).
-/* eslint-disable no-bitwise -- UTF-8 encoding is shift-and-mask byte
- * arithmetic by definition (same file law as src/syncplay/sha256.ts). */
-function utf8Bytes(text: string): Uint8Array {
-  const out: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const cp = text.codePointAt(i) as number;
-    if (cp < 0x80) {
-      out.push(cp);
-    } else if (cp < 0x800) {
-      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-    } else if (cp < 0x10000) {
-      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-    } else {
-      out.push(
-        0xf0 | (cp >> 18),
-        0x80 | ((cp >> 12) & 0x3f),
-        0x80 | ((cp >> 6) & 0x3f),
-        0x80 | (cp & 0x3f)
-      );
-      i += 1;
-    }
-  }
-  return new Uint8Array(out);
 }
 
 /** Outcome of one probe: the servers found, plus whether the OS refused

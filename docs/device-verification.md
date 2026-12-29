@@ -243,12 +243,20 @@ platform-and-condition pair the claim can fail differently on.
 - **Finding cured:** mobile-once-028 · **Step:** `phlix-mobile-client__once::S-monce-027`
 - **The claims under test:**
   - **Reception** — the native pump (`PhlixDiscoveryModule.kt` on Android,
-    `PhlixDiscovery.swift` on iOS) binds an ephemeral UDP socket, joins
-    `239.255.255.250:1900` and `224.0.0.251:5353`, sends the JS-built M-SEARCH
-    and mDNS PTR query, and delivers every inbound datagram back to JS, where
-    the pure parsers turn them into server rows. The claim is that a live
-    phlix-server's shipped advertisement — the DLNA `SsdpSearchResponder`
-    echoing `ST: urn:schemas-upnp-org:device:MediaServer:1` and the
+    `PhlixDiscovery.swift` on iOS) binds one ephemeral UDP socket PER protocol
+    arm, joins that arm's multicast group (`239.255.255.250:1900` /
+    `224.0.0.251:5353`), sends the JS-built M-SEARCH and mDNS PTR query, and
+    collects each arm's inbound datagrams within that arm's OWN slice of the
+    window, delivering them back to JS, where the pure parsers turn them into
+    server rows. (Round-1 defect, cured in code: both pumps computed ONE
+    deadline for the whole probe and ran the arms sequentially, so the SSDP
+    collect consumed the entire window and the mDNS query was sent only AFTER
+    it closed — the arm could never round-trip. Each arm now gets
+    `start + timeout·(i+1)/n`; Android additionally gained the `joinGroup` its
+    header claimed. The arm is still UNVERIFIED on hardware — this row owes
+    that.) The claim is that a live phlix-server's shipped advertisement — the
+    DLNA `SsdpSearchResponder` echoing
+    `ST: urn:schemas-upnp-org:device:MediaServer:1` and the
     `DiscoveryManager`'s `_phlix._tcp` mDNS publication — is actually received
     and lands in the list on each platform.
   - **The iOS local-network gate** — the first multicast send raises the
@@ -273,10 +281,15 @@ platform-and-condition pair the claim can fail differently on.
     screen degrades honestly: the button answers "No Phlix servers found on
     this network" and the manual field is unchanged — a degraded feature, not
     a broken login.
-  - **The mDNS arm answers nothing on either platform** → the QU-bit unicast
-    assumption in `buildPhlixPtrQuery()` is wrong on hardware (e.g. a
-    responder that ignores QCLASS-unicast or an mDNS reflector that eats it);
-    the SSDP arm still carries the feature, and the row records which half
+  - **The mDNS arm answers nothing on either platform** → suspect the PUMP's
+    window sequencing first, NOT the query builder: the round-1 review proved
+    `buildPhlixPtrQuery()`'s QU bit (QCLASS 0x8001) correct and pinned
+    (`src/services/discovery/__tests__/mdns.test.ts`), while both native arms
+    shipped a one-deadline-for-all-arms sequencing bug that sent the mDNS
+    query only after the window closed. That sequencing is cured in code — if
+    the arm still answers nothing on hardware, the remaining suspects are a
+    responder that ignores QCLASS-unicast or an mDNS reflector that eats it.
+    The SSDP arm still carries the feature, and the row records which half
     died.
   - **The denial arm lands on a silent empty list** instead of the permission
     hint → the `E_DISCOVERY_PERM` signature in the iOS arm is wrong (the
@@ -287,6 +300,12 @@ platform-and-condition pair the claim can fail differently on.
   docblock) — an arm run against a stock server finds nothing for the wrong
   reason. Enable DLNA (or run a server with the Discovery stack announcing)
   before reading any reception arm, and note the server's state in the row.
+  The server also gates its REPLY by source: `handleSearch()` requires
+  `respondToSearches` AND the datagram's remote IP to pass
+  `DlnaAllowlistMiddleware->isAllowed()` (`src/Dlna/SsdpAdvertiser.php:480-491`)
+  — a QA device on a non-permitted CIDR gets no answer for a reason that is
+  neither the multicast path nor the client. Confirm the device's subnet is in
+  the server's allowlist before reading any reception arm as a failure.
 - **QR server-side pairing is NOT in this row's scope:** the seat tables it as
   the follow-on (the approver half already ships behind the auth gate; the
   Quick-Connect park affordance in LoginScreen is the existing seam). Nothing
@@ -302,7 +321,7 @@ platform-and-condition pair the claim can fail differently on.
 | DV-004-B | iOS / POSIX UDP pump | as above | as above (after DV-004-C grants the gate) | _OWED_ | _OWED_ |
 | DV-004-C | iOS / local-network privacy | first probe on a fresh install | the OS prompt appears once, carrying the `NSLocalNetworkUsageDescription` copy; Allow → reception proceeds | _OWED_ | _OWED_ |
 | DV-004-D | iOS / local-network privacy | first probe, answer **Deny** | the probe resolves with the permission hint on screen (not a silent empty list, not a crash), and manual URL entry still logs in | _OWED_ | _OWED_ |
-| DV-004-E | either platform / mDNS | server with the Discovery stack announcing `_phlix._tcp` | the QU PTR query draws a unicast answer; the SRV+A+TXT glue yields the row named by `friendlyName=` | _OWED_ | _OWED_ |
+| DV-004-E | either platform / mDNS | server with the Discovery stack announcing `_phlix._tcp` | the QU PTR query is actually SENT within the mDNS arm's own window slice (the pump, not the builder — see the diagnosis above) and draws a unicast answer; the SRV+A+TXT glue yields the row named by `friendlyName=` | _OWED_ | _OWED_ |
 | DV-004-F | either platform / tap-fills-field | one server in the list, field currently empty or stale | tap writes the advertised `http://host:port` verbatim into the Server field (visible, still editable); no request is dialed by the tap itself | _OWED_ | _OWED_ |
 
   Run the reception arms against a real phlix-server on the same subnet as the

@@ -197,7 +197,13 @@ export function parseSsdpDatagram(datagram: string): DiscoveredCandidate | null 
   if (baseUrl === null) {
     return null;
   }
-  const parsed = /^https?:\/\/([^:/]+)(?::(\d+))?/i.exec(baseUrl);
+  // The host group accepts a bracketed IPv6 literal FIRST. The old
+  // `([^:/]+)` stopped at the first colon INSIDE `[fe80::1]` — host parsed as
+  // `[fe80`, the optional port group never participated, and every IPv6
+  // server collapsed onto host `[fe80` port 80 in the dedupe key
+  // (S-monce-027 round 1; the server's own composer emits IPv4 today —
+  // SsdpAdvertiser.php:981-985 — so this pins parser shape, not live impact).
+  const parsed = /^https?:\/\/(\[[^\]]+\]|[^:/]+)(?::(\d+))?/i.exec(baseUrl);
   if (parsed === null) {
     return null;
   }

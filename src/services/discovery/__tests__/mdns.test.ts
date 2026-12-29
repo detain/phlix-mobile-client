@@ -19,6 +19,12 @@
  * with shift/mask and the fuzz seeds wrap bytes with & 0xff; same uint law as
  * the module under test. */
 
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { transformFileSync } from '@babel/core';
+
 import {
   buildPhlixPtrQuery,
   parseMdnsPacket,
@@ -103,6 +109,63 @@ function aRdata(ip: string): number[] {
   return ip.split('.').map((n) => Number(n));
 }
 
+// --- the decompression-bomb guard, pinned against regression ---------------
+//
+// `readName` refuses a compression pointer that is not strictly BEHIND itself
+// (a forward/self pointer) and caps the jump budget. Both checks are
+// load-bearing: a hand-built packet of two mutually-pointing IN-BOUNDS
+// compression pointers HANGS the parser if BOTH guards are deleted, and no
+// in-process assertion can see a synchronous infinite loop (Jest's
+// testTimeout cannot interrupt it). So the cyclic case runs the REAL parser in
+// a child process under a hard kill, exactly as the round-1 verdict required.
+// The child loads a CommonJS build of the current mdns.ts (compiled here with
+// the same @babel transform Jest uses, so it is the shipped code, not a copy) —
+// neuter the guard in mdns.ts and this leg reddens.
+
+const DISCOVERY_DIR = path.resolve(__dirname, '..');
+const BABEL_TS = require.resolve('@babel/plugin-transform-typescript');
+const BABEL_CJS = require.resolve('@babel/plugin-transform-modules-commonjs');
+
+/** Compile the current mdns.ts + base64.ts to CJS in a temp dir; return the
+ *  mdns.js path. base64.ts is the one runtime import mdns.ts keeps (its
+ *  `import type` of ./types is erased by the TS transform). */
+function compileRealMdnsToCjs(outDir: string): string {
+  for (const file of ['mdns.ts', 'base64.ts']) {
+    const result = transformFileSync(path.join(DISCOVERY_DIR, file), {
+      babelrc: false,
+      configFile: false,
+      plugins: [BABEL_TS, BABEL_CJS],
+    });
+    if (result === null || result.code === null || result.code === undefined) {
+      throw new Error(`babel could not compile ${file} for the bomb-guard child`);
+    }
+    fs.writeFileSync(path.join(outDir, file.replace(/\.ts$/, '.js')), result.code);
+  }
+  return path.join(outDir, 'mdns.js');
+}
+
+/** Two mutually-pointing, IN-BOUNDS compression pointers: offset 12 → 14
+ *  (forward: refused by the `ptr >= at` guard), offset 14 → 12 (backward:
+ *  refused only by the jump cap). With either guard intact the decode returns
+ *  [] at once; with BOTH deleted the parser spins forever. */
+function cyclicInBoundsPacket(): number[] {
+  const head = [...u16(0), 0x80, 0x00, ...u16(0), ...u16(1), ...u16(0), ...u16(0)];
+  // A pointer pair (2 RR worth of name bytes) then a well-formed SRV RDATA so
+  // the ONLY reason nothing is emitted is the guard, not a truncation.
+  const name = [0xc0, 0x0e, 0xc0, 0x0c];
+  const srv = [
+    ...u16(SRV),
+    ...u16(1),
+    0, 0, 0, 120,
+    ...u16(8),
+    ...u16(0),
+    ...u16(0),
+    ...u16(8096),
+    0, // target: root label — terminates if the name were ever accepted
+  ];
+  return [...head, ...name, ...srv];
+}
+
 // --- the Phlix announcement ------------------------------------------------
 
 describe('parseMdnsPacket — the Phlix announcement', () => {
@@ -121,6 +184,24 @@ describe('parseMdnsPacket — the Phlix announcement', () => {
     expect(out[0].friendlyName).toBe('Studio Phlix');
     expect(out[0].usn).toBe('uuid:PHLIXSERVER');
     expect(out[0].source).toBe('mdns');
+  });
+
+  it('decodes a non-ASCII friendlyName as UTF-8, not latin1 mojibake', () => {
+    // The round-1 defect: TXT/names went through a `String.fromCharCode`-per-
+    // byte (latin1) fold, so the server advertising `friendlyName=Studio Café`
+    // rendered "Studio CafÃ©" in the row label. `bytesToUtf8` now decodes it
+    // correctly; this fixture pins it — the OLD fold yields "Studio CafÃ©".
+    const item = 'friendlyName=Studio Café';
+    const itemBytes = Array.from(new TextEncoder().encode(item));
+    const rdata = [itemBytes.length, ...itemBytes];
+    const packet = buildResponse([
+      { name: INSTANCE, type: SRV, rdata: srvRdata(8096, TARGET) },
+      { name: INSTANCE, type: TXT, rdata },
+      { name: TARGET, type: A, rdata: aRdata('192.168.1.10') },
+    ]);
+    const out = parseMdnsPacket(packet);
+    expect(out).toHaveLength(1);
+    expect(out[0].friendlyName).toBe('Studio Café');
   });
 
   it('a PTR alone (no SRV/address yet) yields nothing dialable', () => {
@@ -190,25 +271,59 @@ describe('parseMdnsPacket — malformed input fails closed', () => {
     expect(parseMdnsPacket(absurd)).toEqual([]);
   });
 
-  it('refuses a forward compression pointer (the decompression-bomb shape)', () => {
-    // Instance name with a pointer at the end that points FORWARD.
-    const name = [...encName('Phlix'), 0xc0, 0x64, 0]; // points past itself
-    const body = [
-      ...name,
-      ...u16(SRV),
-      ...u16(1),
-      0, 0, 0, 120,
-      ...u16(8),
-      ...u16(0),
-      ...u16(0),
-      ...u16(8096),
-      ...encName(TARGET),
-    ];
-    const packet = new Uint8Array([...u16(0), 0x80, 0x00, ...u16(0), ...u16(1), ...u16(0), ...u16(0), ...body]);
+  it('refuses an IN-BOUNDS forward pointer that would otherwise fabricate a server', () => {
+    // The round-1 verdict's core complaint: the old fixture's pointer target
+    // sat OUT of bounds, so `readName`'s bounds check rejected it whether or
+    // not the bomb guard existed — deleting the guard reddened nothing. Here
+    // the forward pointer lands on a VALID, terminating `Phlix._phlix._tcp`
+    // instance name with SRV+A glue, so removing the `ptr >= at` guard makes
+    // the parser follow it and EMIT a candidate. With the guard the decode is
+    // [] — this assertion has teeth.
+    const srvBytes = srvRdata(8096, TARGET);
+    const srvRR = [...u16(SRV), ...u16(1), 0, 0, 0, 120, ...u16(srvBytes.length), ...srvBytes];
+    const aBytes = aRdata('192.168.1.10');
+    const aRR = [...encName(TARGET), ...u16(A), ...u16(1), 0, 0, 0, 120, ...u16(aBytes.length), ...aBytes];
+    const instanceBytes = encName(INSTANCE); // the pointer's (forward) target
+    const preInstance = 12 + 2 + srvRR.length + aRR.length;
+    const rec1Name = [0xc0 | (preInstance >> 8), preInstance & 0xff];
+    const packet = new Uint8Array([
+      ...u16(0), 0x80, 0x00, ...u16(0), ...u16(2), ...u16(0), ...u16(0),
+      ...rec1Name, ...srvRR, ...aRR, ...instanceBytes,
+    ]);
     expect(() => parseMdnsPacket(packet)).not.toThrow();
-    // Whatever it yields, it must not hang and must not fabricate a server.
-    for (const c of parseMdnsPacket(packet)) {
-      expect(c.source).toBe('mdns');
+    expect(parseMdnsPacket(packet)).toEqual([]);
+  });
+
+  it('does not hang on an in-bounds CYCLIC pointer (guard pinned via a killed child)', () => {
+    // Two mutually-pointing in-bounds labels. With EITHER guard intact the
+    // decode returns [] at once; with BOTH the forward-pointer check and the
+    // jump cap deleted the parser loops forever (the reviewer's exit-124).
+    // A synchronous hang cannot be interrupted by Jest's testTimeout, so the
+    // REAL parser runs in a child under a hard kill: if the guards regress the
+    // child is killed (signal set, stdout empty) and this leg reddens.
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'px-monce027-bomb-'));
+    try {
+      const mdnsJs = compileRealMdnsToCjs(outDir);
+      const bytes = cyclicInBoundsPacket();
+      const child = [
+        `const { parseMdnsPacket } = require(${JSON.stringify(mdnsJs)});`,
+        `const packet = new Uint8Array(${JSON.stringify(bytes)});`,
+        "const out = parseMdnsPacket(packet);",
+        "process.stdout.write(out.length === 0 ? 'OK' : 'FABRICATED:' + out.length);",
+      ].join('\n');
+      const childFile = path.join(outDir, 'child.cjs');
+      fs.writeFileSync(childFile, child);
+      const res = spawnSync(process.execPath, [childFile], {
+        timeout: 8000,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      // Guard intact: exits 0 printing OK. Guard regressed: killed (signal) or
+      // it fabricated a server (FABRICATED:n) — both fail here.
+      expect(res.signal).toBeNull();
+      expect(res.stdout).toBe('OK');
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
     }
   });
 });

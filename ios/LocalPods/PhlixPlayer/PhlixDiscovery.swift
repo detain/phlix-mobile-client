@@ -9,11 +9,17 @@
 //
 // DUMB BY DESIGN (identical law to the Android arm): the native side owns only
 // the socket; every protocol byte is produced and consumed in JS
-// (src/services/discovery/**). It binds an ephemeral UDP socket, joins each
-// request's multicast group, sends the payload to group:port, collects every
-// inbound datagram for the window, and closes. It parses nothing — that is what
-// keeps the protocol surface unit-testable on node and adds no socket
-// dependency to package.json.
+// (src/services/discovery/**). It binds one ephemeral UDP socket PER protocol
+// arm, joins that arm's multicast group, sends the payload to group:port,
+// collects every inbound datagram for the ARM'S OWN SLICE of the window, and
+// closes. It parses nothing — that is what keeps the protocol surface
+// unit-testable on node and adds no socket dependency to package.json.
+//
+// Window law (S-monce-027 round 1): every arm gets its OWN deadline — arm i
+// collects until start + timeout·(i+1)/n. One deadline shared by a sequential
+// send→collect loop starves every arm after the first: the SSDP collect
+// consumed the whole window, setReceiveTimeout computed 0 for the mDNS arm,
+// and its query went out only after the window had already closed.
 //
 // iOS local-network privacy: the FIRST multicast send triggers the OS
 // "allow access to local network" prompt. Info.plist already carries
@@ -59,14 +65,24 @@ class PhlixDiscovery: NSObject {
                 return
             }
             let timeout = Int(truncating: timeoutMs)
-            let deadline = Date().addingTimeInterval(TimeInterval(timeout) / 1000.0)
+            let start = Date()
             var captured: [[String: String]] = []
+            let n = max(1, requests.count)
 
-            for req in requests {
+            for (i, req) in requests.enumerated() {
+                // Window law: arm i gets its OWN deadline —
+                // start + timeout·(i+1)/n — so the SSDP collect can no
+                // longer consume the whole window and leave the mDNS query
+                // to be sent after it closed (the round-1 defect: one
+                // shared deadline made setReceiveTimeout compute 0 for the
+                // second arm, so mDNS could never round-trip).
+                let armDeadline = start.addingTimeInterval(
+                    TimeInterval(timeout) * Double(i + 1) / Double(n) / 1000.0
+                )
                 guard let fd = self.openSocket() else { continue }
                 defer { close(fd) }
                 self.joinGroup(req.group, on: fd)
-                self.setReceiveTimeout(fd, remaining: deadline.timeIntervalSinceNow)
+                self.setReceiveTimeout(fd, remaining: armDeadline.timeIntervalSinceNow)
                 guard self.send(req.payload, to: req.group, port: req.port, on: fd) else {
                     // A send refused with nothing captured yet is the local-
                     // network denial signature (the gate drops the first
@@ -77,7 +93,7 @@ class PhlixDiscovery: NSObject {
                     }
                     continue
                 }
-                self.collect(from: fd, proto: req.protocol, deadline: deadline, into: &captured)
+                self.collect(from: fd, proto: req.protocol, deadline: armDeadline, into: &captured)
             }
 
             if let data = try? JSONSerialization.data(withJSONObject: captured, options: []),

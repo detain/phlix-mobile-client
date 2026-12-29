@@ -7,12 +7,20 @@
 // PhlixDiscoveryInterface in src/native/types.ts.
 //
 // DUMB BY DESIGN: the native arm owns only the socket. Every protocol byte is
-// produced and consumed in JS (src/services/discovery/**). It binds an
-// EPHEMERAL UDP socket, joins each request's multicast group, sends the
-// request payload to group:port, then collects every inbound datagram for the
-// window and closes. It parses nothing. That split is what keeps the whole
-// protocol surface unit-testable on node and adds no socket dependency to
-// package.json.
+// produced and consumed in JS (src/services/discovery/**). It binds one
+// EPHEMERAL UDP socket PER PROTOCOL ARM, joins that arm's multicast group,
+// sends the request payload to group:port, then collects every inbound
+// datagram for the ARM'S OWN SLICE of the window and closes. It parses
+// nothing. That split is what keeps the whole protocol surface unit-testable
+// on node and adds no socket dependency to package.json.
+//
+// Window law (S-monce-027 round 1): every arm gets its OWN deadline —
+// arm i collects until start + timeoutMs·(i+1)/n. One deadline shared by a
+// sequential send→collect loop starves every arm after the first: the SSDP
+// collect consumes the whole window and the mDNS query would be sent only
+// after it closed, so the arm could never round-trip. Separate sockets per
+// arm additionally route each arm's unicast replies to the socket that asked,
+// so a datagram can never be tagged with the wrong protocol.
 //
 // Why ephemeral (bind port 0), not :1900 / :5353: an SSDP search response is
 // delivered UNICAST to the socket's ephemeral source port (RFC 2544 bis §3.2;
@@ -59,46 +67,71 @@ class PhlixDiscoveryModule(reactContext: ReactApplicationContext) :
         // One worker thread owns the whole window; the RN bridge thread is
         // never blocked on a socket read.
         Executors.newSingleThreadExecutor().execute {
-            val socket = try {
-                // Ephemeral bind (port 0): the search response is delivered
-                // UNICAST back to whatever source port sent the M-SEARCH /
-                // PTR query, so binding a well-known port would only collide.
-                MulticastSocket(0)
-            } catch (e: Exception) {
-                promise.reject("E_DISCOVERY_NATIVE", "socket bind failed: ${e.message}")
-                return@execute
-            }
+            val requests = parseRequests(requestsJson)
+                ?: run {
+                    promise.reject("E_DISCOVERY_ARGS", "requestsJson is not a valid array")
+                    return@execute
+                }
             try {
-                socket.timeToLive = 2 // LAN-scoped; never leaves the segment
-                socket.soTimeout = 100 // poll the deadline in short slices
-                val requests = parseRequests(requestsJson)
-                    ?: run {
-                        promise.reject("E_DISCOVERY_ARGS", "requestsJson is not a valid array")
-                        return@execute
-                    }
-
-                val deadline = System.currentTimeMillis() + timeoutMs
+                val start = System.currentTimeMillis()
                 val captured = JSONArray()
+                val n = requests.size
 
-                for (req in requests) {
+                for ((i, req) in requests.withIndex()) {
+                    // Window law: arm i gets its OWN deadline —
+                    // start + timeoutMs·(i+1)/n — so the SSDP collect can no
+                    // longer consume the whole window and starve the mDNS
+                    // query (the round-1 defect: one shared deadline meant
+                    // mDNS was sent only after the window had already closed).
+                    val armDeadline = start + timeoutMs.toLong() * (i + 1) / n
+                    // Ephemeral bind (port 0) per arm: the search response /
+                    // QU answer is delivered UNICAST back to whatever source
+                    // port sent the request, so binding a well-known port
+                    // would only collide — and a socket per arm keeps each
+                    // reply tagged with the protocol that asked for it.
+                    val socket = try {
+                        MulticastSocket(0)
+                    } catch (e: Exception) {
+                        continue // this arm is dead; the other still runs
+                    }
                     val group = try {
                         InetAddress.getByName(req.group)
                     } catch (e: Exception) {
+                        try {
+                            socket.close()
+                        } catch (_: Exception) {
+                        }
                         continue
                     }
-                    socket.send(DatagramPacket(req.payload, req.payload.size, group, req.port))
-                    collect(socket, req.protocol, deadline, captured)
+                    try {
+                        socket.timeToLive = 2 // LAN-scoped; never leaves the segment
+                        socket.soTimeout = 100 // poll the deadline in short slices
+                        try {
+                            socket.joinGroup(group)
+                        } catch (_: Exception) {
+                            // A refused join (no route/interface down) is not
+                            // fatal: the unicast reply to the ephemeral source
+                            // port is the primary path; the join only carries
+                            // the periodic multicast NOTIFY.
+                        }
+                        socket.send(DatagramPacket(req.payload, req.payload.size, group, req.port))
+                        collect(socket, req.protocol, armDeadline, captured)
+                    } finally {
+                        try {
+                            socket.leaveGroup(group)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            socket.close()
+                        } catch (_: Exception) {
+                            // closing a dead socket is not a probe failure
+                        }
+                    }
                 }
 
                 promise.resolve(captured.toString())
             } catch (e: Exception) {
                 promise.reject("E_DISCOVERY_NATIVE", "probe failed: ${e.message}")
-            } finally {
-                try {
-                    socket.close()
-                } catch (_: Exception) {
-                    // closing a dead socket is not a probe failure
-                }
             }
         }
     }
