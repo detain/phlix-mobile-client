@@ -289,6 +289,7 @@ Hub sessions survive app restarts. The hub JWT pair is persisted in the OS keych
 | [docs/pip.md](docs/pip.md) | Home-button picture-in-picture: the iOS-auto-floats / Android-pauses divergence (mobile-native-019), what Settings → Playback → Auto picture-in-picture chooses, and why the row is iOS-only |
 | [docs/data-safety.md](docs/data-safety.md) | Google Play Data-Safety / App Store privacy-label working worksheet — every collection site traced to a code cite |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Privacy policy draft source text — STATUS: DRAFT; publication and the store-listing answers are owner-gated (open questions enumerated there) |
+| [docs/device-verification.md](docs/device-verification.md) | Device-verification register — claims about real-device behavior CI cannot certify (each row OWED hardware arms); opens with DV-001: does RN fetch honor `redirect: 'manual'` on the Live TV stream probe, both platforms × http/https tuner hosts (mobile-data-016) |
 | [CHANGELOG.md](CHANGELOG.md) | Landed-change history (repo-local format, see its header preamble) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Human contribution entry point: ground rules live in AGENTS.md; commit-subject and CHANGELOG duties; version-bump duties summarized |
 | [AGENTS.md](AGENTS.md) | Contributor/agent ground rules for this repo (store-vs-stores trap, wire law, venue — terms defined in *Reading the docs* below) |

@@ -265,10 +265,26 @@ describe('LiveTvManager', () => {
   // target); a 401 goes through the shared refresh seam and retries once —
   // every other outcome fails HONESTLY instead of relaying the admin-gated
   // endpoint URL as if it were playable.
+  //
+  // COVERAGE DISCLOSURE (S-mdata-036 / finding mobile-data-016): every leg in
+  // this block drives `global.fetch` with the double below, whose 302-plus-
+  // Location answer is INSTRUCTED, not observed. So the block certifies the
+  // MANAGER'S HANDLING of a reply — never that RN's native fetch (OkHttp on
+  // Android, NSURLSession on iOS) honors the probe's per-request
+  // `redirect: 'manual'` well enough for that reply to ever arrive. The
+  // platform half of the claim is OWED hardware evidence and rides in
+  // docs/device-verification.md, row DV-001: where the engine auto-follows,
+  // the probe sees no Location and every play attempt lands on the honest
+  // 'no readable redirect' throw — a dead feature, which no amount of green
+  // here can detect. Read "passes" below as "the mock behaved as told".
   describe('getChannelStreamUrl', () => {
     const endpoint = 'https://srv.example/api/v1/admin/livetv/channels/c1/stream';
 
-    /** Fake fetch replies (RN-style headers: get() answers by lowercase key). */
+    /**
+     * Fake fetch replies (RN-style headers: get() answers by lowercase key).
+     * NOTE (S-mdata-016): this is the mock, not the platform — the status and
+     * the Location it reports are chosen by each leg.
+     */
     const reply = (init: { status?: number; location?: string | null }) => ({
       status: init.status ?? 302,
       headers: {

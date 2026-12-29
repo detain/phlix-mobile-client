@@ -730,6 +730,8 @@ infrastructure, not an app layer.
 
 > Passkey ceremonies cannot be exercised in a simulator/emulator or CI — they need a real device. Verify a passkey register/login flow on hardware after touching the WebAuthn modules.
 
+> Device obligations of this kind are tracked in one place: the device-verification register at [docs/device-verification.md](docs/device-verification.md). When a change makes some behavior depend on a platform fact that no Jest run can exercise (native fetch semantics, OS media behavior, hardware-only surfaces), add a row there with one arm per platform-and-condition pair and leave it STATUS: OWED until hardware results are written in.
+
 ### Debugging
 
 #### JavaScript/React

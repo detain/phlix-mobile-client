@@ -1,0 +1,120 @@
+# Device-verification register
+
+Opened by finding **mobile-data-016** (step `phlix-mobile-client__data::S-mdata-036`).
+
+## What this file is
+
+The standing list of claims this repo makes about **real-device behavior that CI
+cannot exercise**. Every row here is a promise the Jest suite cannot keep on its
+own: `jest.setup.js` mocks the native modules and the suites run on node, so a
+green lane certifies the JavaScript law **and the behavior of the mock** — never
+what OkHttp or NSURLSession actually do with a request. Where a feature's happy
+path depends on a platform fact, that fact gets a row in this register instead of
+a confident sentence in a docblock.
+
+A row is **OWED** until each of its arms carries a dated result from hardware,
+and **CLOSED** only then. A failing arm does not become a footnote: the row
+records what the client does about it, because a fail-safe that refuses loudly is
+a degraded feature, while a fail-safe that quietly plays a junk URL is a bug.
+
+## How to fill an arm in
+
+| Field | What to record |
+|-------|----------------|
+| Date | the day the arm ran |
+| Device / OS | model and OS version (e.g. `Pixel 8 / Android 15`, `iPhone 14 / iOS 18.2`) |
+| Build | the git sha of the app on the device, or `v<version>` if it came from a release |
+| Observed | exactly what the client saw — for DV-001, the status the probe finished on and whether a readable `Location` arrived |
+| Verdict | `MATCHES` (the client's assumption holds) or `DOES NOT` (the row's failure path is the shipped behavior) |
+
+Write results into the arm's row; never rewrite the claim under test to match
+what turned up. A `DOES NOT` verdict is the trigger to open a review finding —
+this register is the evidence, not the cure. New rows follow DV-001's shape: the
+claim, why CI cannot certify it, what each outcome means, one arm per
+platform-and-condition pair the claim can fail differently on.
+
+## Register
+
+### DV-001 — `fetch(redirect: 'manual')` on the Live TV stream probe — STATUS: OWED
+
+- **Finding cured:** mobile-data-016 · **Step:** `phlix-mobile-client__data::S-mdata-036`
+- **The claim under test:** `probeStreamEndpoint()` in `src/api/LiveTvManager.ts`
+  dials the admin-Bearer-gated stream endpoint with
+  `fetch(url, { redirect: 'manual' })` and reads
+  `response.headers.get('location')` to recover the tuner URL the server 302s to.
+  The claim is that React Native's fetch — the whatwg polyfill over **OkHttp**
+  (Android) and **NSURLSession** (iOS) — honors a *per-request*
+  `redirect: 'manual'` on **both** platforms, leaving the 302 unfollowed with
+  its `Location` header readable.
+- **Why CI cannot certify it:** `src/api/__tests__/LiveTvManager.test.ts`
+  replaces `global.fetch` with a double whose `reply()` answers `302` plus a
+  `Location` on request. Every leg of that block therefore proves the manager's
+  **handling of the reply it is handed**; the reply itself is the mock's. The
+  block says so at its own head, and the register row is where the owed half
+  lives. Nothing in this estate can execute the real redirect stack from a node
+  process.
+- **What each outcome means:**
+  - **The probe sees the 302 and a readable `Location`** → the resolve lane
+    works as designed: the header is sanitized by `toPlayableStreamUrl()`
+    (scheme-allow-listed, joined through `absolutizeApiPath`) and only that
+    absolute http(s) URL reaches the native player.
+  - **The engine auto-follows the redirect** → the probe finishes on the
+    followed response with an empty header set, so `location` is null and
+    `getChannelStreamUrl()` throws `… carried no readable redirect …`. That is
+    **not** a degraded path: **the feature is dead** on that platform — every
+    play attempt of every channel lands on the same throw. An auto-followed GET
+    makes the server do real stream work on each attempt too, so the failure is
+    not even free.
+  - **The engine follows into a cleartext LAN tuner that the OS then blocks** →
+    the attempt can surface as a transport failure instead, which the client
+    names `could not be reached (network or stall)`.
+- **The arms** — the claim is per platform **and** per tuner-host scheme:
+  Android's cleartext policy and iOS's App Transport Security can each turn a
+  redirect the other platform follows, so two arms would hide a scheme-specific
+  failure. Four arms, all OWED.
+
+| Arm | Platform / engine | Tuner host | Expected if the claim holds | Result | Verdict |
+|-----|-------------------|------------|-----------------------------|--------|---------|
+| DV-001-A | Android / OkHttp | `http://` LAN tuner | 302 stays unfollowed, `Location` readable; the sanitized `http://` tuner URL reaches the player | _OWED_ | _OWED_ |
+| DV-001-B | Android / OkHttp | `https://` tuner host | as above, with the `https://` URL | _OWED_ | _OWED_ |
+| DV-001-C | iOS / NSURLSession | `http://` LAN tuner | as above — ATS must permit the cleartext tuner for this arm to mean anything | _OWED_ | _OWED_ |
+| DV-001-D | iOS / NSURLSession | `https://` tuner host | as above, with the `https://` URL | _OWED_ | _OWED_ |
+
+  Run each arm against a server whose Live TV module actually has a tuner: the
+  whole route group is admin-gated and answers 404 (`isNotConfiguredError`) on a
+  server without one, which would read as a pass for the wrong reason. Sign in
+  as an admin and read the client's own error sentence — the null-`Location`
+  throw branches per status (403 permission, 429 busy tuner, 5xx tuner/server
+  fault, anything else the redirect defect) since S-mdata-034, so the four
+  failure shapes are distinguishable on screen without a debugger.
+
+- **The cure that is not client-side:** if any arm comes back `DOES NOT`, the
+  probe cannot be repaired in JavaScript — no client code makes a native engine
+  stop following a redirect. The cure is the one the CAVEAT docblock at
+  `src/api/LiveTvManager.ts` has been asking upstream for: the server exposes a
+  JSON `GET /api/v1/admin/livetv/channels/{id}/stream-url` route (or a signed
+  tuner URL) and the client reads the address out of a **body** instead of a
+  header, at which point `probeStreamEndpoint()`, its manual-redirect leg and
+  that CAVEAT all leave together. That route lives in **phlix-server**, and
+  adding it is an **owner decision** — an upstream API call. This row records
+  the request; it does not grant it.
+- **Client posture while the row is OWED:** the probe stays exactly as it is,
+  with its fail-safe — a resolve that cannot see a redirect **throws**, and the
+  raw admin-gated endpoint URL is never handed to the player. Live TV works on a
+  platform only if that platform's arms pass, and is **visibly** broken where
+  they do not.
+
+## Device obligations recorded elsewhere today
+
+This register exists to absorb them, so they are listed with their current home
+rather than left scattered:
+
+- **Passkey ceremonies** — `DEVELOPER.md` ("Passkey ceremonies cannot be
+  exercised in a simulator/emulator or CI — they need a real device. Verify a
+  passkey register/login flow on hardware after touching the WebAuthn
+  modules."). Its gate battery, `src/__tests__/sMnative028IsSupportedLaws.gate.test.ts`,
+  carries the same disclosure: the native lane rides as source-shape pins
+  because no device runs in this venue.
+- **Native player rendering legs** — `docs/pip.md` `NOTE(E3-native)`: the
+  floating-window behavior itself is device-verified only; no Xcode/simulator
+  build runs here.

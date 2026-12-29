@@ -66,6 +66,19 @@ interface StreamProbeReply {
  * its status + Location header WITHOUT resolving or following it. Throws only
  * on transport failure (never reached a server) or the stall-abort — the
  * caller owns the honest-failure mapping of every other outcome.
+ *
+ * S-mdata-036 (finding mobile-data-016): whether RN's native fetch — the
+ * whatwg polyfill over OkHttp (Android) / NSURLSession (iOS) — honors a
+ * PER-REQUEST `redirect: 'manual'` at all is a PLATFORM fact this file cannot
+ * certify: the Jest suite replaces global.fetch with a mock that answers 302 +
+ * Location on request, so it proves this lane's handling of the reply, never
+ * the reply's provenance. Where the engine auto-follows, the probe lands on
+ * the honest 'no readable redirect' throw and Live TV is DEAD on that
+ * platform, not degraded. The owed hardware arms ride in
+ * docs/device-verification.md (DV-001); the durable cure is the server-side
+ * JSON stream-url route named in getChannelStreamUrl's CAVEAT (owner
+ * decision, upstream). Until a device run closes DV-001, the fail-safe below
+ * (raw endpoint NEVER handed to the player) is the shipped posture.
  */
 const probeStreamEndpoint = async (
   endpointUrl: string,
@@ -253,6 +266,16 @@ class LiveTvManager {
    * CAVEAT (flagged upstream): the resolved tuner URL must be directly playable.
    * If it still requires auth, that is an upstream gap — the server should
    * expose a `GET .../stream-url` JSON route or a signed-livetv-url.
+   *
+   * S-mdata-036 (finding mobile-data-016) widens WHY this route is the real
+   * cure: a JSON body needs no redirect plumbing at all, so it also retires
+   * the unverified platform bet documented at probeStreamEndpoint — whether
+   * OkHttp/NSURLSession honor per-request `redirect: 'manual'` is OWED
+   * hardware evidence (docs/device-verification.md, row DV-001; where the
+   * probe cannot see the 302 the feature is DEAD on that platform, not
+   * degraded). Creating that phlix-server route is an OWNER DECISION, so this
+   * docblock — the client's standing request for it — stays until the route
+   * ships, and deleting the probe with it is the follow-up half of the row.
    */
   async getChannelStreamUrl(id: string): Promise<string> {
     const endpointUrl = `${getApiBaseUrl()}/admin/livetv/channels/${encodeURIComponent(id)}/stream`;
