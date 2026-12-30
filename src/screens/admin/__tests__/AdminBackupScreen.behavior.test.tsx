@@ -97,7 +97,7 @@ jest.mock('../../../api/client', () => ({
   apiErrorMessage: (_err: unknown, fallback: string) => fallback,
 }));
 
-import { Alert, FlatList, Text, TouchableOpacity } from 'react-native';
+import { Alert, FlatList, TouchableOpacity } from 'react-native';
 import AdminBackupScreen from '../AdminBackupScreen';
 
 // ── tree helpers (elements are never evaluated; we walk them) ──────────────

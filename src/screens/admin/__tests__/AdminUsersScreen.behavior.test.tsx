@@ -92,7 +92,7 @@ jest.mock('../../../api/client', () => ({
   apiErrorMessage: (_err: unknown, fallback: string) => fallback,
 }));
 
-import { Alert, FlatList, Text, TouchableOpacity, TextInput } from 'react-native';
+import { Alert, FlatList, TouchableOpacity, TextInput } from 'react-native';
 import AdminUsersScreen from '../../AdminUsersScreen';
 
 // ── tree helpers ───────────────────────────────────────────────────────────
@@ -150,8 +150,9 @@ const userCard = (item: AdminUser): El => {
   });
 };
 
-/** The single row action whose visible label is exactly `label`. */
-const rowAction = (card: El, label: string): El => {
+/** The single row action whose visible label is exactly `label`. The root is
+ *  `unknown` because pins call it both on a card and on the whole host.tree. */
+const rowAction = (card: unknown, label: string): El => {
   const hits = findEls(
     card,
     (el) =>
