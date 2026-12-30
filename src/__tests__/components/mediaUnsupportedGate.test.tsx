@@ -15,6 +15,12 @@
 // card stays badge-free and its announced label byte-stable (the S-ui-35 law
 // wholeCardA11y.test.tsx guards).
 //
+// S-monce-028 (finding mobile-once-029) SPLIT the class: `audiobook` left the
+// gated list (it plays through the audio-only PlayerScreen path as the
+// listener class) and `book` is all that remains. The audiobook legs below
+// are the two-sided half of that move — the badge must NOT survive the class
+// it was written for, and a book card must keep it.
+//
 // Venue: same body-call idiom as wholeCardA11y.test.tsx — trivial hook stubs,
 // real component body, inspect the element tree. No react-test-renderer here.
 
@@ -44,7 +50,9 @@ import { MediaCard } from '../../components/media/MediaCard';
 import {
   MOBILE_UNSUPPORTED_LABEL,
   MOBILE_UNSUPPORTED_TYPES,
+  MOBILE_LISTENER_TYPES,
   isMobileUnsupportedType,
+  isMobileListenerType,
 } from '../../types/media';
 import type { MediaItem } from '../../types/media';
 
@@ -87,23 +95,38 @@ const BOOK: MediaItem = { ...base, type: 'book', name: 'Dune' };
 const AUDIOBOOK: MediaItem = { ...base, type: 'audiobook', name: 'Dune (audio)' };
 
 describe('MediaCard — unsupported-class badge (phlix-mobile-once-008)', () => {
-  it('SSOT: the gated class is exactly book + audiobook', () => {
-    expect(MOBILE_UNSUPPORTED_TYPES).toEqual(['book', 'audiobook']);
+  it('SSOT: the gated class is now EXACTLY book (audiobook split off at S-monce-028)', () => {
+    expect(MOBILE_UNSUPPORTED_TYPES).toEqual(['book']);
     expect(MOBILE_UNSUPPORTED_LABEL).toBe('Not supported on mobile yet');
     expect(isMobileUnsupportedType('book')).toBe(true);
-    expect(isMobileUnsupportedType('audiobook')).toBe(true);
-    expect(isMobileUnsupportedType(' Audiobook ')).toBe(true);
     expect(isMobileUnsupportedType('movie')).toBe(false);
     expect(isMobileUnsupportedType('photo')).toBe(false);
     expect(isMobileUnsupportedType(undefined)).toBe(false);
     expect(isMobileUnsupportedType(null)).toBe(false);
+
+    // S-monce-028: the two lists are DISJOINT and exhaustive over the old
+    // class — an audiobook is a listener, NOT unsupported. RED-FIRST: before
+    // the split `audiobook` sat in the unsupported list and these two legs
+    // invert together.
+    expect(isMobileUnsupportedType('audiobook')).toBe(false);
+    expect(MOBILE_LISTENER_TYPES).toEqual(['audiobook']);
+    expect(isMobileListenerType('audiobook')).toBe(true);
+    expect(isMobileListenerType(' Audiobook ')).toBe(true);
+    expect(isMobileListenerType('book')).toBe(false);
+    expect(isMobileListenerType('movie')).toBe(false);
+    expect(isMobileListenerType(undefined)).toBe(false);
+    expect(isMobileListenerType(null)).toBe(false);
+    // The classes never overlap — nothing is both gated and a listener.
+    for (const t of MOBILE_LISTENER_TYPES) {
+      expect(isMobileUnsupportedType(t)).toBe(false);
+    }
+    for (const t of MOBILE_UNSUPPORTED_TYPES) {
+      expect(isMobileListenerType(t)).toBe(false);
+    }
   });
 
-  it.each([
-    ['book', BOOK],
-    ['audiobook', AUDIOBOOK],
-  ])('%s card carries the badge pill over the art', (_type, item) => {
-    const tree = renderCard(item);
+  it('book card carries the badge pill over the art', () => {
+    const tree = renderCard(BOOK);
     const pills = findEls(
       tree,
       (el) => el.type === Text && el.props.children === MOBILE_UNSUPPORTED_LABEL,
@@ -111,15 +134,29 @@ describe('MediaCard — unsupported-class badge (phlix-mobile-once-008)', () => 
     expect(pills).toHaveLength(1);
   });
 
-  it.each([
-    ['book', BOOK],
-    ['audiobook', AUDIOBOOK],
-  ])('%s card speaks the disclosure in its label', (_type, item) => {
-    const tree = renderCard(item);
+  it('book card speaks the disclosure in its label', () => {
+    const tree = renderCard(BOOK);
     const cards = findEls(tree, (el) => el.props.accessibilityRole === 'button');
     expect(cards).toHaveLength(1);
     expect(cards[0].props.accessibilityLabel).toBe(
-      `${item.name}, ${item.year}, ${MOBILE_UNSUPPORTED_LABEL}`,
+      `${BOOK.name}, ${BOOK.year}, ${MOBILE_UNSUPPORTED_LABEL}`,
+    );
+  });
+
+  it('audiobook card is BADGE-FREE post-split (it is a listener, not unsupported)', () => {
+    // The two-sided half of the class move: the badge that used to sit on the
+    // audiobook card is gone, because the class it warned about no longer
+    // applies — the item plays through PlayerScreen. RED-FIRST at the parent:
+    // pre-split this card carried exactly one pill.
+    const tree = renderCard(AUDIOBOOK);
+    const pills = findEls(
+      tree,
+      (el) => el.type === Text && el.props.children === MOBILE_UNSUPPORTED_LABEL,
+    );
+    expect(pills).toHaveLength(0);
+    const cards = findEls(tree, (el) => el.props.accessibilityRole === 'button');
+    expect(cards[0].props.accessibilityLabel).toBe(
+      `${AUDIOBOOK.name}, ${AUDIOBOOK.year}`,
     );
   });
 

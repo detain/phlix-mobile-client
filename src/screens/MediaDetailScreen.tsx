@@ -30,6 +30,12 @@ import { markerManager } from '../api/MarkerManager';
 import { userManager } from '../api/UserManager';
 import { playbackManager } from '../api/PlaybackManager';
 import { apiErrorMessage } from '../api/client';
+// S-monce-028: the e-book hand-off joins its server-relative reader path
+// through the client's single server-root choke point. Kept as its OWN import
+// line — MW-098's structural pin (src/__tests__/screens/w09L1ErrorRouting.test.ts)
+// asserts the apiErrorMessage line byte-exactly, and a pin that catches a real
+// drift is not something to widen for a new sibling import.
+import { absolutizeApiPath } from '../api/client';
 import { buildResumeMap, ticksToSeconds } from '../utils/resumePositions';
 import { resolveSeriesPlaybackTarget } from '../utils/autoplayNextEpisode';
 import {
@@ -39,7 +45,9 @@ import {
   Trailer,
   SimilarItem,
   MOBILE_UNSUPPORTED_LABEL,
+  MOBILE_LISTENER_LABEL,
   isMobileUnsupportedType,
+  isMobileListenerType,
 } from '../types/media';
 import {
   effectiveEpisodeLimit,
@@ -103,6 +111,24 @@ const formatRuntime = (minutes: number): string => {
 // an http(s) url arms it (gate at the card below): the system browser is the
 // hand-off — the same door AboutScreen's openDocLink uses, refusal surfaced.
 const openTrailerUrl = (url: string): void => {
+  Linking.openURL(url).catch(() => {
+    Alert.alert('Unable to open link', url);
+  });
+};
+
+// S-monce-028 (finding mobile-once-029): the e-book hand-off door. An e-book
+// has no mobile reader, so the gated notice must not stop at "not supported on
+// mobile yet" — it names the concrete target and opens it: the server's OWN web
+// reader for this exact book, `/app/books/{id}/read` (the Vue SPA route the
+// server's legacy `/books/{id}/read` page redirect already answers —
+// phlix-server HttpHandler::dispatchBooks). The join goes through
+// `absolutizeApiPath`, the client's single server-root choke point, so the
+// runtime server URL / build-time PHLIX_BASE_URL / hub-relay tiering is
+// respected rather than hand-joined; the opener is the system browser, the same
+// door the trailer cards and AboutScreen use, and a refusal surfaces the target
+// instead of dropping the tap.
+const openBookReader = (bookId: string): void => {
+  const url = absolutizeApiPath(`/app/books/${encodeURIComponent(bookId)}/read`);
   Linking.openURL(url).catch(() => {
     Alert.alert('Unable to open link', url);
   });
@@ -664,11 +690,19 @@ const MediaDetailScreen: React.FC = () => {
   }
 
   const isSeries = item.type === 'series';
-  // S-mobile-once-08 (phlix-mobile-once-008): books/audiobooks are estate
-  // content with reader rails on web/console/Roku but no mobile reader yet.
-  // Every play-path affordance on this screen is gated on this flag so the
-  // class is disclosed honestly instead of dead-ending in PlayerScreen.
+  // S-mobile-once-08 (phlix-mobile-once-008): the book/audiobook class was
+  // gated wholesale because mobile had no way to consume either. S-monce-028
+  // (finding mobile-once-029) SPLIT the class along the seam the finding named:
+  // an AUDIOBOOK is one signed audio stream, which is exactly what the native
+  // player already plays for a music track, so it now rides the ordinary
+  // PlayerScreen path (see `listenerOnMobile`). A BOOK is paginated text with
+  // page-level progress and no mobile reader at all, so it stays gated — with
+  // the notice now naming the concrete browser hand-off instead of a dead end.
   const unsupportedOnMobile = isMobileUnsupportedType(item.type);
+  // The listener class: plays through the audio-only PlayerScreen path with the
+  // resume position and the chapter/progress rails this screen and that path
+  // already read, and carries its own affordance copy ("Listen").
+  const listenerOnMobile = isMobileListenerType(item.type);
   // C17: Resume replaces Play only when the server's continue-watching rail
   // actually carries a position for this item (the phantom user_data read this
   // replaces could never be true — nothing in the app ever POSTed progress).
@@ -829,22 +863,43 @@ const MediaDetailScreen: React.FC = () => {
               </View>
             )}
 
-            {/* S-mobile-once-08 (phlix-mobile-once-008): books/audiobooks have
-                reader rails on web/console/Roku and none on mobile. The primary
-                action for this class must not be a Play button that dead-ends
-                in PlayerScreen — show the honest notice instead. */}
+            {/* S-mobile-once-08 (phlix-mobile-once-008), split by S-monce-028
+                (finding mobile-once-029): this branch is now the E-BOOK half of
+                the old book/audiobook class. An e-book is paginated text with
+                page-level progress and mobile renders none of it, so its
+                primary action must not be a Play button that dead-ends in
+                PlayerScreen — the honest notice stays. What changed is the
+                second half of the finding's ask: the notice no longer ends at
+                "not supported", it NAMES and PERFORMS the concrete hand-off
+                (the server's own web reader for this book, in the system
+                browser). Audiobooks left this branch entirely: they are one
+                signed audio stream and play through the audio-only PlayerScreen
+                path as the listener class below. */}
             {unsupportedOnMobile ? (
-              <View
-                style={styles.unsupportedNotice}
-                accessibilityRole="text"
-                accessibilityLabel={`Books and audiobooks: ${MOBILE_UNSUPPORTED_LABEL}`}
-              >
-                <Text style={styles.unsupportedNoticeIcon}>📖</Text>
-                <Text style={styles.unsupportedNoticeTitle}>{MOBILE_UNSUPPORTED_LABEL}</Text>
-                <Text style={styles.unsupportedNoticeBody}>
-                  Read and listen on the web, console or Roku app.
-                </Text>
-              </View>
+              <>
+                <View
+                  style={styles.unsupportedNotice}
+                  accessibilityRole="text"
+                  accessibilityLabel={`Book: ${MOBILE_UNSUPPORTED_LABEL}`}
+                >
+                  <Text style={styles.unsupportedNoticeIcon}>📖</Text>
+                  <Text style={styles.unsupportedNoticeTitle}>{MOBILE_UNSUPPORTED_LABEL}</Text>
+                  <Text style={styles.unsupportedNoticeBody}>
+                    Phlix has no e-book reader on mobile yet — the web, console
+                    and Roku apps do.
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.playButton}
+                  onPress={() => openBookReader(item.id)}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Read ${item.name} in the browser`}
+                  accessibilityHint="Opens this book in the Phlix web reader on your server"
+                >
+                  <Text style={styles.playButtonIcon}>↗</Text>
+                  <Text style={styles.playButtonText}>Read in browser</Text>
+                </TouchableOpacity>
+              </>
             ) : (
               <>
                 <TouchableOpacity
@@ -856,12 +911,26 @@ const MediaDetailScreen: React.FC = () => {
                   // S-monce-009: the arm routes through handleStartOver so a
                   // series zeroes the RESOLVED episode, not the container.
                   onLongPress={hasResumePosition ? handleStartOver : undefined}
-                  accessibilityLabel={hasResumePosition ? 'Resume playback' : 'Play'}
+                  // S-monce-028: the listener class says LISTEN — same door,
+                  // same resume/start-over contract, honest verb.
+                  accessibilityLabel={
+                    listenerOnMobile
+                      ? hasResumePosition
+                        ? 'Resume listening'
+                        : MOBILE_LISTENER_LABEL
+                      : hasResumePosition
+                        ? 'Resume playback'
+                        : 'Play'
+                  }
                   accessibilityHint={hasResumePosition ? 'Hold to start from the beginning' : undefined}
                 >
                   <Text style={styles.playButtonIcon}>▶</Text>
                   <Text style={styles.playButtonText}>
-                    {hasResumePosition ? 'Resume' : 'Play'}
+                    {hasResumePosition
+                      ? 'Resume'
+                      : listenerOnMobile
+                        ? MOBILE_LISTENER_LABEL
+                        : 'Play'}
                   </Text>
                 </TouchableOpacity>
                 {hasResumePosition && (
@@ -873,8 +942,13 @@ const MediaDetailScreen: React.FC = () => {
             )}
 
             {/* E7: Cast — server-mediated; needs the signed stream URL + id.
-                S-mobile-once-08: audiobook passes the allowlist (it has a
-                stream) but casting it is still the un-readership class — gated. */}
+                S-mobile-once-08 gated audiobook here as part of the
+                un-readership class; S-monce-028 split that class, and the cast
+                leg rides the class it now belongs to: an audiobook is a
+                stream-bearing audio leaf, which is what every cast backend in
+                CastManager speaks (Chromecast/Roku media_url, AirPlay
+                audio_url, DLNA object.item.audioItem.audioBook server-side).
+                The E-BOOK half stays gated. */}
             {!unsupportedOnMobile && isPlayableType(item.type) && item.stream_url ? (
               <CastButton
                 mediaItemId={item.id}
@@ -889,8 +963,14 @@ const MediaDetailScreen: React.FC = () => {
                 This was `!isSeries`, a NEGATION, despite the comment claiming an
                 allowlist: season/album/artist/photo/book all got a Download
                 button that dead-ended in DownloadService.
-                S-mobile-once-08: audiobook passes the allowlist but has no
-                mobile reader to open a downloaded file in — gated too. */}
+                S-mobile-once-08 gated audiobook here for the same reason it
+                gated the class wholesale ("no mobile reader to open a
+                downloaded file in"); S-monce-028 removed that reason — the file
+                now opens in the listener itself, since a completed download
+                plays through the SAME PlayerScreen path (S-ui-18's local-path
+                resolve) that streams it online, exactly like a downloaded
+                track. E-books keep the refusal: there is still nothing on
+                mobile to open a downloaded EPUB/PDF in. */}
             {!unsupportedOnMobile && isDownloadableType(item.type) && (
               <TouchableOpacity
                 style={[
@@ -912,8 +992,14 @@ const MediaDetailScreen: React.FC = () => {
                 detail page. Same auth gate as the favorite row (user_data is
                 null for guests) and the same playable-type gate as Cast —
                 SyncPlay is meaningless for photos/books. S-mobile-once-08:
-                audiobook passed that gate through the allowlist; it joins the
-                unsupported-class refusal here. */}
+                audiobook passed that gate through the allowlist; it joined the
+                unsupported-class refusal there. S-monce-028 releases it back:
+                the estate's SyncPlay is position-based and media-type agnostic
+                server-side (no type gate anywhere under Session/SyncPlay), and
+                a track — the sibling this class now rides — has always been
+                offered a party here. Group-listening to an audiobook is the
+                same rails as group-listening to an album track. E-books keep
+                the refusal. */}
             {userDataPresent && !unsupportedOnMobile && isPlayableType(item.type) && (
               <TouchableOpacity
                 style={styles.playButton}
@@ -1092,8 +1178,16 @@ const MediaDetailScreen: React.FC = () => {
           </View>
         )}
 
-        {/* P2-S5: Chapter markers - shown for playable items with chapters. */}
-        {chapters.length > 0 && !isSeries && (
+        {/* P2-S5: Chapter markers - shown for playable items with chapters.
+            S-monce-028: these are the LISTENER's progress markers — an
+            audiobook's chapter rail is what makes resume-by-chapter possible on
+            the audio path, and a press seeks the player to that offset (the
+            same door PlayerScreen's SeekBar ticks ride). The e-book half of the
+            old class is gated too: the server's EPUB spine does surface a
+            `chapters` rail on playback-info, and every row here is a press door
+            into PlayerScreen — which for a text-only item with no stream is
+            precisely the dead end the class notice exists to avoid. */}
+        {chapters.length > 0 && !isSeries && !unsupportedOnMobile && (
           <View style={styles.chaptersSection}>
             <Text style={styles.sectionLabel} accessibilityRole="header">
               Chapters

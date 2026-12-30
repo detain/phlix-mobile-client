@@ -246,15 +246,27 @@ jest.mock('../../api/FavoritesManager', () => {
   return { favoritesManager, __mediaFavorites: favoritesManager };
 });
 
-jest.mock('../../api/MarkerManager', () => ({
-  markerManager: {
+jest.mock('../../api/MarkerManager', () => {
+  // S-monce-028: the listener suite drives the chapters rail through this
+  // exact handle (the __-prefixed factory-export precedent above).
+  const markerManager = {
     getPlaybackInfo: jest.fn(async () => ({ markers: [], chapters: [] })),
-  },
-}));
+  };
+  return { markerManager, __markerManager: markerManager };
+});
 
 jest.mock('../../api/client', () => ({
   apiErrorMessage: (error: { message?: string }, fallback: string) =>
     error?.message ?? fallback,
+  // S-monce-028: the e-book hand-off joins its server-relative reader path
+  // through this choke point. The stub mirrors the real door's same-root join
+  // for a relative path (and its http(s) pass-through), so a leg that
+  // hand-joined a base URL instead of calling this is visible in the asserted
+  // URL below.
+  absolutizeApiPath: (pathOrUrl: string) =>
+    /^https?:\/\//.test(pathOrUrl)
+      ? pathOrUrl
+      : `https://server.invalid${pathOrUrl}`,
 }));
 
 // Stubs built EAGERLY inside the factory (the hoisted screen import evaluates
@@ -284,7 +296,14 @@ const mockDownloadService = (
 ).downloadService;
 
 import MediaDetailScreen from '../../screens/MediaDetailScreen';
-import { MOBILE_UNSUPPORTED_LABEL } from '../../types/media';
+import { MOBILE_UNSUPPORTED_LABEL, MOBILE_LISTENER_LABEL } from '../../types/media';
+
+// S-monce-028: the playback-info handle (chapters rail legs).
+const mockMarkerApi = (
+  jest.requireMock('../../api/MarkerManager') as {
+    __markerManager: { getPlaybackInfo: jest.Mock };
+  }
+).__markerManager;
 
 // ── element-tree helpers ────────────────────────────────────────────────────
 type El = { type: unknown; props: Record<string, unknown> };
@@ -721,16 +740,23 @@ describe('MediaDetailScreen — resume comes from the continue-watching rail (ph
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// S-mobile-once-08 (finding phlix-mobile-once-008) — books/audiobooks are an
-// unplayable content class on mobile (reader rails exist on web/console/Roku
-// only). The detail screen must disclose that honestly: NO play-path control
-// — the unconditional primary Play/Resume, the poster start, Cast, Download or
-// Watch-with-friends — may render for this class. MOVIE legs are the two-sided
-// control: the gate must not silence real playback.
-describe('MediaDetailScreen — book/audiobook honest gating (phlix-mobile-once-008)', () => {
-  const UNSUPPORTED_NOTICE = `Books and audiobooks: ${MOBILE_UNSUPPORTED_LABEL}`;
+// S-mobile-once-08 (finding phlix-mobile-once-008) — the E-BOOK half of the
+// old book/audiobook class. An e-book has no mobile reader (paginated text,
+// page-level progress; the reader rails are web/console/Roku-only), so the
+// detail screen must disclose that honestly: NO play-path control — the
+// primary Play/Resume, the poster start, Cast, Download or Watch-with-friends
+// — may render for this class. MOVIE legs are the two-sided control: the gate
+// must not silence real playback.
+//
+// S-monce-028 (finding mobile-once-029) SPLIT the class: the audiobook legs
+// that used to live in this describe moved to the listener suite below,
+// because an audiobook is one signed audio stream and plays through the
+// audio-only PlayerScreen path. The e-book legs here are UNCHANGED law; what
+// S-monce-028 adds to them is the second half of its acceptance — the notice
+// must name (and perform) the concrete browser hand-off.
+describe('MediaDetailScreen — e-book honest gating (phlix-mobile-once-008, S-monce-028)', () => {
+  const UNSUPPORTED_NOTICE = `Book: ${MOBILE_UNSUPPORTED_LABEL}`;
   const BOOK = { ...MOVIE, type: 'book' as const, name: 'Dune', stream_url: 'https://s/stream' };
-  const AUDIOBOOK = { ...MOVIE, type: 'audiobook' as const, name: 'Dune (audio)', stream_url: 'https://s/stream' };
 
   beforeEach(() => {
     jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
@@ -756,15 +782,12 @@ describe('MediaDetailScreen — book/audiobook honest gating (phlix-mobile-once-
         typeof el.props.width === 'number',
     );
 
-  it.each([
-    ['book', BOOK],
-    ['audiobook', AUDIOBOOK],
-  ])('%s: no Play/Resume, no Download, no Cast, no party — notice instead', async (_type, item) => {
-    mockMedia.item = { ...item };
+  it('book: no Play/Resume, no Download, no Cast, no party — notice instead', async () => {
+    mockMedia.item = { ...BOOK };
     const { tree } = await boot();
 
     // RED-FIRST AT THE PARENT: pre-fix, the primary Play button was rendered
-    // unconditionally and audiobook also passed the allowlist gates below.
+    // unconditionally.
     expect(findButton(tree, 'Play')).toBeNull();
     expect(findButton(tree, 'Resume playback')).toBeNull();
     expect(findButton(tree, 'Download')).toBeNull();
@@ -782,13 +805,77 @@ describe('MediaDetailScreen — book/audiobook honest gating (phlix-mobile-once-
     expect(mockNavigation.navigate).not.toHaveBeenCalled();
   });
 
-  it('a resume-carrying audiobook rail row lights nothing (no Resume leak)', async () => {
-    mockMedia.item = { ...AUDIOBOOK };
+  it('a resume-carrying book rail row lights nothing (no Resume leak)', async () => {
+    mockMedia.item = { ...BOOK };
     mockMedia.rail = [{ id: 'm-1', position_ticks: 150_000_000 }];
     const { tree } = await boot();
     expect(findButton(tree, 'Resume playback')).toBeNull();
+    expect(findButton(tree, 'Resume listening')).toBeNull();
     expect(findButton(tree, 'Play')).toBeNull();
+    expect(findButton(tree, 'Listen')).toBeNull();
     expect(textOf(tree)).toContain(MOBILE_UNSUPPORTED_LABEL);
+  });
+
+  it('a book whose spine surfaces a chapters rail shows NO seek list', async () => {
+    // S-monce-028: the chapter rows are press doors into PlayerScreen
+    // (handleChapterPress navigates with the offset). For a text-only item
+    // with no stream, that door is exactly the dead end the class notice
+    // exists to avoid — so the rail stays hidden for the gated class.
+    mockMedia.item = { ...BOOK };
+    mockMarkerApi.getPlaybackInfo.mockResolvedValueOnce({
+      markers: [],
+      chapters: [{ start_seconds: 60, title: 'Chapter 1' }],
+    });
+    const { tree } = await boot();
+    expect(textOf(tree)).not.toContain('Chapters');
+    expect(findButton(tree, 'Chapter 1: Chapter 1 at 1:00')).toBeNull();
+  });
+
+  // ── S-monce-028 acceptance: "e-books stay gated but the notice names the
+  // concrete browser handoff" ──────────────────────────────────────────────
+  it('the gated notice carries a live browser hand-off door for THIS book', async () => {
+    // RED-FIRST: pre-fix the notice was inert copy ("Read and listen on the
+    // web, console or Roku app") with nothing to press.
+    mockMedia.item = { ...BOOK };
+    const openUrlSpy = jest
+      .spyOn(Linking, 'openURL')
+      .mockResolvedValue(undefined);
+    // spyOn hands back the SAME mock every leg, so its call history leaks
+    // across tests (the trailer suite above notes this too); clear it.
+    openUrlSpy.mockClear();
+
+    const { tree } = await boot();
+    const door = findButton(tree, 'Read Dune in the browser');
+    expect(door).not.toBeNull();
+    expect(door!.props.accessibilityRole).toBe('link');
+    expect(textOf(door!.props.children)).toContain('Read in browser');
+
+    // The hand-off is CONCRETE: the server's own web-reader route for this
+    // exact book id, joined through the absolutizeApiPath choke point (the
+    // stub root below proves the join, not a hand-rolled base URL).
+    (door!.props.onPress as () => void)();
+    expect(openUrlSpy).toHaveBeenCalledTimes(1);
+    expect(openUrlSpy).toHaveBeenCalledWith(
+      'https://server.invalid/app/books/m-1/read',
+    );
+  });
+
+  it('a refused hand-off surfaces the target through Alert, not a silent drop', async () => {
+    mockMedia.item = { ...BOOK };
+    const openUrlSpy = jest
+      .spyOn(Linking, 'openURL')
+      .mockRejectedValueOnce(new Error('no handler'));
+    // Same shared-smock caveat as the leg above: clear the prior press's call.
+    openUrlSpy.mockClear();
+
+    const { tree } = await boot();
+    (findButton(tree, 'Read Dune in the browser')!.props.onPress as () => void)();
+    await flush();
+
+    expect(openUrlSpy).toHaveBeenCalledTimes(1);
+    const alert = lastAlert();
+    expect(alert.title).toBe('Unable to open link');
+    expect(alert.message).toBe('https://server.invalid/app/books/m-1/read');
   });
 
   it('CONTROL: a movie still gets Play, poster navigation and Download', async () => {
@@ -813,6 +900,190 @@ describe('MediaDetailScreen — book/audiobook honest gating (phlix-mobile-once-
 
     expect(findButton(tree, 'Download')).not.toBeNull();
     expect(textOf(tree)).not.toContain(MOBILE_UNSUPPORTED_LABEL);
+    // Two-sided: the listener copy belongs to the audiobook class only.
+    expect(findButton(tree, MOBILE_LISTENER_LABEL)).toBeNull();
+    expect(findButton(tree, 'Read in browser')).toBeNull();
+    expect(findButton(tree, 'Read Ghost Movie in the browser')).toBeNull();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// S-monce-028 (finding mobile-once-029) — the audiobook LISTENER half of the
+// split class: audiobook items play through the audio-only PlayerScreen path
+// (the MusicAlbumScreen precedent — same navigate('Player', {itemId,
+// startPosition}) door a music track rides) with resume position + progress
+// markers, and their OWN per-class affordance rules:
+//   · primary action reads "Listen" / "Resume listening" (honest verb for an
+//     audio-only class; the press legs are the same handlers every playable
+//     item uses);
+//   · resume position rides the continue-watching rail exactly like a movie or
+//     track (the server's rail SQL is type-agnostic — playback_state rows,
+//     which PlayerScreen's progress reporter earns for an audiobook the same
+//     way it does for a track);
+//   · progress markers ride the playback-info chapters rail — listed on
+//     detail as seek doors, painted on PlayerScreen's scrub bar by the path's
+//     own loadMarkers feeder;
+//   · Cast / Download / Watch Party are RELEASED (the class now has a stream
+//     AND a player to open it in — every leg below pins that release), while
+//     the e-book half of the old class keeps its suppression in the describe
+//     above.
+describe('MediaDetailScreen — audiobook listener on the audio path (S-monce-028)', () => {
+  const AUDIOBOOK = { ...MOVIE, type: 'audiobook' as const, name: 'Dune (audio)', stream_url: 'https://s/stream' };
+
+  beforeEach(() => {
+    jest.spyOn(RNAlert, 'alert').mockImplementation(() => undefined);
+    mockMedia.item = { ...AUDIOBOOK };
+    mockMedia.rail = [];
+    mockDownloadService.getAllDownloads.mockReturnValue([]);
+    mockNavigation.navigate.mockClear();
+    mockMarkerApi.getPlaybackInfo.mockReset().mockResolvedValue({ markers: [], chapters: [] });
+  });
+
+  afterEach(() => {
+    mountedHost?.unmount();
+    mountedHost = null;
+    jest.restoreAllMocks();
+  });
+
+  const findPoster = (tree: unknown): El | null =>
+    findEl(
+      tree,
+      (el) =>
+        !!el.props.item &&
+        typeof el.props.onPress === 'function' &&
+        typeof el.props.width === 'number',
+    );
+
+  it('SSOT: the listener affordance copy is the word "Listen"', () => {
+    // Pinned verbatim (the MOBILE_UNSUPPORTED_LABEL idiom): the buttons below
+    // look the constant up, so this leg is what catches a silent copy move.
+    expect(MOBILE_LISTENER_LABEL).toBe('Listen');
+  });
+
+  it('audiobook lights a primary action and the notice is GONE', async () => {
+    // RED-FIRST AT THE PARENT: pre-split, this item was the gated class — no
+    // play-path control rendered at all and the notice stood in its place.
+    const { tree } = await boot();
+    const listen = findButton(tree, MOBILE_LISTENER_LABEL);
+    expect(listen).not.toBeNull();
+    expect(textOf(listen!.props.children)).toContain(MOBILE_LISTENER_LABEL);
+    expect(textOf(tree)).not.toContain(MOBILE_UNSUPPORTED_LABEL);
+
+    // The press is the ORDINARY PlayerScreen door — the audio-only path,
+    // addressed by the audiobook's own media id (no new player, no reader
+    // rails, no /audiobooks endpoint on the client).
+    (listen!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+  });
+
+  it('the poster starts listening too (same door as the primary action)', async () => {
+    const { tree } = await boot();
+    const poster = findPoster(tree);
+    expect(poster).not.toBeNull();
+    (poster!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+  });
+
+  it('resume position: rail ticks light "Resume listening" and seek the stream', async () => {
+    // 150,000,000 ticks (100ns units) = 15 seconds — the same boundary
+    // conversion every playable item rides (C17 law, ticks→seconds at the
+    // navigation edge only).
+    mockMedia.rail = [{ id: 'm-1', position_ticks: 150_000_000 }];
+    const { tree } = await boot();
+
+    const resume = findButton(tree, 'Resume listening');
+    expect(resume).not.toBeNull();
+    expect(textOf(resume!.props.children)).toContain('Resume');
+    // M-MOBILE-48 law holds for the listener class: Resume keeps a start-over.
+    expect(typeof resume!.props.onLongPress).toBe('function');
+
+    (resume!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 15,
+    });
+
+    mockNavigation.navigate.mockClear();
+    (resume!.props.onLongPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 0,
+    });
+  });
+
+  it('progress markers: the chapters rail lists seek doors into the stream', async () => {
+    // The playback-info chapters rail is the listener's progress-marker
+    // surface on detail; a press navigates the SAME PlayerScreen door at the
+    // chapter offset (the console client's chapter-seek-into-one-stream model
+    // — AudiobookDetailScreen emits a start offset for exactly this).
+    mockMarkerApi.getPlaybackInfo.mockResolvedValueOnce({
+      markers: [],
+      chapters: [
+        { start_seconds: 60, title: 'Chapter 1' },
+        { start_seconds: 3661, title: 'Chapter 2' },
+      ],
+    });
+    const { tree } = await boot();
+
+    expect(textOf(tree)).toContain('Chapters');
+    const ch1 = findButton(tree, 'Chapter 1: Chapter 1 at 1:00');
+    expect(ch1).not.toBeNull();
+    (ch1!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 60,
+    });
+
+    mockNavigation.navigate.mockClear();
+    const ch2 = findButton(tree, 'Chapter 2: Chapter 2 at 1:01:01');
+    expect(ch2).not.toBeNull();
+    (ch2!.props.onPress as () => void)();
+    expect(mockNavigation.navigate).toHaveBeenCalledWith('Player', {
+      itemId: 'm-1',
+      startPosition: 3661,
+    });
+  });
+
+  it('Cast is released for the listener class (stream-bearing audio leaf)', async () => {
+    // RED-FIRST: pre-split the audiobook was suppressed wholesale here.
+    // Post-split it passes the same gate a movie passes — it has a signed
+    // stream and every CastManager backend speaks audio (AirPlay's
+    // audio_url leg, DLNA's audioItem).
+    const { tree } = await boot();
+    expect(findEl(tree, (el) => el.type === 'CastButton')).not.toBeNull();
+  });
+
+  it('Download is released for the listener class', async () => {
+    // The old suppression reason ("no mobile reader to open a downloaded file
+    // in") died with the split: a completed download plays through the same
+    // PlayerScreen path via S-ui-18's local resolve — like a track always has.
+    const { tree } = await boot();
+    expect(findButton(tree, 'Download')).not.toBeNull();
+  });
+
+  it('Watch Party is released for the listener class', async () => {
+    // SyncPlay is position-based and media-type agnostic server-side (zero
+    // type gates under Session/SyncPlay), and a track — the sibling this
+    // class now rides — has always been offered a party.
+    const { tree } = await boot();
+    expect(findButton(tree, 'Watch with friends')).not.toBeNull();
+  });
+
+  it('a streamless audiobook row still gets no Cast (allowlist leg intact)', async () => {
+    // Two-sided for the release above: Cast needs the signed URL, and the
+    // split did NOT replace the stream_url condition with a type test.
+    mockMedia.item = { ...AUDIOBOOK, stream_url: undefined };
+    const { tree } = await boot();
+    expect(findEl(tree, (el) => el.type === 'CastButton')).toBeNull();
+    // The listener action itself stays (it mints its own stream via
+    // PlayerScreen's lifecycle, same as every playable item).
+    expect(findButton(tree, MOBILE_LISTENER_LABEL)).not.toBeNull();
   });
 });
 

@@ -43,21 +43,52 @@ import type { MediaType } from '@phlix/contracts';
 export type { MediaType };
 
 /**
- * Content classes mobile can BROWSE but not yet CONSUME (phlix-mobile-once-008).
+ * Content classes mobile can BROWSE but not CONSUME (phlix-mobile-once-008;
+ * the class was SPLIT by phlix-mobile-client__once::S-monce-028, finding
+ * mobile-once-029 — `audiobook` now has its own list below).
  *
- * Books and audiobooks are first-class estate content — the server serves the
- * `/books` and `/opds` rails and the web, console and Roku clients each ship a
- * dedicated reader with progress. Mobile has NO reader rails yet (a separate
- * future project). Until then these items must not present dead Play/Download/
- * Cast affordances; browse and detail say "not supported on mobile yet"
- * honestly instead.
+ * An e-book is a READER item: the server's `/books` and `/opds` rails serve
+ * paginated text with page-level progress, and the web, console and Roku
+ * clients each ship a dedicated reader. Mobile renders none of that, so these
+ * items must not present dead Play/Download/Cast affordances; browse and
+ * detail say "not supported on mobile yet" honestly instead — and the detail
+ * notice names the concrete hand-off (the server's own book-reader URL, opened
+ * in the system browser) rather than leaving the member at a dead end.
+ *
+ * `audiobook` LEFT this list at S-monce-028 because it is not a reader item at
+ * all: it is one signed audio stream per row, which is exactly what the native
+ * player already plays for `track`/`audio` (MusicAlbumScreen routes those
+ * through PlayerScreen and they never had a reader either). The finding's own
+ * re-rate said as much — "the native player already plays audio-only items…
+ * so an audiobook listener is within the existing envelope".
  *
  * Deliberately NOT `photo`: it is absent from `PLAYABLE_TYPES` already, so it
- * never gets a play button; the play-dead-end gate that mattered for this
- * finding is that `audiobook` IS in `PLAYABLE_TYPES` (it has a stream) while
- * having no progress/reader UX to land in.
+ * never gets a play button.
  */
-export const MOBILE_UNSUPPORTED_TYPES: readonly MediaType[] = ['book', 'audiobook'];
+export const MOBILE_UNSUPPORTED_TYPES: readonly MediaType[] = ['book'];
+
+/**
+ * Content classes mobile consumes as an AUDIO-ONLY listener on the existing
+ * PlayerScreen path (see {@link isMobileListenerType}).
+ *
+ * An audiobook plays through the SAME door a music track rides —
+ * `navigate('Player', { itemId, startPosition })` — so nothing new is built
+ * for it, and the rails that path already reads are the listener's rails:
+ *   · resume position: `GET /users/me/continue-watching` (the ONLY server
+ *     source of a per-item position; `PlaybackProgressReporter` reports every
+ *     PlayerScreen item, so an audiobook earns its row exactly as a track
+ *     does) → `startPosition` in seconds at the navigation boundary;
+ *   · progress markers: `GET /media/{id}/playback-info`'s `chapters` rail →
+ *     the ticks PlayerScreen paints on the scrub bar and the detail page
+ *     lists as seek markers into the one stream.
+ *
+ * The list is NARROW on purpose. `track` and `audio` are audio-only in the
+ * same physical sense and have always played through PlayerScreen; they are
+ * absent here because this class owns a piece of copy — the primary action
+ * reads "Listen", not "Play" — and that copy is what this seat shipped for
+ * audiobooks. Widening it would re-label screens nobody asked about.
+ */
+export const MOBILE_LISTENER_TYPES: readonly MediaType[] = ['audiobook'];
 
 /**
  * The affordance copy — single source for the browse badge and the detail
@@ -66,14 +97,31 @@ export const MOBILE_UNSUPPORTED_TYPES: readonly MediaType[] = ['book', 'audioboo
 export const MOBILE_UNSUPPORTED_LABEL = 'Not supported on mobile yet';
 
 /**
- * Is this media type a mobile-unplayable content class? Only the two known
- * dead-end classes above answer true; unknown input answers supported and
- * falls through to the `utils/mediaType` allowlist, which already hides the
- * play button for anything without a stream.
+ * Is this media type a mobile-unplayable content class? Only the gated class
+ * above answers true; unknown input answers supported and falls through to the
+ * `utils/mediaType` allowlist, which already hides the play button for
+ * anything without a stream.
  */
 export const isMobileUnsupportedType = (type: unknown): boolean =>
   typeof type === 'string' &&
   MOBILE_UNSUPPORTED_TYPES.includes(type.trim().toLowerCase() as MediaType);
+
+/**
+ * Is this media type an audio-only listener class (audiobook)? These items are
+ * NOT in {@link isMobileUnsupportedType} — they play through the existing
+ * PlayerScreen audio path, riding the ordinary playable affordance set (Cast,
+ * Download, Watch Party all render for a track and now for an audiobook —
+ * the S-mobile-once-08 suppression of the merged class is lifted for this
+ * half and KEPT for the e-book half). What the class owns is its copy: the
+ * detail screen's primary action reads "Listen"/"Resume listening" instead of
+ * "Play"/"Resume" (see MediaDetailScreen and the S-monce-028 pin suites).
+ */
+export const isMobileListenerType = (type: unknown): boolean =>
+  typeof type === 'string' &&
+  MOBILE_LISTENER_TYPES.includes(type.trim().toLowerCase() as MediaType);
+
+/** The listener-class affordance copy (S-monce-028), pinned verbatim. */
+export const MOBILE_LISTENER_LABEL = 'Listen';
 
 export interface MediaStream {
   stream_index: number;
