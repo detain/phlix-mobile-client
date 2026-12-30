@@ -54,98 +54,10 @@ import PlaybackTicker from '../../components/player/PlaybackTicker';
 // A minimal, single-component hooks runtime. Slots are keyed by call order,
 // which PlayerScreen keeps stable (no conditional hooks), so it works generically
 // regardless of how many useState/useRef/useEffect the component adds.
-interface EffectSlot {
-  deps?: unknown[];
-  cleanup?: void | (() => void);
-}
 
-class HookHost {
-  private slots: unknown[] = [];
-  private cursor = 0;
-  private pending: Array<() => void> = [];
-  private renderFn: (() => unknown) | null = null;
-  tree: unknown = null;
-
-  useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      const value = typeof init === 'function' ? (init as () => T)() : init;
-      this.slots[i] = { value };
-    }
-    const slot = this.slots[i] as { value: T };
-    const setter = (v: T | ((p: T) => T)) => {
-      slot.value = typeof v === 'function' ? (v as (p: T) => T)(slot.value) : v;
-    };
-    return [slot.value, setter];
-  }
-
-  useRef<T>(init: T): { current: T } {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) this.slots[i] = { ref: { current: init } };
-    return (this.slots[i] as { ref: { current: T } }).ref;
-  }
-
-  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
-    const i = this.cursor++;
-    const prev = this.slots[i] as EffectSlot | undefined;
-    const changed =
-      !prev ||
-      !deps ||
-      !prev.deps ||
-      deps.length !== prev.deps.length ||
-      deps.some((d, j) => !Object.is(d, (prev.deps as unknown[])[j]));
-    if (!prev) this.slots[i] = { deps, cleanup: undefined };
-    else prev.deps = deps;
-    if (changed) {
-      const slot = this.slots[i] as EffectSlot;
-      this.pending.push(() => {
-        if (typeof slot.cleanup === 'function') slot.cleanup();
-        const c = fn();
-        slot.cleanup = typeof c === 'function' ? c : undefined;
-      });
-    }
-  }
-
-  render(fn: () => unknown): unknown {
-    this.renderFn = fn;
-    return this.commit();
-  }
-
-  rerender(): unknown {
-    return this.commit();
-  }
-
-  // React unmount semantics: run every effect cleanup. PlayerScreen's
-  // hideControls effect clears its 3s timeout here (:304) — the S293 fixtures
-  // press play, arming it; the harness otherwise never unmounts, so the timer
-  // would fire post-suite (uncaught Animated.timing TypeError, jest exit 1).
-  unmount(): void {
-    for (const slot of this.slots) {
-      const cleanup = (slot as EffectSlot | undefined)?.cleanup;
-      if (typeof cleanup === 'function') cleanup();
-    }
-    this.slots = [];
-    this.renderFn = null;
-  }
-
-  private commit(): unknown {
-    this.cursor = 0;
-    this.pending = [];
-    mockHost.current = this;
-    try {
-      this.tree = this.renderFn!();
-    } finally {
-      mockHost.current = null;
-    }
-    const effects = this.pending;
-    this.pending = [];
-    for (const run of effects) run();
-    return this.tree;
-  }
-}
+import { HookHost, mockHost } from '../../__tests__/harness/hookHost';
 
 // `mock`-prefixed so the jest.mock factory below may reference it (jest lint rule).
-const mockHost: { current: HookHost | null } = { current: null };
 
 // The most recently mounted hook host — the S293 describe's afterEach unmounts
 // it so PlayerScreen's hideControls timer (armed by pressing play) is cleared

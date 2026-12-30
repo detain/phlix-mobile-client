@@ -38,111 +38,10 @@ import { Alert as RNAlert, Linking } from 'react-native';
 import { formatFileSize } from '../../utils/formatters';
 
 // ── controlled hook host (mirrors PlayerScreen.test.tsx verbatim) ──────────
-interface EffectSlot {
-  deps?: unknown[];
-  cleanup?: void | (() => void);
-}
 
-class HookHost {
-  private slots: unknown[] = [];
-  private cursor = 0;
-  private pending: Array<() => void> = [];
-  private renderFn: (() => unknown) | null = null;
-  tree: unknown = null;
-  // S-mui-028 (finding mobile-ui-036): React skips the re-render when a
-  // state setter's value is Object.is-equal to the current one. The host
-  // emulates that bail-out and counts the writes that would actually
-  // schedule a render — the render proxy the identity-guard legs read.
-  commits = 0;
-
-  useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      const value = typeof init === 'function' ? (init as () => T)() : init;
-      this.slots[i] = { value };
-    }
-    const slot = this.slots[i] as { value: T };
-    const setter = (v: T | ((p: T) => T)) => {
-      if (typeof v === 'function') {
-        const next = (v as (p: T) => T)(slot.value);
-        // An updater that hands back the current value is the screen's
-        // explicit no-change signal (S-mui-028): no write, no render.
-        if (Object.is(next, slot.value)) return;
-        slot.value = next;
-      } else {
-        // A plain-value store is an unconditional write — the screen asked
-        // to hold this reference. React's own same-value bailout is an
-        // optimization it does not guarantee, so the host does not fake it.
-        slot.value = v;
-      }
-      this.commits++;
-    };
-    return [slot.value, setter];
-  }
-
-  useRef<T>(init: T): { current: T } {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) this.slots[i] = { ref: { current: init } };
-    return (this.slots[i] as { ref: { current: T } }).ref;
-  }
-
-  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
-    const i = this.cursor++;
-    const prev = this.slots[i] as EffectSlot | undefined;
-    const changed =
-      !prev ||
-      !deps ||
-      !prev.deps ||
-      deps.length !== prev.deps.length ||
-      deps.some((d, j) => !Object.is(d, (prev.deps as unknown[])[j]));
-    if (!prev) this.slots[i] = { deps, cleanup: undefined };
-    else prev.deps = deps;
-    if (changed) {
-      const slot = this.slots[i] as EffectSlot;
-      this.pending.push(() => {
-        if (typeof slot.cleanup === 'function') slot.cleanup();
-        const c = fn();
-        slot.cleanup = typeof c === 'function' ? c : undefined;
-      });
-    }
-  }
-
-  render(fn: () => unknown): unknown {
-    this.renderFn = fn;
-    return this.commit();
-  }
-
-  rerender(): unknown {
-    return this.commit();
-  }
-
-  unmount(): void {
-    for (const slot of this.slots) {
-      const cleanup = (slot as EffectSlot | undefined)?.cleanup;
-      if (typeof cleanup === 'function') cleanup();
-    }
-    this.slots = [];
-    this.renderFn = null;
-  }
-
-  private commit(): unknown {
-    this.cursor = 0;
-    this.pending = [];
-    mockHost.current = this;
-    try {
-      this.tree = this.renderFn!();
-    } finally {
-      mockHost.current = null;
-    }
-    const effects = this.pending;
-    this.pending = [];
-    for (const run of effects) run();
-    return this.tree;
-  }
-}
+import { HookHost, mockHost } from '../../__tests__/harness/hookHost';
 
 // `mock`-prefixed so the jest.mock factory below may reference it (jest lint rule).
-const mockHost: { current: HookHost | null } = { current: null };
 let mountedHost: HookHost | null = null;
 
 jest.mock('react', () => {
@@ -394,7 +293,7 @@ function lastAlert(): { title: string; message: string | undefined; buttons: Ale
 // Boot the screen: mount, run effects, wait for the async loads, re-render so
 // the tree reflects the settled state.
 async function boot(): Promise<{ h: HookHost; tree: unknown }> {
-  const h = new HookHost();
+  const h = new HookHost({ bailOnEqualUpdater: true });
   mountedHost = h;
   h.render(() => (MediaDetailScreen as unknown as () => unknown)());
   await flush();
@@ -1458,7 +1357,9 @@ describe('MediaDetailScreen — download-task identity guard (S-mui-028 / mobile
   });
 
   it('two identical-reference sync() calls add zero re-renders on top of the mount one', async () => {
-    const h = new HookHost();
+    // S-mui-012 option: this file's inline copy counted renders and
+    // bailed the updater on an Object.is-equal value (S-mui-028 law).
+    const h = new HookHost({ bailOnEqualUpdater: true });
     mountedHost = h;
     h.render(() => (MediaDetailScreen as unknown as () => unknown)());
     await flush();
@@ -1479,7 +1380,9 @@ describe('MediaDetailScreen — download-task identity guard (S-mui-028 / mobile
   });
 
   it('a genuinely different task still re-renders (guard is identity, not staleness)', async () => {
-    const h = new HookHost();
+    // S-mui-012 option: this file's inline copy counted renders and
+    // bailed the updater on an Object.is-equal value (S-mui-028 law).
+    const h = new HookHost({ bailOnEqualUpdater: true });
     mountedHost = h;
     h.render(() => (MediaDetailScreen as unknown as () => unknown)());
     await flush();

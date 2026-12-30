@@ -24,93 +24,10 @@
 // tree.
 
 // ── controlled hook host (ported from AddToCollectionSheet.test.tsx) ──────
-interface EffectSlot {
-  deps?: unknown[];
-  cleanup?: void | (() => void);
-}
 
-class HookHost {
-  private slots: unknown[] = [];
-  private cursor = 0;
-  private pending: Array<() => void> = [];
-  private renderFn: (() => unknown) | null = null;
-  tree: unknown = null;
-
-  useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      const value = typeof init === 'function' ? (init as () => T)() : init;
-      this.slots[i] = { value };
-    }
-    const slot = this.slots[i] as { value: T };
-    const setter = (v: T | ((p: T) => T)) => {
-      slot.value = typeof v === 'function' ? (v as (p: T) => T)(slot.value) : v;
-    };
-    return [slot.value, setter];
-  }
-
-  useCallback<F>(fn: F, deps?: unknown[]): F {
-    const i = this.cursor++;
-    const prev = this.slots[i] as { fn: F; deps?: unknown[] } | undefined;
-    const same =
-      !!prev &&
-      !!deps &&
-      !!prev.deps &&
-      deps.length === prev.deps.length &&
-      deps.every((d, j) => Object.is(d, (prev.deps as unknown[])[j]));
-    if (same) return prev!.fn;
-    this.slots[i] = { fn, deps };
-    return fn;
-  }
-
-  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
-    const i = this.cursor++;
-    const prev = this.slots[i] as EffectSlot | undefined;
-    const changed =
-      !prev ||
-      !deps ||
-      !prev.deps ||
-      deps.length !== prev.deps.length ||
-      deps.some((d, j) => !Object.is(d, (prev.deps as unknown[])[j]));
-    if (!prev) this.slots[i] = { deps, cleanup: undefined };
-    else prev.deps = deps;
-    if (changed) {
-      const slot = this.slots[i] as EffectSlot;
-      this.pending.push(() => {
-        if (typeof slot.cleanup === 'function') slot.cleanup();
-        const c = fn();
-        slot.cleanup = typeof c === 'function' ? c : undefined;
-      });
-    }
-  }
-
-  render(fn: () => unknown): unknown {
-    this.renderFn = fn;
-    return this.commit();
-  }
-
-  rerender(): unknown {
-    return this.commit();
-  }
-
-  private commit(): unknown {
-    this.cursor = 0;
-    this.pending = [];
-    mockHost.current = this;
-    try {
-      this.tree = this.renderFn!();
-    } finally {
-      mockHost.current = null;
-    }
-    const effects = this.pending;
-    this.pending = [];
-    for (const run of effects) run();
-    return this.tree;
-  }
-}
+import { HookHost, mockHost } from '../../../__tests__/harness/hookHost';
 
 // `mock`-prefixed so the jest.mock factory below may reference it (jest rule).
-const mockHost: { current: HookHost | null } = { current: null };
 
 jest.mock('react', () => {
   const actual = jest.requireActual('react');

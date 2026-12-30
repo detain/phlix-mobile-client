@@ -62,7 +62,6 @@ jest.mock('../../components/ui/ModalSheet', () => ({
 
 // Hoist-safe binding (SettingsScreen.test.tsx precedent): the react hook mocks
 // route through this slot; boot() arms it, afterEach clears it.
-const mockHost: { current: HookHost | null } = { current: null };
 
 jest.mock('react', () => {
   const actual = jest.requireActual('react');
@@ -97,127 +96,7 @@ const profileStore = (): { activeProfileId: string | null } =>
 
 const manager = parentalControlsManager as unknown as Record<string, jest.Mock>;
 
-// ── Controlled hook host (deps-cached useCallback/useMemo — see header) ────
-
-type StateSlot = { value: unknown };
-type RefSlot = { ref: { current: unknown } };
-type EffectSlot = { deps: unknown[] | undefined; fn: () => void | (() => void) };
-type CallbackSlot = { fn: unknown; deps: unknown[] | undefined };
-type MemoSlot = { value: unknown; deps: unknown[] | undefined };
-type Slot = StateSlot | RefSlot | EffectSlot | CallbackSlot | MemoSlot;
-
-function depsEqual(
-  a: unknown[] | undefined,
-  b: unknown[] | undefined,
-): boolean {
-  if (a === undefined || b === undefined) return false;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (!Object.is(a[i], b[i])) return false;
-  }
-  return true;
-}
-
-class HookHost {
-  private slots: Slot[] = [];
-  private cursor = 0;
-  private pending: number[] = [];
-  private renderFn: (() => unknown) | null = null;
-  tree: unknown = null;
-
-  useState(init: unknown): [unknown, (v: unknown) => void] {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      this.slots[i] = {
-        value: typeof init === 'function' ? (init as () => unknown)() : init,
-      };
-    }
-    const slot = this.slots[i] as StateSlot;
-    const set = (v: unknown) => {
-      slot.value =
-        typeof v === 'function' ? (v as (p: unknown) => unknown)(slot.value) : v;
-    };
-    return [slot.value, set];
-  }
-
-  useRef<T>(init: T): { current: T } {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) this.slots[i] = { ref: { current: init } };
-    return (this.slots[i] as RefSlot).ref as { current: T };
-  }
-
-  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      this.slots[i] = { deps, fn };
-      this.pending.push(i);
-      return;
-    }
-    const slot = this.slots[i] as EffectSlot;
-    if (!depsEqual(slot.deps, deps)) {
-      slot.deps = deps;
-      slot.fn = fn;
-      this.pending.push(i);
-    }
-  }
-
-  useCallback(fn: unknown, deps?: unknown[]): unknown {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      this.slots[i] = { fn, deps };
-      return fn;
-    }
-    const slot = this.slots[i] as CallbackSlot;
-    if (!depsEqual(slot.deps, deps)) {
-      slot.fn = fn;
-      slot.deps = deps;
-    }
-    return slot.fn;
-  }
-
-  useMemo(fact: () => unknown, deps?: unknown[]): unknown {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      const slot: MemoSlot = { value: fact(), deps };
-      this.slots[i] = slot;
-      return slot.value;
-    }
-    const slot = this.slots[i] as MemoSlot;
-    if (!depsEqual(slot.deps, deps)) {
-      slot.value = fact();
-      slot.deps = deps;
-    }
-    return slot.value;
-  }
-
-  private flushEffects(): void {
-    while (this.pending.length) {
-      const idx = this.pending.shift()!;
-      const slot = this.slots[idx] as EffectSlot;
-      slot.fn();
-    }
-  }
-
-  render(node: () => unknown): unknown {
-    this.renderFn = node;
-    return this.commit();
-  }
-
-  rerender(): unknown {
-    return this.commit();
-  }
-
-  private commit(): unknown {
-    this.cursor = 0;
-    this.tree = this.renderFn ? this.renderFn() : null;
-    this.flushEffects();
-    return this.tree;
-  }
-
-  unmount(): void {
-    this.renderFn = null;
-  }
-}
+import { HookHost, mockHost } from '../../__tests__/harness/hookHost';
 
 // ── Tree helpers (SettingsScreen.test.tsx vocabulary: props, not type names) ─
 
@@ -413,7 +292,10 @@ function flush(): Promise<void> {
 }
 
 async function boot(): Promise<HookHost> {
-  const h = new HookHost();
+  // S-mui-012 options: this file's inline copy never ran effect cleanups and
+  // kept the host attached to mockHost for the whole test (boot arms it,
+  // afterEach clears it). Both laws are preserved via the harness flags.
+  const h = new HookHost({ effectCleanups: false, autoAttach: false });
   mockHost.current = h;
   h.render(() => (ParentalControlsScreen as any)());
   await flush();

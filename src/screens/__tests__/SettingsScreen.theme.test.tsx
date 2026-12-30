@@ -31,93 +31,9 @@
 import { Alert as RNAlert } from 'react-native';
 
 // ── controlled hook host (ported verbatim from sessionsPrefs) ────────────────
-interface EffectSlot {
-  deps?: unknown[];
-  cleanup?: void | (() => void);
-}
 
-class HookHost {
-  private slots: unknown[] = [];
-  private cursor = 0;
-  private pending: Array<() => void> = [];
-  private renderFn: (() => unknown) | null = null;
-  tree: unknown = null;
+import { HookHost, mockHost } from '../../__tests__/harness/hookHost';
 
-  useState<T>(init: T | (() => T)): [T, (v: T | ((p: T) => T)) => void] {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) {
-      const value = typeof init === 'function' ? (init as () => T)() : init;
-      this.slots[i] = { value };
-    }
-    const slot = this.slots[i] as { value: T };
-    const setter = (v: T | ((p: T) => T)) => {
-      slot.value = typeof v === 'function' ? (v as (p: T) => T)(slot.value) : v;
-    };
-    return [slot.value, setter];
-  }
-
-  useRef<T>(init: T): { current: T } {
-    const i = this.cursor++;
-    if (this.slots[i] === undefined) this.slots[i] = { ref: { current: init } };
-    return (this.slots[i] as { ref: { current: T } }).ref;
-  }
-
-  useEffect(fn: () => void | (() => void), deps?: unknown[]): void {
-    const i = this.cursor++;
-    const prev = this.slots[i] as EffectSlot | undefined;
-    const changed =
-      !prev ||
-      !deps ||
-      !prev.deps ||
-      deps.length !== prev.deps.length ||
-      deps.some((d, j) => !Object.is(d, (prev.deps as unknown[])[j]));
-    if (!prev) this.slots[i] = { deps, cleanup: undefined };
-    else prev.deps = deps;
-    if (changed) {
-      const slot = this.slots[i] as EffectSlot;
-      this.pending.push(() => {
-        if (typeof slot.cleanup === 'function') slot.cleanup();
-        const c = fn();
-        slot.cleanup = typeof c === 'function' ? c : undefined;
-      });
-    }
-  }
-
-  render(fn: () => unknown): unknown {
-    this.renderFn = fn;
-    return this.commit();
-  }
-
-  rerender(): unknown {
-    return this.commit();
-  }
-
-  unmount(): void {
-    for (const slot of this.slots) {
-      const cleanup = (slot as EffectSlot | undefined)?.cleanup;
-      if (typeof cleanup === 'function') cleanup();
-    }
-    this.slots = [];
-    this.renderFn = null;
-  }
-
-  private commit(): unknown {
-    this.cursor = 0;
-    this.pending = [];
-    mockHost.current = this;
-    try {
-      this.tree = this.renderFn!();
-    } finally {
-      mockHost.current = null;
-    }
-    const effects = this.pending;
-    this.pending = [];
-    for (const run of effects) run();
-    return this.tree;
-  }
-}
-
-const mockHost: { current: HookHost | null } = { current: null };
 let mountedHost: HookHost | null = null;
 
 jest.mock('react', () => {
